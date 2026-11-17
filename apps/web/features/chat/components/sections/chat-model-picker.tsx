@@ -402,7 +402,7 @@ function PricingTable({
   bodyRows: string[][];
 }) {
   return (
-    <div className="flex max-w-[560px] flex-col gap-2 overflow-x-auto">
+    <div className="flex max-w-[560px] flex-col gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       <span className="font-sans text-xs font-medium leading-4 text-background">{title}</span>
       <table className="border-collapse text-left font-sans text-[11px] leading-4 text-background/80 tabular-nums">
         <thead>
@@ -575,7 +575,7 @@ function ModelPricingButton({ viewPricingLabel, pricingMode, onPricingOpenChange
         sideOffset={8}
         collisionPadding={12}
         aria-label={`${props.platformModelName} · ${viewPricingLabel}`}
-        className="z-[80] max-h-[var(--radix-popover-content-available-height)] w-max max-w-[min(var(--radix-popover-content-available-width),calc(100vw-1.5rem),35rem)] overflow-auto overscroll-contain rounded-md border-0 bg-foreground px-3 py-1.5 text-left text-xs font-medium text-background tabular-nums"
+        className="z-[80] max-h-[var(--radix-popover-content-available-height)] w-max max-w-[min(var(--radix-popover-content-available-width),calc(100vw-1.5rem),35rem)] overflow-auto overscroll-contain rounded-md border-0 bg-foreground px-3 py-1.5 text-left text-xs font-medium text-background tabular-nums [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
         }}
