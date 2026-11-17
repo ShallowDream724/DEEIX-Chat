@@ -221,7 +221,7 @@ function ModelPricingTooltipContent(props: ModelPricingTooltipContentProps) {
     <>
       <ModelPricingBase {...props} />
       {!pricing.isFree && periods.length > 0 ? (
-        <div className="mt-2 flex flex-col gap-1 border-t border-background/20 pt-2">
+        <div className="mt-2 flex min-w-max flex-col gap-1 border-t border-background/20 pt-2">
           <span className="font-sans text-xs font-medium leading-4 text-background">{labels.schedule.title}</span>
           {periods.map((period) => {
             const active = current === period;
@@ -381,7 +381,7 @@ function ModelPricingBase({ platformModelName, protocols, pricing, billingDispla
 
 function PricingTooltipRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="grid grid-cols-[minmax(5.5rem,max-content)_auto] items-baseline gap-5 font-sans text-[11px] leading-4 text-background/80">
+    <div className="grid min-w-max grid-cols-[minmax(5.5rem,max-content)_auto] items-baseline gap-5 font-sans text-[11px] leading-4 text-background/80">
       <span className="whitespace-nowrap text-left">{label}</span>
       <span className="whitespace-nowrap text-right tabular-nums">{value}</span>
     </div>
@@ -534,9 +534,11 @@ type ModelPricingMode = "hover" | "pinned";
 type ModelPricingControl = {
   pricingMode: ModelPricingMode | null;
   onPricingOpenChange: (mode: ModelPricingMode, open: boolean) => void;
+  // Vertical placement lets collision handling shift wide cards horizontally on phones.
+  pricingSide?: "top" | "right";
 };
 
-function ModelPricingButton({ viewPricingLabel, pricingMode, onPricingOpenChange, ...props }: ModelPricingTooltipContentProps & ModelPricingControl & { viewPricingLabel: string }) {
+function ModelPricingButton({ viewPricingLabel, pricingMode, onPricingOpenChange, pricingSide = "right", ...props }: ModelPricingTooltipContentProps & ModelPricingControl & { viewPricingLabel: string }) {
   const pinned = pricingMode === "pinned";
   const hovered = pricingMode === "hover";
   // Preserve mouse hover behavior; touch, pen and keyboard can pin the same pricing content.
@@ -562,18 +564,18 @@ function ModelPricingButton({ viewPricingLabel, pricingMode, onPricingOpenChange
             </button>
           </TooltipTrigger>
         </PopoverTrigger>
-        {hovered ? <TooltipContent side="right" align="center" sideOffset={8} className="z-[80] max-w-[min(92vw,35rem)] text-left font-medium tabular-nums">
+        {hovered ? <TooltipContent side={pricingSide} align={pricingSide === "top" ? "end" : "center"} sideOffset={8} className="z-[80] max-w-[min(92vw,35rem)] text-left font-medium tabular-nums">
           <ModelPricingTooltipContent {...props} />
         </TooltipContent> : null}
       </Tooltip>
       {pinned ? <PopoverContent
         data-model-pricing-content=""
-        side="right"
-        align="center"
+        side={pricingSide}
+        align={pricingSide === "top" ? "end" : "center"}
         sideOffset={8}
         collisionPadding={12}
         aria-label={`${props.platformModelName} · ${viewPricingLabel}`}
-        className="z-[80] max-h-[var(--radix-popover-content-available-height)] w-max max-w-[min(calc(100vw-1.5rem),35rem)] overflow-auto overscroll-contain rounded-md border-0 bg-foreground px-3 py-1.5 text-left text-xs font-medium text-background tabular-nums"
+        className="z-[80] max-h-[var(--radix-popover-content-available-height)] w-max max-w-[min(var(--radix-popover-content-available-width),calc(100vw-1.5rem),35rem)] overflow-auto overscroll-contain rounded-md border-0 bg-foreground px-3 py-1.5 text-left text-xs font-medium text-background tabular-nums"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
         }}
@@ -605,6 +607,7 @@ function ChatModelMenuItem({
   rowRef,
   pricingMode,
   onPricingOpenChange,
+  pricingSide,
 }: {
   model: ChatModelOption;
   selected: boolean;
@@ -687,6 +690,7 @@ function ChatModelMenuItem({
               viewPricingLabel={viewPricingLabel}
               pricingMode={pricingMode}
               onPricingOpenChange={onPricingOpenChange}
+              pricingSide={pricingSide}
             />
           ) : null}
         </>
@@ -1518,6 +1522,7 @@ export function ChatModelPicker({
                             reservePricingSlot={mobileGroup.items.some((item) => item.pricing)}
                             pricingMode={open && activePricing?.modelName === item.platformModelName ? activePricing.mode : null}
                             onPricingOpenChange={(mode, nextOpen) => handlePricingOpenChange(item.platformModelName, mode, nextOpen)}
+                            pricingSide="top"
                           />
                         ))}
                       </div>
