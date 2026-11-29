@@ -1,3 +1,4 @@
+import { readSessionID, SESSION_SNAPSHOT_CHANGED_EVENT } from "@/shared/auth/session";
 import { beginPlaybackActivity, isRecordingActive } from "@/shared/lib/media-activity";
 import { createMediaSpectrum } from "@/shared/lib/media-spectrum";
 
@@ -104,11 +105,17 @@ export function createSpeechPlaybackLifecycle(context: AudioContext, messageID: 
     }
   };
   const pageHidden = () => onStop();
+  const sessionID = readSessionID();
+  const sessionChanged = (event: WindowEventMap[typeof SESSION_SNAPSHOT_CHANGED_EVENT]) => {
+    if (event.detail.sessionID !== sessionID) onStop();
+  };
   context.addEventListener("statechange", stateChanged);
   document.addEventListener("visibilitychange", visible);
   document.addEventListener("resume", visible);
   window.addEventListener("pageshow", visible);
   window.addEventListener("pagehide", pageHidden);
+  // A shared 401 refresh can observe a different session before React updates.
+  if (sessionID) window.addEventListener(SESSION_SNAPSHOT_CHANGED_EVENT, sessionChanged);
   return {
     context, controller, analyzer,
     resume,
@@ -148,6 +155,7 @@ export function createSpeechPlaybackLifecycle(context: AudioContext, messageID: 
       document.removeEventListener("resume", visible);
       window.removeEventListener("pageshow", visible);
       window.removeEventListener("pagehide", pageHidden);
+      if (sessionID) window.removeEventListener(SESSION_SNAPSHOT_CHANGED_EVENT, sessionChanged);
       stopAnalysis();
       controller.abort();
       for (const cancel of [...operations]) cancel();

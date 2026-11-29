@@ -567,7 +567,7 @@ export function SettingsChat() {
 
       <SettingsSectionSeparator />
 
-      <ChatSpeechSettings autoReadReplies={settings.autoReadReplies} loading={loading} onAutoReadChange={handleBool("chat.auto_read_replies")} />
+      <ChatSpeechSettings loading={loading} onAutoReadChange={handleEnum("chat.auto_read_replies")} />
 
       <SettingsSectionSeparator />
 

@@ -20,8 +20,6 @@ export type ChatSettings = {
   autoExpandToolCalls: boolean;
   autoGenerateTitle: boolean;
   autoGenerateLabels: boolean;
-  autoReadReplies: boolean;
-  speechVoice: string;
   deleteFilesByDefault: boolean;
   contextCompactAuto: boolean;
   restoreDraftOnFailure: boolean;

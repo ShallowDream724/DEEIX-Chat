@@ -1,6 +1,14 @@
+import { normalizeSpeechFormula, normalizeSpeechFormulaProse } from "./speech-formula";
+
 const CODE_NOTICE = "这里是一段代码。";
 const DIAGRAM_NOTICE = "这里有一张图示。";
 const FORMULA_NOTICE = "这里有一条公式。";
+const SPEECH_URL = /\b(?:https?:\/\/|www\.)[^\s<>"'`，。！？；：、]+/giu;
+
+function speechFenceNotice(info: string) {
+  const language = info.trim().split(/\s+/, 1)[0].toLowerCase();
+  return ["mermaid", "graphviz", "dot", "plantuml"].includes(language) ? DIAGRAM_NOTICE : CODE_NOTICE;
+}
 
 function speechTableRow(line: string) {
   return `${line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/u).map((cell) => cell.trim()).filter(Boolean).join("，").replace(/[。.!?！？]+$/, "")}。`;
@@ -29,7 +37,7 @@ function speechMarkdownLines(text: string) {
   const normalized = text.replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n");
   const result: string[] = [];
-  let fence: { character: string; length: number } | undefined;
+  let fence: { character: string; length: number; indent: number } | undefined;
   let table = false;
   let referenceContinuation = false;
   let indentedCode: number | undefined;
@@ -45,9 +53,9 @@ function speechMarkdownLines(text: string) {
     sourceEnd += sourceLine.length + 1;
     const line = sourceLine.replace(/^ {0,3}(?:>\s*)+/, "");
     const indent = speechIndentWidth(/^[ \t]*/.exec(line)?.[0] ?? "");
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const marker = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
-      if (marker && marker[1][0] === fence.character && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined;
+      if (marker && indent <= fence.indent + 3 && marker[1][0] === fence.character && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined;
       continue;
     }
     if (mathEnd) {
@@ -57,17 +65,17 @@ function speechMarkdownLines(text: string) {
       }
       continue;
     }
-    if (marker) {
+    const continuation = lists.findLast((list) => indent >= list.contentIndent);
+    const containerIndent = continuation?.contentIndent ?? 0;
+    if (marker && indent <= containerIndent + 3) {
       leaveListBlock(indent); blank = false;
-      const language = marker[2].trim().split(/\s+/, 1)[0].toLowerCase();
-      result.push(["mermaid", "graphviz", "dot", "plantuml"].includes(language) ? DIAGRAM_NOTICE : CODE_NOTICE);
-      fence = { character: marker[1][0], length: marker[1].length }; table = false; continue;
+      result.push(speechFenceNotice(marker[2]));
+      fence = { character: marker[1][0], length: marker[1].length, indent: containerIndent }; table = false; continue;
     }
     if (/^ {0,3}\[[^\]\n]+\]:/.test(line)) { referenceContinuation = true; continue; }
     if (referenceContinuation && /^[ \t]+\S/.test(line)) continue;
     referenceContinuation = false;
-    const continuation = lists.findLast((list) => indent >= list.contentIndent);
-    const codeIndent = (continuation?.contentIndent ?? 0) + 4;
+    const codeIndent = containerIndent + 4;
     if (indentedCode !== undefined && (indent >= indentedCode || !line.trim())) continue;
     indentedCode = undefined;
     if (indent >= codeIndent && (!result.length || !result[result.length - 1].trim())) {
@@ -104,7 +112,12 @@ function speechMarkdownLines(text: string) {
         }
         list.contentIndent = speechIndentWidth(line.slice(0, line.length - item[4].length));
         const number = ordered ? item[2] : String(++list.count);
-        result.push(`${number}、${item[4].replace(/^\[[ xX]\][ \t]*/, "")}`);
+        const content = item[4].replace(/^\[[ xX]\][ \t]*/, "");
+        const itemFence = /^(`{3,}|~{3,})(.*)$/u.exec(content);
+        if (itemFence) {
+          result.push(`${number}、${speechFenceNotice(itemFence[2])}`);
+          fence = { character: itemFence[1][0], length: itemFence[1].length, indent: list.contentIndent };
+        } else result.push(`${number}、${content}`);
         blank = false; continue;
       }
     }
@@ -174,25 +187,60 @@ function speechHTML(text: string) {
 
 function speechMath(text: string) {
   const output: string[] = [];
+  const urls = text.matchAll(SPEECH_URL);
+  let nextUrl = urls.next().value;
+  const read = (start: number, end: number) => end < 0 ? FORMULA_NOTICE : normalizeSpeechFormula(text.slice(start, end)) ?? FORMULA_NOTICE;
   for (let index = 0; index < text.length; index++) {
+    while (nextUrl && nextUrl.index < index) nextUrl = urls.next().value;
+    if (nextUrl?.index === index) {
+      output.push(nextUrl[0]);
+      index += nextUrl[0].length - 1;
+      nextUrl = urls.next().value;
+      continue;
+    }
     const character = text[index];
     if (character === "\\" && ["(", "["].includes(text[index + 1])) {
       const end = text.indexOf(text[index + 1] === "(" ? "\\)" : "\\]", index + 2);
       const paragraph = end < 0 ? text.indexOf("\n\n", index + 2) : -1;
-      output.push(FORMULA_NOTICE); index = end < 0 ? (paragraph < 0 ? text.length : paragraph) : end + 1; continue;
+      output.push(read(index + 2, end)); index = end < 0 ? (paragraph < 0 ? text.length : paragraph) : end + 1; continue;
+    }
+    const environment = character === "\\" ? /^\\begin\s*\{([A-Za-z]+\*?)\}/u.exec(text.slice(index, index + 36)) : null;
+    if (environment) {
+      const closing = `\\end{${environment[1]}}`;
+      const end = text.indexOf(closing, index + environment[0].length);
+      const paragraph = end < 0 ? text.indexOf("\n\n", index + environment[0].length) : -1;
+      output.push(end < 0 ? FORMULA_NOTICE : read(index, end + closing.length));
+      index = end < 0 ? (paragraph < 0 ? text.length : paragraph) : end + closing.length - 1;
+      continue;
+    }
+    const bare = character === "\\" ? /^\\(?:ce|ch|text|mathrm)\s*\{/u.exec(text.slice(index, index + 24)) : null;
+    if (bare) {
+      const opening = index + bare[0].length - 1;
+      let depth = 1;
+      let end = opening + 1;
+      for (; end < text.length && depth > 0 && text[end] !== "\n"; end++) {
+        if (text[end] === "\\") { end++; continue; }
+        if (text[end] === "{") depth++;
+        else if (text[end] === "}") depth--;
+      }
+      const subscript = depth ? null : /^(?:\\?_)(?:\{[0-9]{1,6}\}|[0-9]{1,6})/u.exec(text.slice(end, end + 10));
+      end += subscript?.[0].length ?? 0;
+      output.push(depth ? FORMULA_NOTICE : read(index, end));
+      index = end - 1;
+      continue;
     }
     if (character === "\\") { output.push(character, text[index + 1] ?? ""); index++; continue; }
     if (character === "$" && text[index + 1] === "$") {
       const end = text.indexOf("$$", index + 2);
       const paragraph = end < 0 ? text.indexOf("\n\n", index + 2) : -1;
-      output.push(FORMULA_NOTICE); index = end < 0 ? (paragraph < 0 ? text.length : paragraph) : end + 1; continue;
+      output.push(read(index + 2, end)); index = end < 0 ? (paragraph < 0 ? text.length : paragraph) : end + 1; continue;
     }
     if (character === "$") {
       const end = text.indexOf("$", index + 1);
       // Dollar amounts have no closing delimiter. Reject the next amount's
       // leading dollar so "$10 and $20" remains ordinary spoken prose.
       if (end > index + 1 && !/\s/.test(text[index + 1]) && !/\s/.test(text[end - 1]) && !/\d/.test(text[end + 1] ?? "") && !text.slice(index + 1, end).includes("\n")) {
-        output.push(FORMULA_NOTICE); index = end; continue;
+        output.push(read(index + 1, end)); index = end; continue;
       }
     }
     output.push(character);
@@ -200,15 +248,16 @@ function speechMath(text: string) {
   return output.join("");
 }
 
-/** A deterministic, local speech projection of Markdown; it never rewrites prose. */
+/** A deterministic, local speech projection of Markdown. */
 export function normalizeSpeechContent(text: string) {
-  const markdown = speechMarkdownLinks(speechMarkdownLines(text));
+  const markdown = speechMarkdownLinks(speechMath(speechMarkdownLines(text)));
   const visible = markdown
-    .replace(/\b(?:https?:\/\/|www\.)[^\s<>"'`，。！？；：、]+/giu, (url, offset: number, source: string) => source[offset - 1] === "<" && source[offset + url.length] === ">" ? " " : url.match(/[.,!?;:)\]}]+$/)?.[0] ?? " ")
+    .replace(SPEECH_URL, (url, offset: number, source: string) => source[offset - 1] === "<" && source[offset + url.length] === ">" ? " " : url.match(/[.,!?;:)\]}]+$/)?.[0] ?? " ")
     .replace(/<\s*>/g, " ");
-  return speechHTML(speechMath(visible))
+  const prose = speechHTML(visible)
     .replace(/\\([\\`*{}[\]()#+\-.!_$>|~])/g, "$1")
-    .replace(/[*_`~]/g, "")
+    .replace(/[*_`~]/g, "");
+  return normalizeSpeechFormulaProse(prose)
     .replace(/(?:这里是一段代码。|这里有一张图示。|这里有一条公式。)(?:\s*(?:这里是一段代码。|这里有一张图示。|这里有一条公式。))+/g, "这里有一段未朗读的内容。")
     .replace(/(这里(?:是一段代码|有一张图示|有一条公式|有一段未朗读的内容)。)[。.]+/g, "$1")
     .replace(/\s+/g, " ").trim();

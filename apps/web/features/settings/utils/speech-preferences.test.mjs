@@ -18,3 +18,13 @@ test("empty custom style stays explicit while restore default removes only the s
   });
   assert.deepEqual(JSON.parse(buildSpeechPreferencesUpdate({ mimo: { style: "" } }, "mimo", { style: undefined })), {});
 });
+
+test("Fish Audio keeps a catalog voice label with its ID and removes it when switching to a pasted ID or the default", () => {
+  const voice = "abcdef0123456789".repeat(2);
+  const preferences = { deepseek: { voice: "tide" }, "fish-audio": { speed: "slow" } };
+  const selected = JSON.parse(buildSpeechPreferencesUpdate(preferences, "fish-audio", { voice, voice_name: "Clear Voice" }));
+  assert.deepEqual(selected, { ...preferences, "fish-audio": { speed: "slow", voice, voice_name: "Clear Voice" } });
+  assert.equal(JSON.parse(buildSpeechPreferencesUpdate(selected, "fish-audio", { speed: "fast" }))["fish-audio"].voice_name, "Clear Voice");
+  assert.deepEqual(JSON.parse(buildSpeechPreferencesUpdate(selected, "fish-audio", { voice: "a".repeat(32) }))["fish-audio"], { speed: "slow", voice: "a".repeat(32) });
+  assert.deepEqual(JSON.parse(buildSpeechPreferencesUpdate(selected, "fish-audio", { voice: undefined })), preferences);
+});

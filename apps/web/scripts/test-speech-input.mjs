@@ -16,8 +16,9 @@ const { SpeechDraftSegment } = await load("../features/chat/lib/speech-draft.ts"
 const { createMediaSpectrum } = await load("../shared/lib/media-spectrum.ts", ["createMediaSpectrum"]);
 const { isImeComposingKeyEvent } = await load("../shared/lib/platform-shortcuts.ts", ["isImeComposingKeyEvent"]);
 const { speechInputKeyAction } = await load("../features/chat/lib/speech-keyboard.ts", ["speechInputKeyAction"], { isImeComposingKeyEvent });
-const { getSelectedSpeechTTSCapability, parseSpeechPreferences, resolveSpeechPreferences } = await load("../features/chat/lib/speech-preferences.ts", ["getSelectedSpeechTTSCapability", "parseSpeechPreferences", "resolveSpeechPreferences"]);
-const { normalizeSpeechContent } = await load("../features/chat/lib/speech-text.ts", ["normalizeSpeechContent"]);
+const { getSelectedSpeechTTSCapability, isSpeechAutoReadEnabled, parseSpeechPreferences, resolveSpeechPreferenceControls, resolveSpeechPreferences } = await load("../features/chat/lib/speech-preferences.ts", ["getSelectedSpeechTTSCapability", "isSpeechAutoReadEnabled", "parseSpeechPreferences", "resolveSpeechPreferenceControls", "resolveSpeechPreferences"]);
+const speechFormulas = await load("../features/chat/lib/speech-formula.ts", ["normalizeSpeechFormula", "normalizeSpeechFormulaProse"]);
+const { normalizeSpeechContent } = await load("../features/chat/lib/speech-text.ts", ["normalizeSpeechContent"], speechFormulas);
 const mimoCapability = { id: "mimo", name: "MiMo", formats: ["wav"], voices: [{ id: "冰糖", name: "冰糖" }, { id: "Mia", name: "Mia" }], default_voice: "冰糖", speeds: [{ id: "slow", name: "Slow" }, { id: "normal", name: "Normal" }, { id: "fast", name: "Fast" }], default_speed: "fast", supports_style: true, default_style: "自然清晰地朗读。", max_style_characters: 100, max_weighted_characters: 1200, max_text_bytes: 4096 };
 
 test("speech preferences inherit provider defaults, preserve explicit no-style and isolate legacy DeepSeek voices", () => {
@@ -35,13 +36,78 @@ test("speech preferences inherit provider defaults, preserve explicit no-style a
   assert.deepEqual(plain(parseSpeechPreferences(settings["chat.speech_preferences"])), { mimo: { voice: "Mia", speed: "slow", style: "" }, deepseek: { voice: "stella" } });
   assert.equal(getSelectedSpeechTTSCapability({ selected_tts_provider: "mimo", tts: [deepseek, mimoCapability] }), mimoCapability);
   assert.equal(getSelectedSpeechTTSCapability({ selected_tts_provider: "mimo", tts: [deepseek] }), undefined);
+  const { voices, default_voice, ...voiceDesign } = mimoCapability;
+  assert.deepEqual(plain(resolveSpeechPreferences(voiceDesign, settings)), { provider: "mimo", speed: "slow", style: "" });
+  const fish = { id: "fish-audio", voices: [{ id: "default", name: "Default" }], supports_voice_search: true, default_voice: "default", speeds: mimoCapability.speeds, default_speed: "normal" };
+  assert.deepEqual(plain(resolveSpeechPreferences(fish, settings)), { provider: "fish-audio", voice: "default", speed: "normal" });
+  const fishVoice = "abcdef0123456789".repeat(2);
+  const fishSettings = { "chat.speech_preferences": JSON.stringify({ "fish-audio": { voice: ` ${fishVoice.toUpperCase()} `, voice_name: "  清晨  ", speed: "slow" } }) };
+  assert.deepEqual(plain(resolveSpeechPreferences(fish, fishSettings)), { provider: "fish-audio", voice: fishVoice, speed: "slow" });
+  assert.equal(parseSpeechPreferences(fishSettings["chat.speech_preferences"])["fish-audio"].voice_name, "清晨");
+  assert.equal(resolveSpeechPreferences(fish, { "chat.speech_preferences": '{"fish-audio":{"voice":"unknown"}}' }).voice, "default");
+  assert.equal(resolveSpeechPreferences(mimoCapability, { "chat.speech_preferences": JSON.stringify({ mimo: { voice: fishVoice } }) }).voice, "冰糖");
 });
 
-test("TTS request sends the resolved provider and controls, including intentional empty style", async () => {
+test("speech preferences accept bounded voice display names only when paired with a voice", () => {
+  const voice = "abcdef0123456789".repeat(2);
+  const label = (fields) => parseSpeechPreferences(JSON.stringify({ "fish-audio": fields }))["fish-audio"].voice_name;
+  assert.equal(label({ voice_name: "Named voice" }), undefined);
+  assert.equal(label({ voice, voice_name: "No\nvoice" }), undefined);
+  assert.equal(label({ voice, voice_name: voice }), undefined);
+  assert.equal(label({ voice, voice_name: "😀".repeat(121) }), "😀".repeat(120));
+});
+
+test("site default edits propagate only to inherited controls and legacy DeepSeek choices survive until reset", () => {
+  const updated = { ...mimoCapability, model: "new-model", default_voice: "Mia", default_speed: "normal", default_style: "轻松自然。" };
+  const personal = { "chat.speech_preferences": JSON.stringify({ mimo: { voice: "冰糖", speed: "fast", style: "" } }) };
+  assert.deepEqual(JSON.parse(JSON.stringify(resolveSpeechPreferences(updated, personal))), { provider: "mimo", voice: "冰糖", speed: "fast", style: "" });
+  assert.deepEqual(JSON.parse(JSON.stringify(resolveSpeechPreferences(updated, {}))), { provider: "mimo", voice: "Mia", speed: "normal", style: "轻松自然。" });
+  assert.equal(resolveSpeechPreferenceControls(updated, {}).overrides.voice, undefined);
+  assert.equal(resolveSpeechPreferenceControls(mimoCapability, personal).overrides.voice, "冰糖");
+
+  const deepseek = { id: "deepseek", voices: [{ id: "stella" }, { id: "tide" }], default_voice: "tide" };
+  const legacy = { "chat.speech_voice": "stella" };
+  assert.equal(resolveSpeechPreferenceControls(deepseek, legacy).overrides.voice, "stella");
+  assert.equal(resolveSpeechPreferences(deepseek, legacy).voice, "stella");
+  assert.equal(resolveSpeechPreferences(deepseek, { "chat.speech_voice": "" }).voice, "tide");
+
+  const siteVoice = "a".repeat(32);
+  const fish = { id: "fish-audio", supports_voice_search: true, voices: [{ id: "default" }], default_voice: siteVoice };
+  assert.equal(resolveSpeechPreferences(fish, {}).voice, siteVoice);
+  const providerDefault = { "chat.speech_preferences": '{"fish-audio":{"voice":"default"}}' };
+  assert.equal(resolveSpeechPreferences(fish, providerDefault).voice, "default");
+  assert.equal(resolveSpeechPreferenceControls(fish, providerDefault).overrides.voice, "default");
+});
+
+test("auto-read inherits site settings only for enabled speech and respects both explicit choices", () => {
+  const enabled = { auto_read_replies_default: true, selected_tts_provider: "mimo", tts: [mimoCapability] };
+  assert.equal(isSpeechAutoReadEnabled(enabled), true);
+  assert.equal(isSpeechAutoReadEnabled(enabled, "inherit"), true);
+  assert.equal(isSpeechAutoReadEnabled(enabled, "false"), false);
+  assert.equal(isSpeechAutoReadEnabled({ ...enabled, auto_read_replies_default: false }, "true"), true);
+  assert.equal(isSpeechAutoReadEnabled({ ...enabled, auto_read_replies_default: false }, "inherit"), false);
+  assert.equal(isSpeechAutoReadEnabled({ ...enabled, tts: [] }, "true"), false);
+});
+
+test("TTS request carries playback controls and the expected configuration version while keeping the model server-selected", async () => {
   const requests = [];
   const { synthesizeSpeech } = await load("../shared/api/speech.ts", ["synthesizeSpeech"], { authedRequest: async (...args) => { requests.push(args); return {}; } });
-  await synthesizeSpeech("token", "你好", { provider: "mimo", voice: "冰糖", speed: "fast", style: "" }, "request", false);
-  assert.deepEqual(JSON.parse(JSON.stringify(requests[0][1].body)), { provider: "mimo", voice: "冰糖", speed: "fast", style: "", text: "你好", format: "wav", request_id: "request", retry: false });
+  await synthesizeSpeech("token", "你好", { provider: "mimo", voice: "冰糖", speed: "fast", style: "", model: "mimo-v2.5-tts", configurationVersion: "revision" }, "request", false);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0][1].body)), { provider: "mimo", voice: "冰糖", speed: "fast", style: "", configuration_version: "revision", text: "你好", format: "wav", request_id: "request", retry: false });
+  await synthesizeSpeech("token", "你好", { provider: "mimo", style: "description" }, "voice-design", false);
+  assert.equal(JSON.parse(JSON.stringify(requests[1][1].body)).voice, undefined);
+});
+
+test("voice directory requests use the selected provider, encoded optional search and cancellation", async () => {
+  const requests = [];
+  const controller = new AbortController();
+  const { searchSpeechVoices } = await load("../shared/api/speech.ts", ["searchSpeechVoices"], { URLSearchParams, authedRequest: async (...args) => { requests.push(args); return { voices: [] }; } });
+  await searchSpeechVoices("token", "fish-audio", "", controller.signal);
+  await searchSpeechVoices("token", "fish-audio", "中文 & English", controller.signal);
+  assert.equal(requests[0][0], "/api/v1/speech/tts/voices?provider=fish-audio");
+  const url = new URL(requests[1][0], "https://example.test");
+  assert.equal(url.searchParams.get("q"), "中文 & English");
+  assert.equal(requests[1][1].signal, controller.signal);
 });
 
 test("speech projection keeps prose and link labels while omitting URLs, destinations, images and reference definitions", () => {
@@ -56,20 +122,82 @@ test("speech projection replaces backtick, tilde and Mermaid blocks with short n
   assert.equal(normalizeSpeechContent("开头。\n````text\n```nested\ninner\n```\n````\n结束。"), "开头。 这里是一段代码。 结束。");
   assert.equal(normalizeSpeechContent("开头。\n~~~javascript\nsecret source\n"), "开头。 这里是一段代码。");
   assert.equal(normalizeSpeechContent("开头。\n```\nunclosed source"), "开头。 这里是一段代码。");
-  assert.equal(normalizeSpeechContent("```json\n{}\n```\n\n~~~mermaid\ngraph TD; A-->B\n~~~\n\n$$x^2$$\n后续正文。"), "这里有一段未朗读的内容。 后续正文。");
+  assert.equal(normalizeSpeechContent("```json\n{}\n```\n\n~~~mermaid\ngraph TD; A-->B\n~~~\n\n$$x^2$$\n后续正文。"), "这里有一段未朗读的内容。 x 的平方 后续正文。");
   assert.equal(normalizeSpeechContent("> ```js\n> const value = 1;\n> ```\n> 结束。"), "这里是一段代码。 结束。");
   assert.equal(normalizeSpeechContent("开头。\n\n    const value = 1;\n    return value;\n\n结束。"), "开头。 这里是一段代码。 结束。");
   assert.equal(normalizeSpeechContent("<pre><code>return value</code></pre> 后续正文。"), "这里是一段代码。 后续正文。");
 });
 
-test("speech projection omits formula source without damaging prices, numeric units or subsequent prose", () => {
-  for (const formula of ["$$\\frac{a}{b}$$", "$x^2 + y^2$", "\\(E=mc^2\\)", "\\[\\sum_i x_i\\]", "$2 + 2 = 4$"]) {
-    assert.equal(normalizeSpeechContent(`公式：${formula} 然后继续。`), "公式：这里有一条公式。 然后继续。");
+test("speech projection reads simple formulas without damaging prices, numeric units or subsequent prose", () => {
+  for (const [formula, spoken] of [["$$\\frac{a}{b}$$", "a 除以 b"], ["$x^2 + y^2$", "x 的平方 加 y 的平方"], ["\\(E=mc^2\\)", "E 等于 m 乘 c 的平方"], ["$2 + 2 = 4$", "二 加 二 等于 四"]]) {
+    assert.equal(normalizeSpeechContent(`公式：${formula} 然后继续。`), `公式：${spoken} 然后继续。`);
   }
   assert.equal(normalizeSpeechContent("价格 $10 and $20，运费 $0.25。长度 12.5 cm，速度 3 m/s，温度 20°C，比例 50%。"), "价格 $10 and $20，运费 $0.25。长度 12.5 cm，速度 3 m/s，温度 20°C，比例 50%。");
-  assert.equal(normalizeSpeechContent("价格 \\$5；公式 $x$。后续。"), "价格 $5；公式 这里有一条公式。后续。");
+  assert.equal(normalizeSpeechContent("价格 \\$5；公式 $x$。后续。"), "价格 $5；公式 x。后续。");
   assert.equal(normalizeSpeechContent("$$unclosed formula\n\n后续正文。"), "这里有一条公式。 后续正文。");
-  assert.equal(normalizeSpeechContent("公式 $x<y$ 然后 <b>继续正文</b>。"), "公式 这里有一条公式。 然后 继续正文 。");
+  assert.equal(normalizeSpeechContent("公式 $x<y$ 然后 <b>继续正文</b>。"), "公式 x 小于 y 然后 继续正文 。");
+});
+
+test("speech projection reads structural formulas in eight reaction expressions and preserves their arrow annotations", () => {
+  const cases = [
+    [String.raw`\text{CH}_4 + \text{Cl}_2 \xrightarrow{\text{光照}} \text{CH}_3\text{Cl} + \text{HCl}`,
+      "C H 四 加 C l 二，向右箭头，上方 光照，C H 三 C l 加 H C l"],
+    [String.raw`\text{C}_6\text{H}_6 + \text{HO-NO}_2 \xrightarrow[\text{50}\sim\text{60}^\circ\text{C}]{\text{浓}\text{H}_2\text{SO}_4} \text{C}_6\text{H}_5\text{NO}_2 + \text{H}_2\text{O}`,
+      "C 六 H 六 加 H O 横线 N O 二，向右箭头，上方 浓 H 二 S O 四，下方 五十到六十摄氏度，C 六 H 五 N O 二 加 H 二 O"],
+    [String.raw`\text{CH}_2\text{=CH}_2 + \text{H}_2\text{O} \xrightarrow[\text{加热、加压}]{\text{催化剂}} \text{CH}_3\text{CH}_2\text{OH}`,
+      "C H 二 等号 C H 二 加 H 二 O，向右箭头，上方 催化剂，下方 加热、加压，C H 三 C H 二 O H"],
+    [String.raw`\text{CH}_3\text{CH}_2\text{OH} \xrightarrow[170^\circ\text{C}]{\text{浓}\text{H}_2\text{SO}_4} \text{CH}_2\text{=CH}_2\uparrow + \text{H}_2\text{O}`,
+      "C H 三 C H 二 O H，向右箭头，上方 浓 H 二 S O 四，下方 一百七十摄氏度，C H 二 等号 C H 二 向上 加 H 二 O"],
+    [String.raw`\text{CH}_3\text{COOH} + \text{CH}_3\text{CH}_2\text{OH} \xrightleftharpoons[\Delta]{\text{浓}\text{H}_2\text{SO}_4} \text{CH}_3\text{COOCH}_2\text{CH}_3 + \text{H}_2\text{O}`,
+      "C H 三 C O O H 加 C H 三 C H 二 O H，双向鱼叉箭头，上方 浓 H 二 S O 四，下方 德尔塔，C H 三 C O O C H 二 C H 三 加 H 二 O"],
+    [String.raw`2\text{CH}_3\text{CH}_2\text{OH} + \text{O}_2 \xrightarrow[\Delta]{\text{Cu 或 Ag}} 2\text{CH}_3\text{CHO} + 2\text{H}_2\text{O}`,
+      "二 C H 三 C H 二 O H 加 O 二，向右箭头，上方 C u 或 A g，下方 德尔塔，二 C H 三 C H O 加 二 H 二 O"],
+    [String.raw`\text{CH}_3\text{CHO} + 2\text{Ag(NH}_3)_2\text{OH} \xrightarrow{\text{水浴加热}} \text{CH}_3\text{COONH}_4 + 2\text{Ag}\downarrow + 3\text{NH}_3 + \text{H}_2\text{O}`,
+      "C H 三 C H O 加 二 A g 左括号 N H 三 右括号 二 O H，向右箭头，上方 水浴加热，C H 三 C O O N H 四 加 二 A g 向下 加 三 N H 三 加 H 二 O"],
+    [String.raw`n\,\text{CH}_2\text{=CH}_2 \xrightarrow{\text{催化剂}} \text{-[CH}_2\text{-CH}_2\text{]-}_n`,
+      "n C H 二 等号 C H 二，向右箭头，上方 催化剂，横线 左方括号 C H 二 横线 C H 二 右方括号 横线 下标 n"],
+  ];
+  for (const [formula, expected] of cases) {
+    assert.equal(normalizeSpeechContent(`前文。\n$$\n${formula}\n$$\n后文。`), `前文。 ${expected} 后文。`);
+    const escaped = formula.replaceAll("_", "\\_");
+    assert.equal(normalizeSpeechContent(`前文。$${escaped}$后文。`), `前文。${expected}后文。`);
+  }
+  const aligned = String.raw`\begin{aligned}${cases.map(([formula]) => formula).join(String.raw` \\ `)}\end{aligned}`;
+  assert.equal(normalizeSpeechContent(`$$${aligned}$$`), cases.map(([, expected]) => expected).join("。 "));
+});
+
+test("speech projection reads ordinary arrows literally and confines specialized arrow meanings to explicit markup", () => {
+  for (const [formula, spoken] of [
+    [String.raw`A \xrightarrow[g]{f} B`, "A，向右箭头，上方 f，下方 g，B"],
+    [String.raw`A \xrightarrow[g]{} B`, "A，向右箭头，下方 g，B"],
+    [String.raw`A \overset{f}{\underset{g}{\to}} B`, "A，向右箭头，上方 f，下方 g，B"],
+    [String.raw`\text{Start}\xrightarrow[失败]{成功}\text{End}`, "Start，向右箭头，上方 成功，下方 失败，End"],
+    [String.raw`\text{Review}\to\text{Publish}`, "Review，向右箭头，Publish"],
+    [String.raw`\text{输入 A}\to\text{输出 B}`, "输入 A，向右箭头，输出 B"],
+    [String.raw`P\Rightarrow Q`, "P，向右双线箭头，Q"],
+    [String.raw`P\implies Q`, "P，推出，Q"],
+    [String.raw`P\Leftrightarrow Q`, "P，双向双线箭头，Q"],
+    [String.raw`P\iff Q`, "P，当且仅当，Q"],
+    [String.raw`x\to0`, "x，向右箭头，零"],
+    [String.raw`x\mapsto x^2`, "x，映射到，x 的平方"],
+    [String.raw`\lim_{x\to0} x^2`, "x 趋于 零 时，x 的平方 的极限"],
+    [String.raw`\ce{2H2 + O2 <=>[\Delta] 2H2O} \to X`, "二 H 二 加 O 二，可逆反应，上方 德尔塔，二 H 二 O，向右箭头，X"],
+    [String.raw`\ce{Fe^{3+} + 3Cl^- -> FeCl3(s) v}`, "F e 带三个单位正电荷 加 三 C l 带一个单位负电荷，生成，F e C l 三 固态 沉淀"],
+    [String.raw`\text{50}\sim\text{60}^\circ\text{C}`, "五十到六十摄氏度"],
+    [String.raw`170^\circ\text{C}`, "一百七十摄氏度"],
+    [String.raw`140^\circ\text{C}`, "一百四十摄氏度"],
+  ]) {
+    assert.equal(normalizeSpeechContent(`$${formula}$`), spoken, formula);
+  }
+  assert.equal(normalizeSpeechContent("提交 → 审核 → 发布"), "提交，向右箭头，审核，向右箭头，发布");
+  assert.equal(normalizeSpeechContent(String.raw`前文 \text{CO}_2、\(\text{CO_2}\) 和 CO₂。型号 S3，票价 $20。`), "前文 C O 二、C O 二 和 C O 二。型号 S3，票价 $20。");
+});
+
+test("speech projection keeps prose around unspoken formulas and skips formulas inside code blocks and URLs", () => {
+  const matrix = String.raw`\begin{matrix} a & b \\ c & d \end{matrix}`;
+  assert.equal(normalizeSpeechContent(`前文。\n$$${matrix}$$\n${matrix}\n后文。`), "前文。 这里有一段未朗读的内容。 后文。");
+  assert.equal(normalizeSpeechContent("- ```tex\n  $\\text{CO}_2$\n  ```\n- 下一项。"), "1、这里是一段代码。 2、下一项。");
+  assert.equal(normalizeSpeechContent("前文 https://example.test/$a+b$ 后文。"), "前文 后文。");
 });
 
 test("speech projection reads table headers and cells without Markdown separators, and keeps text following unsupported markup", () => {
@@ -562,8 +690,11 @@ test("track-overload allowlist excludes mobile, unknown Chromium brands and old 
   assert.equal(await run({ ...browser, userAgent: "iPhone Chrome/140" }), false);
 });
 
-async function playbackSetup({ fail = false, failTimes = fail ? Infinity : 0, deferred = false, incomplete = false, statuses = [], settledStatuses = [], expiredReads = 0, sampleCount = 240, clockScale = 1, chunkSizes = [], streamingHeader = false, holdStream = false, deferSettlement = false, deferredAudio = false, operationDeadlineMS = 3000 } = {}) {
+async function playbackSetup({ fail = false, failTimes = fail ? Infinity : 0, expectedVersion, deferred = false, incomplete = false, statuses = [], settledStatuses = [], expiredReads = 0, sampleCount = 240, clockScale = 1, chunkSizes = [], streamingHeader = false, holdStream = false, deferSettlement = false, deferredAudio = false, operationDeadlineMS = 3000, readDeadlineMS = 25000, cuts = {}, capturePCM = false, metadataBytes = false, submitDisconnects = [], sessionID = "" } = {}) {
   const stats = { syntheses: 0, requests: [], reads: 0, contexts: 0, closed: 0, recording: false, resolve: null, samples: 0, maxBufferSamples: 0, maxAhead: 0, cancelled: 0, starts: 0, streamComplete: false, startsBeforeComplete: 0, finishStream: null, settle: null, inFlightSyntheses: 0, maxConcurrentSyntheses: 0, contextList: [], intervals: new Map(), timers: new Map(), activeActivities: 0, analysisSamples: 0, resumeCalls: 0, suspendCalls: 0, stoppedSources: 0, analyzersDisposed: 0, statusSignals: [], audioSignals: [], resolveAudio: null };
+  const renderedPCM = [];
+  const readPaths = [];
+  const synthesisIDs = new Map();
   class Target extends EventTarget {
     constructor() { super(); this.listeners = new Map(); }
     addEventListener(type, listener, options) { const entries = this.listeners.get(type) ?? new Set(); entries.add(listener); this.listeners.set(type, entries); super.addEventListener(type, listener, options); }
@@ -578,15 +709,15 @@ async function playbackSetup({ fail = false, failTimes = fail ? Infinity : 0, de
     async suspend() { stats.suspendCalls++; if (this.suspendMode === "pending") await new Promise((resolve) => { this.resolveSuspend = resolve; }); if (this.state !== "closed") this.setState("suspended"); }
     async close() { if (this.state !== "closed") stats.closed++; this.setState("closed"); }
     createAnalyser() { return { fftSize: 256, getFloatTimeDomainData(buffer) { stats.analysisSamples++; buffer.fill(0); }, disconnect() { stats.analyzersDisposed++; } }; }
-    createBuffer(_channels, count, sampleRate) { stats.samples += count; stats.maxBufferSamples = Math.max(stats.maxBufferSamples, count); return { duration: count / sampleRate, getChannelData: () => new Float32Array(count) }; }
-    createBufferSource() { const context = this; return { connect() {}, disconnect() {}, stop() { stats.stoppedSources++; }, start(when) { stats.starts++; stats.maxAhead = Math.max(stats.maxAhead, when + this.buffer.duration - context.currentTime); if (!stats.streamComplete) stats.startsBeforeComplete++; } }; }
+    createBuffer(_channels, count, sampleRate) { stats.samples += count; stats.maxBufferSamples = Math.max(stats.maxBufferSamples, count); const channel = new Float32Array(count); return { duration: count / sampleRate, getChannelData: () => channel }; }
+    createBufferSource() { const context = this; return { connect() {}, disconnect() {}, stop() { stats.stoppedSources++; }, start(when) { stats.starts++; if (capturePCM) renderedPCM.push(...this.buffer.getChannelData(0)); stats.maxAhead = Math.max(stats.maxAhead, when + this.buffer.duration - context.currentTime); if (!stats.streamComplete) stats.startsBeforeComplete++; } }; }
   }
   const document = Object.assign(new Target(), { hidden: false });
   const window = Object.assign(new Target(), { location: { origin: "https://example.test" } });
   const timerGlobals = {
     setInterval(callback, milliseconds) { const timer = setInterval(callback, milliseconds); stats.intervals.set(timer, milliseconds); return timer; },
     clearInterval(timer) { stats.intervals.delete(timer); clearInterval(timer); },
-    setTimeout(callback, milliseconds) { const timer = setTimeout(() => { stats.timers.delete(timer); callback(); }, milliseconds === 3000 ? operationDeadlineMS : milliseconds); stats.timers.set(timer, milliseconds); return timer; },
+    setTimeout(callback, milliseconds) { const timer = setTimeout(() => { stats.timers.delete(timer); callback(); }, milliseconds === 3000 ? operationDeadlineMS : milliseconds === 25000 ? readDeadlineMS : milliseconds); stats.timers.set(timer, milliseconds); return timer; },
     clearTimeout(timer) { stats.timers.delete(timer); clearTimeout(timer); },
   };
   const signalPromise = (pending, signal) => new Promise((resolve, reject) => {
@@ -597,39 +728,53 @@ async function playbackSetup({ fail = false, failTimes = fail ? Infinity : 0, de
   });
   const { createSpeechPlaybackLifecycle } = await load("../features/chat/lib/speech-playback-lifecycle.ts", ["createSpeechPlaybackLifecycle"], {
     ...timerGlobals, document, window, createMediaSpectrum, isRecordingActive: () => stats.recording,
+    readSessionID: () => sessionID, SESSION_SNAPSHOT_CHANGED_EVENT: "session-snapshot-changed",
     beginPlaybackActivity: () => { stats.activeActivities++; let stopped = false; return { stop() { if (!stopped) stats.activeActivities--; stopped = true; }, publishLevel() {} }; },
   });
   const audio = new Uint8Array(44 + sampleCount * 2);
   const view = new DataView(audio.buffer);
   for (const [offset, text] of [[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]]) for (let i = 0; i < text.length; i++) audio[offset + i] = text.charCodeAt(i);
   view.setUint32(4, streamingHeader ? 0xffffffff : audio.length - 8, true); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, 24000, true); view.setUint16(34, 16, true); view.setUint32(40, streamingHeader ? 0xffffffff : sampleCount * 2, true);
+  if (capturePCM) for (let index = 0; index < sampleCount; index++) view.setInt16(44 + index * 2, index % 32767, true);
   const api = await load("../features/chat/lib/speech-playback.ts", ["configureSpeechPlayback", "playSpeech", "stopSpeechPlayback", "stopSpeechPlaybackForMessage", "reconcileSpeechPlaybackMessage", "getSpeechPlaybackState", "splitSpeechText", "normalizeSpeechText"], {
     ...timerGlobals, AudioContext: Context, createSpeechPlaybackLifecycle, normalizeSpeechContent, document, window, URL,
     isRecordingActive: () => stats.recording,
     synthesizeSpeech: (_token, text, options, requestID, retry, signal) => {
       stats.syntheses++; stats.requests.push({ text, options, requestID, retry, signal });
+      if (expectedVersion && options.configurationVersion !== expectedVersion) return Promise.reject(Object.assign(new Error("speech.tts_configuration_changed"), { status: 409 }));
       stats.inFlightSyntheses++; stats.maxConcurrentSyntheses = Math.max(stats.maxConcurrentSyntheses, stats.inFlightSyntheses);
-      const result = { id: `audio-${stats.syntheses}`, media_url: "/api/v1/speech/tts/audio/audio", status: statuses[stats.syntheses - 1] ?? "pending" };
-      const promise = stats.syntheses <= failTimes ? Promise.reject(new Error("failed")) : deferred ? new Promise((resolve) => { stats.resolve = () => resolve(result); }) : Promise.resolve(result);
+      const id = synthesisIDs.get(requestID) ?? `audio-${stats.syntheses}`;
+      synthesisIDs.set(requestID, id);
+      const result = { id, media_url: `/api/v1/speech/tts/${id}/audio`, status: statuses[stats.syntheses - 1] ?? "pending" };
+      const promise = submitDisconnects.includes(stats.syntheses) ? Promise.reject(Object.assign(new Error("disconnected"), { name: "ApiNetworkError" })) : stats.syntheses <= failTimes ? Promise.reject(new Error("failed")) : deferred ? new Promise((resolve) => { stats.resolve = () => resolve(result); }) : Promise.resolve(result);
       return signalPromise(promise, signal).finally(() => { stats.inFlightSyntheses--; });
     },
     getSpeechSynthesis: async (_token, _id, signal) => {
       stats.statusSignals.push(signal);
       const result = { status: settledStatuses[stats.syntheses - 1] ?? (incomplete ? "uncertain" : holdStream && !stats.streamComplete ? "pending" : "complete") };
+      if (metadataBytes && result.status === "complete") result.audio_bytes = audio.length;
       return signalPromise(deferSettlement ? new Promise((resolve) => { stats.settle = () => resolve(result); }) : Promise.resolve(result), signal);
     },
-    authedFetch: async (_path, options) => {
+    authedFetch: async (path, options) => {
       stats.reads++;
+      readPaths.push(path);
       stats.audioSignals.push(options.signal);
       if (stats.reads <= expiredReads) throw Object.assign(new Error("expired"), { status: 410 });
       let offset = 0; let index = 0; let cancelled = false;
+      const cut = cuts[stats.reads];
+      const endOfRead = cut?.bytes ?? audio.length;
       const response = new Response(new ReadableStream({
         pull(controller) {
-          if (offset >= audio.length) {
+          if (offset >= endOfRead) {
+            if (cut) {
+              const finish = () => { if (cancelled) return; if (cut.error) controller.error(Object.assign(new Error("disconnected"), { name: "TypeError" })); else controller.close(); };
+              if (cut.deferred) return new Promise((resolve) => { stats.finishCut = () => { finish(); resolve(); }; });
+              finish(); return;
+            }
             if (holdStream) return new Promise((resolve) => { stats.finishStream = () => { stats.streamComplete = true; if (!cancelled) controller.close(); resolve(); }; });
             stats.streamComplete = true; controller.close(); return;
           }
-          const end = Math.min(audio.length, offset + (chunkSizes[index++] ?? audio.length));
+          const end = Math.min(endOfRead, offset + (chunkSizes[index++] ?? audio.length));
           controller.enqueue(audio.subarray(offset, end)); offset = end;
         },
         cancel() { cancelled = true; stats.cancelled++; },
@@ -637,9 +782,22 @@ async function playbackSetup({ fail = false, failTimes = fail ? Infinity : 0, de
       return deferredAudio ? new Promise((resolve) => { stats.resolveAudio = () => resolve(response); }) : response;
     },
   });
+  const configure = api.configureSpeechPlayback;
+  stats.refreshes = 0;
+  api.configureSpeechPlayback = ({ scope, user, token, enabled, refreshOutput, ...controls }) => {
+    const output = enabled ? controls : undefined;
+    configure({ scope, user, token, output, refreshOutput: async () => {
+      stats.refreshes++;
+      return refreshOutput ? refreshOutput() : output;
+    } });
+  };
   const config = { scope: "conversation", user: "user", token: "token", provider: "deepseek", voice: "stella", enabled: true };
   api.configureSpeechPlayback(config);
-  return { api, stats, config, document, window };
+  const changeSession = (nextSessionID) => {
+    sessionID = nextSessionID;
+    window.dispatchEvent(Object.assign(new Event("session-snapshot-changed"), { detail: { sessionID } }));
+  };
+  return { api, stats, config, document, window, renderedPCM, readPaths, synthesisIDs, changeSession };
 }
 
 test("TTS synthesis identity is separate from playback: repeated play reuses one synthesis and current voice changes its version", async () => {
@@ -683,6 +841,104 @@ test("MiMo schedules streaming WAV audio while the synthesis job and media strea
   assert.equal(api.getSpeechPlaybackState().status, "idle");
 });
 
+const longMiMoReply = `${"甲".repeat(420)}。${"乙".repeat(420)}。${"丙".repeat(250)}。`;
+
+test("MiMo auto-read resumes a thousand-character reply at the exact frame after a disconnected or silently truncated WAV", async () => {
+  const sampleCount = 1440;
+  for (const error of [true, false]) {
+    const { api, stats, config, renderedPCM, readPaths, synthesisIDs } = await playbackSetup({
+      sampleCount, clockScale: 1000, metadataBytes: true, streamingHeader: true, capturePCM: true,
+      cuts: { 2: { bytes: 44 + 511 * 2 + 1, error } },
+    });
+    api.configureSpeechPlayback({ ...config, ...resolveSpeechPreferences(mimoCapability, {}), maxWeightedCharacters: 1200, autoReadEnabled: true });
+    await api.playSpeech("long-auto", longMiMoReply, assert.fail, { autoRead: true });
+    assert.equal(stats.syntheses, 3);
+    assert.equal(synthesisIDs.size, 3);
+    assert.equal(stats.requests.map(({ text }) => text).join(""), longMiMoReply);
+    assert.deepEqual(readPaths, ["/api/v1/speech/tts/audio-1/audio", "/api/v1/speech/tts/audio-2/audio", "/api/v1/speech/tts/audio-2/audio", "/api/v1/speech/tts/audio-3/audio"]);
+    assert.deepEqual(renderedPCM, Array.from({ length: sampleCount * 3 }, (_, index) => index % sampleCount / 32768));
+    assert.equal(api.getSpeechPlaybackState().status, "idle");
+  }
+});
+
+test("MiMo auto-read honors an explicit pause and discards recovery on navigation or configuration change", async () => {
+  for (const action of ["resume", "navigate", "reconfigure"]) {
+    const { api, stats, config } = await playbackSetup({ clockScale: 1000, metadataBytes: true, streamingHeader: true, cuts: { 2: { bytes: 144, error: true, deferred: true } } });
+    const output = { ...config, ...resolveSpeechPreferences(mimoCapability, {}), maxWeightedCharacters: 1200, autoReadEnabled: true };
+    api.configureSpeechPlayback(output);
+    const pending = api.playSpeech("long-auto", longMiMoReply, assert.fail, { autoRead: true });
+    await waitForPlayback(() => Boolean(stats.finishCut) && stats.samples > 240);
+    await api.playSpeech("long-auto", longMiMoReply, assert.fail, { manual: true });
+    stats.finishCut();
+    assert.equal(api.getSpeechPlaybackState().status, "paused");
+    if (action === "resume") {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(stats.reads, 2);
+      await api.playSpeech("long-auto", longMiMoReply, assert.fail, { manual: true });
+    } else if (action === "navigate") {
+      api.configureSpeechPlayback({ ...output, scope: "different-conversation" });
+    } else {
+      api.configureSpeechPlayback({ ...output, configurationVersion: "changed" });
+    }
+    await pending;
+    assert.equal(stats.reads, action === "resume" ? 4 : 2);
+    assert.equal(stats.syntheses, action === "resume" ? 3 : 2);
+  }
+});
+
+test("MiMo auto-read cancels a stalled media reader and reconnects from the frames that played", async () => {
+  const { api, stats, config, readPaths } = await playbackSetup({ clockScale: 1000, metadataBytes: true, readDeadlineMS: 40, cuts: { 2: { bytes: 144, deferred: true } } });
+  api.configureSpeechPlayback({ ...config, ...resolveSpeechPreferences(mimoCapability, {}), maxWeightedCharacters: 1200, autoReadEnabled: true });
+  await api.playSpeech("long-auto", longMiMoReply, assert.fail, { autoRead: true });
+  assert.equal(stats.cancelled, 1);
+  assert.equal(readPaths[1], readPaths[2]);
+  assert.equal(stats.samples, 720);
+  assert.equal(stats.timers.size, 0);
+});
+
+test("MiMo auto-read reconciles a lost next-segment submission with its original ID", async () => {
+  const { api, stats, config, synthesisIDs } = await playbackSetup({ clockScale: 1000, submitDisconnects: [2] });
+  api.configureSpeechPlayback({ ...config, ...resolveSpeechPreferences(mimoCapability, {}), maxWeightedCharacters: 1200, autoReadEnabled: true });
+  await api.playSpeech("long-auto", longMiMoReply, assert.fail, { autoRead: true });
+  assert.equal(stats.reads, 3);
+  assert.equal(stats.syntheses, 4);
+  assert.equal(synthesisIDs.size, 3);
+  assert.equal(stats.requests[1].requestID, stats.requests[2].requestID);
+  assert.equal(stats.requests[1].text, stats.requests[2].text);
+  assert.equal(stats.requests[2].retry, false);
+  assert.equal(stats.samples, 720);
+});
+
+test("a different authentication session aborts playback before an in-flight attempt can adopt another account's token", async () => {
+  const { api, stats, config, changeSession } = await playbackSetup({ deferred: true, sessionID: "account-a" });
+  api.configureSpeechPlayback({ ...config, ...resolveSpeechPreferences(mimoCapability, {}), autoReadEnabled: true });
+  const pending = api.playSpeech("current", "Private reply", assert.fail, { autoRead: true });
+  await waitForPlayback(() => Boolean(stats.resolve));
+  changeSession("account-a");
+  assert.equal(stats.requests[0].signal.aborted, false);
+  changeSession("account-b");
+  assert.equal(stats.requests[0].signal.aborted, true);
+  stats.resolve();
+  await pending;
+  assert.equal(stats.reads, 0);
+  assert.equal(api.getSpeechPlaybackState().status, "idle");
+});
+
+test("automatic recovery is bounded and stops on uncertain upstream audio without paying for another attempt", async () => {
+  const cut = { bytes: 144, error: true };
+  for (const upstreamUncertain of [false, true]) {
+    const { api, stats, config } = await playbackSetup({ clockScale: 1000, metadataBytes: true, cuts: { 2: cut, 3: cut, 4: cut }, settledStatuses: upstreamUncertain ? ["complete", "uncertain"] : [] });
+    api.configureSpeechPlayback({ ...config, ...resolveSpeechPreferences(mimoCapability, {}), maxWeightedCharacters: 1200, autoReadEnabled: true });
+    const errors = [];
+    await api.playSpeech("long-auto", longMiMoReply, (error) => errors.push(error), { autoRead: true });
+    assert.deepEqual(errors, ["failed"]);
+    assert.equal(stats.syntheses, 2);
+    assert.equal(stats.reads, upstreamUncertain ? 2 : 4);
+    assert.equal(stats.samples, 290);
+    assert.equal(api.getSpeechPlaybackState().status, "error");
+  }
+});
+
 test("TTS cache separates provider, scope, voice, speed and style but survives token rotation and repeated clicks", async () => {
   const { api, stats, config } = await playbackSetup({ clockScale: 1000 });
   const variants = [
@@ -703,6 +959,88 @@ test("TTS cache separates provider, scope, voice, speed and style but survives t
   api.configureSpeechPlayback({ ...config, user: "another-user" });
   await api.playSpeech("message", "Hello", assert.fail);
   assert.equal(stats.syntheses, variants.length + 1);
+});
+
+test("new playback verifies model and configuration revision before reusing audio, once per reply", async () => {
+  const { api, stats, config } = await playbackSetup({ clockScale: 1000 });
+  let output = { provider: "mimo", voice: "冰糖", model: "model-one", configurationVersion: "one", maxWeightedCharacters: 5 };
+  let rejectRefresh = false;
+  const refreshOutput = async () => {
+    if (rejectRefresh) throw new Error("capabilities unavailable");
+    return output;
+  };
+  api.configureSpeechPlayback({ ...config, ...output, refreshOutput });
+  await api.playSpeech("message", "Hello again", assert.fail);
+  assert.equal(stats.refreshes, 1);
+  assert.equal(stats.syntheses, 3);
+
+  rejectRefresh = true;
+  const errors = [];
+  await api.playSpeech("message", "Hello again", (error) => errors.push(error));
+  assert.deepEqual(errors, ["failed"]);
+  assert.equal(stats.reads, 3);
+  rejectRefresh = false;
+
+  output = { ...output, model: "model-two" };
+  await api.playSpeech("message", "Hello again", assert.fail);
+  assert.equal(stats.syntheses, 6);
+  output = { ...output, configurationVersion: "two" };
+  await api.playSpeech("message", "Hello again", assert.fail);
+  assert.equal(stats.syntheses, 9);
+  await api.playSpeech("message", "Hello again", assert.fail);
+  assert.equal(stats.syntheses, 9);
+  assert.equal(stats.reads, 12);
+  assert.equal(stats.refreshes, 5);
+  assert.notEqual(stats.requests[0].requestID, stats.requests[3].requestID);
+  assert.equal(stats.requests[3].options.model, undefined);
+  assert.equal(stats.requests[3].options.configurationVersion, "one");
+  assert.equal(stats.requests[6].options.configurationVersion, "two");
+});
+
+test("playback adopts updated controls published by its own refresh and remains enabled without a voice selector", async () => {
+  const { api, stats, config } = await playbackSetup({ clockScale: 1000 });
+  const output = { provider: "mimo", model: "mimo-v2.5-tts-voicedesign", style: "Warm, clear voice", voice: undefined };
+  api.configureSpeechPlayback({ ...config, refreshOutput: async () => {
+    api.configureSpeechPlayback({ ...config, ...output });
+    return output;
+  } });
+  await api.playSpeech("message", "Hello", assert.fail);
+  assert.equal(stats.syntheses, 1);
+  assert.equal(stats.requests[0].options.voice, undefined);
+  assert.equal(stats.requests[0].options.style, output.style);
+});
+
+test("a configuration conflict ends playback and a manual retry verifies the new revision before synthesis", async () => {
+  const { api, stats, config } = await playbackSetup({ expectedVersion: "new", clockScale: 1000 });
+  const errors = [];
+  let configurationVersion = "old";
+  api.configureSpeechPlayback({ ...config, refreshOutput: async () => ({ provider: config.provider, voice: config.voice, configurationVersion }) });
+  await api.playSpeech("message", "Hello", (error) => errors.push(error), { manual: true });
+  assert.equal(stats.syntheses, 1);
+  assert.equal(stats.reads, 0);
+  assert.deepEqual(errors, ["failed"]);
+
+  configurationVersion = "new";
+  await api.playSpeech("message", "Hello", assert.fail, { manual: true });
+  assert.equal(stats.syntheses, 2);
+  assert.equal(stats.refreshes, 2);
+  assert.equal(stats.reads, 1);
+  assert.notEqual(stats.requests[0].requestID, stats.requests[1].requestID);
+  assert.equal(stats.requests[1].retry, false);
+});
+
+test("automatic playback rechecks the effective opt-in before synthesis; manual playback is still available", async () => {
+  const { api, stats, config } = await playbackSetup({ clockScale: 1000 });
+  let autoReadEnabled = false;
+  api.configureSpeechPlayback({ ...config, refreshOutput: async () => ({ provider: config.provider, voice: config.voice, autoReadEnabled }) });
+  await api.playSpeech("message", "Hello", assert.fail, { autoRead: true });
+  assert.equal(stats.syntheses, 0);
+  await api.playSpeech("message", "Hello", assert.fail, { manual: true });
+  assert.equal(stats.syntheses, 1);
+  autoReadEnabled = true;
+  await api.playSpeech("message-two", "New reply", assert.fail, { autoRead: true });
+  assert.equal(stats.syntheses, 2);
+  assert.equal(stats.refreshes, 3);
 });
 
 test("edited or regenerated reply text gets a new synthesis while unchanged spoken text reuses its cache", async () => {
@@ -755,12 +1093,15 @@ test("changing synthesis controls cancels an active attempt while equivalent con
   }
 });
 
-test("playback hook reacts to resolved controls without restarting for unrelated settings or capability refresh objects", async () => {
+test("playback hook tracks selected model and controls and resolves fresh capabilities against current preferences", async () => {
   const runtime = hookRuntime(); const configurations = [];
   let settings = {}; let capabilities = { selected_tts_provider: "mimo", tts: [mimoCapability] };
+  const refreshes = [];
+  const freshCapability = { ...mimoCapability, voices: undefined, model: "mimo-v2.5-tts-voicedesign", configuration_version: "revised" };
   const { useChatSpeechPlayback } = await load("../features/chat/hooks/use-chat-speech-playback.ts", ["useChatSpeechPlayback"], {
-    React: runtime.React, getSelectedSpeechTTSCapability, resolveSpeechPreferences,
-    useOptionalAuthSession: () => ({ accessToken: "token", user: { publicID: "user" } }), useUserSettings: () => ({ settings }), useSpeechCapabilities: () => capabilities,
+    React: runtime.React, getSelectedSpeechTTSCapability, isSpeechAutoReadEnabled, resolveSpeechPreferences,
+    useOptionalAuthSession: () => ({ accessToken: "token", user: { publicID: "user" } }), useUserSettings: () => ({ settings, loaded: true }), useSpeechCapabilities: () => capabilities,
+    refreshSpeechCapabilities: async (...args) => { refreshes.push(args); return { ...capabilities, tts: [freshCapability] }; },
     useTranslations: () => (value) => value, configureSpeechPlayback: (configuration) => configurations.push(configuration),
     subscribeResponseCompletion: () => () => {}, stopSpeechPlayback() {},
   });
@@ -771,7 +1112,14 @@ test("playback hook reacts to resolved controls without restarting for unrelated
     render(); assert.equal(configurations.length, 1);
     settings = { "chat.speech_preferences": JSON.stringify({ mimo: { speed: "normal", style: "" } }) };
     render(); assert.equal(configurations.length, 2);
-    assert.equal(configurations[1].provider, "mimo"); assert.equal(configurations[1].speed, "normal"); assert.equal(configurations[1].style, "");
+    assert.equal(configurations[1].output.provider, "mimo"); assert.equal(configurations[1].output.speed, "normal"); assert.equal(configurations[1].output.style, "");
+    const refreshed = await configurations[0].refreshOutput();
+    assert.deepEqual(refreshes, [["token", "user"]]);
+    assert.equal(refreshed.speed, "normal"); assert.equal(refreshed.voice, undefined);
+    assert.equal(refreshed.model, "mimo-v2.5-tts-voicedesign"); assert.equal(refreshed.configurationVersion, "revised");
+    capabilities = { ...capabilities, tts: [freshCapability] };
+    render(); assert.equal(configurations.length, 3);
+    assert.equal(configurations[2].output.configurationVersion, "revised");
   } finally { runtime.cleanup(); }
 });
 
@@ -814,6 +1162,7 @@ test("manual pause and resume reuse the active TTS stream without synthesis or p
   assert.equal(api.getSpeechPlaybackState().status, "playing");
   await pending;
   assert.equal(stats.syntheses, 1); assert.equal(stats.reads, 1);
+  assert.equal(stats.refreshes, 1);
 });
 
 test("manual retry after transport failure reconciles the same request identity instead of remaining stuck or creating another paid attempt", async () => {
@@ -1067,6 +1416,31 @@ test("synthesis and status APIs pass cancellation signals without issuing backen
   await getSpeechSynthesis("token", "accepted-job", controller.signal);
   assert.equal(requests[0][1].signal, controller.signal); assert.equal(requests[1][1].signal, controller.signal);
   assert.deepEqual(requests.map(([path]) => path), ["/api/v1/speech/tts", "/api/v1/speech/tts/accepted-job"]);
+});
+
+test("a 401 on a TTS segment uses the shared refreshed token and preserves the request identity", async () => {
+  const { createAuthClient } = await load("../../../packages/core/src/auth/refresh.ts", ["createAuthClient"]);
+  const requests = [];
+  let token = "expired";
+  let refreshes = 0;
+  const authClient = createAuthClient({
+    store: { readAccessToken: () => token, readRevision: () => 0, write: ({ accessToken }) => { token = accessToken; }, clear() {} },
+    refreshSession: async () => { refreshes++; return { accessToken: "fresh", sessionID: "session" }; },
+    classifyError: (error) => error.status === 401 ? "unauthorized" : "other",
+  });
+  const { synthesizeSpeech } = await load("../shared/api/speech.ts", ["synthesizeSpeech"], {
+    authedRequest: (_path, { accessToken, body }, allowRefresh) => authClient.withAuthRetry({
+      accessToken, allowRefresh,
+      execute: async (token) => {
+        requests.push({ accessToken: token, body });
+        if (token === "expired") throw Object.assign(new Error("unauthorized"), { status: 401 });
+        return { id: "same-operation" };
+      },
+    }),
+  });
+  assert.equal((await synthesizeSpeech("expired", "Next sentence", { provider: "mimo", voice: "冰糖" }, "one-segment")).id, "same-operation");
+  assert.equal(refreshes, 1);
+  assert.deepEqual(requests.map(({ accessToken, body }) => [accessToken, body.request_id, body.retry]), [["expired", "one-segment", false], ["fresh", "one-segment", false]]);
 });
 
 test("a late native suspend honors a newer Continue click before or after the operation deadline", async () => {

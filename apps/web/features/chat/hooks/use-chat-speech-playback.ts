@@ -3,33 +3,52 @@ import * as React from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { useUserSettings } from "@/entities/user-settings";
-import { configureSpeechPlayback, playSpeech, stopSpeechPlayback } from "@/features/chat/lib/speech-playback";
-import { getSelectedSpeechTTSCapability, resolveSpeechPreferences } from "@/features/chat/lib/speech-preferences";
+import { configureSpeechPlayback, playSpeech, stopSpeechPlayback, type SpeechPlaybackOutput } from "@/features/chat/lib/speech-playback";
+import { getSelectedSpeechTTSCapability, isSpeechAutoReadEnabled, resolveSpeechPreferences } from "@/features/chat/lib/speech-preferences";
 import { subscribeResponseCompletion } from "@/features/chat/lib/response-completion";
+import type { SpeechCapabilities } from "@/shared/api/speech";
 import { useOptionalAuthSession } from "@/shared/auth/auth-session-context";
-import { useSpeechCapabilities } from "@/shared/hooks/use-speech-capabilities";
+import { refreshSpeechCapabilities, useSpeechCapabilities } from "@/shared/hooks/use-speech-capabilities";
+
+function resolveSpeechPlaybackOutput(capabilities: SpeechCapabilities, settings: Readonly<Record<string, string | undefined>>): SpeechPlaybackOutput | undefined {
+  const capability = getSelectedSpeechTTSCapability(capabilities);
+  if (!capability) return undefined;
+  return {
+    ...resolveSpeechPreferences(capability, settings),
+    model: capability.model,
+    configurationVersion: capability.configuration_version,
+    maxWeightedCharacters: capability.max_weighted_characters,
+    maxTextBytes: capability.max_text_bytes,
+  };
+}
 
 export function useChatSpeechPlayback(conversationID: string | null, draftScope: string) {
   const auth = useOptionalAuthSession();
-  const { settings } = useUserSettings();
+  const { settings, loaded } = useUserSettings();
   const capabilities = useSpeechCapabilities();
   const t = useTranslations("chat.speech");
   const scope = conversationID ?? draftScope;
-  const capability = getSelectedSpeechTTSCapability(capabilities);
-  const { provider = "", voice = "", speed, style } = capability ? resolveSpeechPreferences(capability, settings) : {};
-  const enabled = Boolean(capability && voice);
-  const maxWeightedCharacters = capability?.max_weighted_characters;
-  const maxTextBytes = capability?.max_text_bytes;
+  const { provider, voice, speed, style, model, configurationVersion, maxWeightedCharacters, maxTextBytes } = resolveSpeechPlaybackOutput(capabilities, settings) ?? {};
   const user = String(auth?.user?.publicID ?? auth?.user?.id ?? auth?.accessToken ?? "");
   const token = auth?.accessToken ?? "";
-  const latest = React.useRef({ conversationID, settings, scope, t }); latest.current = { conversationID, settings, scope, t };
+  const capabilitiesUser = auth?.user?.publicID || token;
+  const autoReadEnabled = loaded && isSpeechAutoReadEnabled(capabilities, settings["chat.auto_read_replies"]);
+  const latest = React.useRef({ conversationID, settings, scope, t, autoReadEnabled, loaded });
+  latest.current = { conversationID, settings, scope, t, autoReadEnabled, loaded };
+  const refreshOutput = React.useCallback(async () => {
+    const fresh = await refreshSpeechCapabilities(token, capabilitiesUser);
+    const { settings, loaded } = latest.current;
+    const output = resolveSpeechPlaybackOutput(fresh, settings);
+    return output && { ...output, autoReadEnabled: loaded && isSpeechAutoReadEnabled(fresh, settings["chat.auto_read_replies"]) };
+  }, [token, capabilitiesUser]);
   React.useLayoutEffect(() => {
-    configureSpeechPlayback({ scope, user, token, provider, voice, speed, style, enabled, maxWeightedCharacters, maxTextBytes });
-  }, [scope, user, token, provider, voice, speed, style, enabled, maxWeightedCharacters, maxTextBytes]);
+    const output = provider ? { provider, voice, speed, style, model, configurationVersion, maxWeightedCharacters, maxTextBytes } : undefined;
+    configureSpeechPlayback({ scope, user, token, output, refreshOutput });
+  }, [scope, user, token, provider, voice, speed, style, model, configurationVersion, maxWeightedCharacters, maxTextBytes, refreshOutput]);
   React.useEffect(() => subscribeResponseCompletion((event) => {
     const value = latest.current;
-    if (value.settings["chat.auto_read_replies"] !== "true" || event.conversationID !== (value.conversationID ?? value.scope) || document.hidden) return;
-    void playSpeech(event.messageID, event.content, (reason) => toast.error(value.t(reason === "tooLong" ? "tooLong" : "failed")));
+    if (!value.autoReadEnabled || event.conversationID !== (value.conversationID ?? value.scope) || document.hidden) return;
+    void playSpeech(event.messageID, event.content, (reason) => toast.error(value.t(reason === "tooLong" ? "tooLong" : "failed")), { autoRead: true });
   }), []);
   React.useEffect(() => () => stopSpeechPlayback(), []);
 }

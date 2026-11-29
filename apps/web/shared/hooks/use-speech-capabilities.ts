@@ -4,7 +4,7 @@ import * as React from "react";
 import { getSpeechCapabilities, type SpeechCapabilities } from "@/shared/api/speech";
 import { useOptionalAuthSession } from "@/shared/auth/auth-session-context";
 
-const EMPTY_CAPABILITIES: SpeechCapabilities = { asr: [], tts: [] };
+const EMPTY_CAPABILITIES: SpeechCapabilities = { auto_read_replies_default: false, asr: [], tts: [] };
 const CHANGE_EVENT = "deeix:speech-capabilities-changed";
 const BROADCAST_KEY = "deeix:speech-capabilities-revision";
 type Entry = { value: SpeechCapabilities; token: string; listeners: Set<() => void>; generation: number; completedGeneration: number; pending?: Promise<SpeechCapabilities> };
@@ -38,7 +38,7 @@ function refresh(entry: Entry, force = false): Promise<SpeechCapabilities> {
   })().finally(() => { entry.pending = undefined; });
   return entry.pending;
 }
-/** Recording must use a fresh server-selected source; a failed refresh never falls back to stale configuration. */
+/** Recording and new playback verify the server-selected provider before using it. */
 export function refreshSpeechCapabilities(accessToken: string, userID = accessToken) { return refresh(entryFor(accessToken, userID), true); }
 /** Refresh after an administrator saves speech configuration, including other tabs. */
 export function invalidateSpeechCapabilities() {
