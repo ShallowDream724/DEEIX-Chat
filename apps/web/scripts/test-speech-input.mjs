@@ -14,6 +14,7 @@ async function load(path, names, globals = {}) {
 }
 const { SpeechDraftSegment } = await load("../features/chat/lib/speech-draft.ts", ["SpeechDraftSegment"]);
 const { createMediaSpectrum } = await load("../shared/lib/media-spectrum.ts", ["createMediaSpectrum"]);
+const { ApiError, ApiNetworkError } = await load("../shared/api/http-client.ts", ["ApiError", "ApiNetworkError"]);
 const { isImeComposingKeyEvent } = await load("../shared/lib/platform-shortcuts.ts", ["isImeComposingKeyEvent"]);
 const { speechInputKeyAction } = await load("../features/chat/lib/speech-keyboard.ts", ["speechInputKeyAction"], { isImeComposingKeyEvent });
 const { getSelectedSpeechTTSCapability, isSpeechAutoReadEnabled, parseSpeechPreferences, resolveSpeechPreferenceControls, resolveSpeechPreferences } = await load("../features/chat/lib/speech-preferences.ts", ["getSelectedSpeechTTSCapability", "isSpeechAutoReadEnabled", "parseSpeechPreferences", "resolveSpeechPreferenceControls", "resolveSpeechPreferences"]);
@@ -690,7 +691,7 @@ test("track-overload allowlist excludes mobile, unknown Chromium brands and old 
   assert.equal(await run({ ...browser, userAgent: "iPhone Chrome/140" }), false);
 });
 
-async function playbackSetup({ fail = false, failTimes = fail ? Infinity : 0, expectedVersion, deferred = false, incomplete = false, statuses = [], settledStatuses = [], expiredReads = 0, sampleCount = 240, clockScale = 1, chunkSizes = [], streamingHeader = false, holdStream = false, deferSettlement = false, deferredAudio = false, operationDeadlineMS = 3000, readDeadlineMS = 25000, cuts = {}, capturePCM = false, metadataBytes = false, submitDisconnects = [], sessionID = "" } = {}) {
+async function playbackSetup({ fail = false, expectedVersion, deferred = false, incomplete = false, statuses = [], settledStatuses = [], expiredReads = 0, audioErrors = [], sampleCount = 240, clockScale = 1, chunkSizes = [], streamingHeader = false, holdStream = false, deferSettlement = false, deferredAudio = false, operationDeadlineMS = 3000, readDeadlineMS = 25000, cuts = {}, capturePCM = false, metadataBytes = false, submitDisconnects = [], sessionID = "" } = {}) {
   const stats = { syntheses: 0, requests: [], reads: 0, contexts: 0, closed: 0, recording: false, resolve: null, samples: 0, maxBufferSamples: 0, maxAhead: 0, cancelled: 0, starts: 0, streamComplete: false, startsBeforeComplete: 0, finishStream: null, settle: null, inFlightSyntheses: 0, maxConcurrentSyntheses: 0, contextList: [], intervals: new Map(), timers: new Map(), activeActivities: 0, analysisSamples: 0, resumeCalls: 0, suspendCalls: 0, stoppedSources: 0, analyzersDisposed: 0, statusSignals: [], audioSignals: [], resolveAudio: null };
   const renderedPCM = [];
   const readPaths = [];
@@ -737,16 +738,16 @@ async function playbackSetup({ fail = false, failTimes = fail ? Infinity : 0, ex
   view.setUint32(4, streamingHeader ? 0xffffffff : audio.length - 8, true); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, 24000, true); view.setUint16(34, 16, true); view.setUint32(40, streamingHeader ? 0xffffffff : sampleCount * 2, true);
   if (capturePCM) for (let index = 0; index < sampleCount; index++) view.setInt16(44 + index * 2, index % 32767, true);
   const api = await load("../features/chat/lib/speech-playback.ts", ["configureSpeechPlayback", "playSpeech", "stopSpeechPlayback", "stopSpeechPlaybackForMessage", "reconcileSpeechPlaybackMessage", "getSpeechPlaybackState", "splitSpeechText", "normalizeSpeechText"], {
-    ...timerGlobals, AudioContext: Context, createSpeechPlaybackLifecycle, normalizeSpeechContent, document, window, URL,
+    ...timerGlobals, ApiError, ApiNetworkError, AudioContext: Context, createSpeechPlaybackLifecycle, normalizeSpeechContent, document, window, URL,
     isRecordingActive: () => stats.recording,
     synthesizeSpeech: (_token, text, options, requestID, retry, signal) => {
       stats.syntheses++; stats.requests.push({ text, options, requestID, retry, signal });
-      if (expectedVersion && options.configurationVersion !== expectedVersion) return Promise.reject(Object.assign(new Error("speech.tts_configuration_changed"), { status: 409 }));
+      if (expectedVersion && options.configurationVersion !== expectedVersion) return Promise.reject(new ApiError("speech configuration changed", 409, undefined, "speech.tts_configuration_changed"));
       stats.inFlightSyntheses++; stats.maxConcurrentSyntheses = Math.max(stats.maxConcurrentSyntheses, stats.inFlightSyntheses);
       const id = synthesisIDs.get(requestID) ?? `audio-${stats.syntheses}`;
       synthesisIDs.set(requestID, id);
       const result = { id, media_url: `/api/v1/speech/tts/${id}/audio`, status: statuses[stats.syntheses - 1] ?? "pending" };
-      const promise = submitDisconnects.includes(stats.syntheses) ? Promise.reject(Object.assign(new Error("disconnected"), { name: "ApiNetworkError" })) : stats.syntheses <= failTimes ? Promise.reject(new Error("failed")) : deferred ? new Promise((resolve) => { stats.resolve = () => resolve(result); }) : Promise.resolve(result);
+      const promise = submitDisconnects.includes(stats.syntheses) ? Promise.reject(new ApiNetworkError()) : fail ? Promise.reject(new Error("failed")) : deferred ? new Promise((resolve) => { stats.resolve = () => resolve(result); }) : Promise.resolve(result);
       return signalPromise(promise, signal).finally(() => { stats.inFlightSyntheses--; });
     },
     getSpeechSynthesis: async (_token, _id, signal) => {
@@ -759,6 +760,7 @@ async function playbackSetup({ fail = false, failTimes = fail ? Infinity : 0, ex
       stats.reads++;
       readPaths.push(path);
       stats.audioSignals.push(options.signal);
+      if (audioErrors[stats.reads - 1]) throw audioErrors[stats.reads - 1];
       if (stats.reads <= expiredReads) throw Object.assign(new Error("expired"), { status: 410 });
       let offset = 0; let index = 0; let cancelled = false;
       const cut = cuts[stats.reads];
@@ -931,7 +933,7 @@ test("automatic recovery is bounded and stops on uncertain upstream audio withou
     api.configureSpeechPlayback({ ...config, ...resolveSpeechPreferences(mimoCapability, {}), maxWeightedCharacters: 1200, autoReadEnabled: true });
     const errors = [];
     await api.playSpeech("long-auto", longMiMoReply, (error) => errors.push(error), { autoRead: true });
-    assert.deepEqual(errors, ["failed"]);
+    assert.deepEqual(errors, [upstreamUncertain ? "generationInterrupted" : "failed"]);
     assert.equal(stats.syntheses, 2);
     assert.equal(stats.reads, upstreamUncertain ? 2 : 4);
     assert.equal(stats.samples, 290);
@@ -1018,7 +1020,7 @@ test("a configuration conflict ends playback and a manual retry verifies the new
   await api.playSpeech("message", "Hello", (error) => errors.push(error), { manual: true });
   assert.equal(stats.syntheses, 1);
   assert.equal(stats.reads, 0);
-  assert.deepEqual(errors, ["failed"]);
+  assert.deepEqual(errors, ["configurationChanged"]);
 
   configurationVersion = "new";
   await api.playSpeech("message", "Hello", assert.fail, { manual: true });
@@ -1166,21 +1168,58 @@ test("manual pause and resume reuse the active TTS stream without synthesis or p
 });
 
 test("manual retry after transport failure reconciles the same request identity instead of remaining stuck or creating another paid attempt", async () => {
-  const { api, stats } = await playbackSetup({ failTimes: 1 }); const errors = [];
+  const { api, stats } = await playbackSetup({ submitDisconnects: [1] }); const errors = [];
   await api.playSpeech("message", "Hello", (reason) => errors.push(reason));
   await api.playSpeech("message", "Hello", (reason) => errors.push(reason), { manual: true });
   assert.equal(stats.syntheses, 2); assert.equal(stats.requests[0].requestID, stats.requests[1].requestID);
-  assert.equal(stats.requests[1].retry, false); assert.equal(stats.reads, 1); assert.equal(errors.length, 1);
+  assert.equal(stats.requests[1].retry, false); assert.equal(stats.reads, 1); assert.deepEqual(errors, ["networkError"]);
 });
 
-test("uncertain synthesis never retries automatically; an explicit retry creates one new identity with retry permission", async () => {
-  const { api, stats } = await playbackSetup({ statuses: ["uncertain", "pending"] });
-  await api.playSpeech("message", "Hello", () => {});
-  await api.playSpeech("message", "Hello", () => {});
+test("a cached uncertain synthesis shows the retry prompt before a manual retry starts a new attempt", async () => {
+  const { api, stats, config } = await playbackSetup({ statuses: ["uncertain", "pending"] });
+  api.configureSpeechPlayback({ ...config, autoReadEnabled: true });
+  const errors = [];
+  await api.playSpeech("message", "Hello", (error) => errors.push(error), { manual: true });
+  assert.deepEqual(errors, ["generationInterrupted"]);
+  assert.equal(stats.requests[0].retry, false);
+  assert.equal(stats.reads, 0);
+  await api.playSpeech("message", "Hello", (error) => errors.push(error), { autoRead: true });
   assert.equal(stats.syntheses, 1);
-  await api.playSpeech("message", "Hello", () => {}, { manual: true });
+  assert.deepEqual(errors, ["generationInterrupted", "generationInterrupted"]);
+  await api.playSpeech("message", "Hello", assert.fail, { manual: true });
   assert.equal(stats.syntheses, 2); assert.notEqual(stats.requests[0].requestID, stats.requests[1].requestID);
   assert.equal(stats.requests[1].retry, true); assert.equal(stats.reads, 1);
+});
+
+test("a confirmed uncertain audio response stops auto-read and the next manual click starts a new synthesis", async () => {
+  const { api, stats, config, readPaths } = await playbackSetup({ audioErrors: [new ApiError("speech outcome requires reconciliation", 409, undefined, "speech.uncertain")] });
+  api.configureSpeechPlayback({ ...config, autoReadEnabled: true });
+  const errors = [];
+  await api.playSpeech("message", "Hello", (error) => errors.push(error), { autoRead: true });
+  assert.deepEqual(errors, ["generationInterrupted"]);
+  assert.equal(api.getSpeechPlaybackState().status, "error");
+  await api.playSpeech("message", "Hello", () => {}, { autoRead: true });
+  assert.equal(stats.syntheses, 1);
+  assert.equal(stats.reads, 1);
+
+  await api.playSpeech("message", "Hello", assert.fail, { manual: true });
+  assert.equal(stats.syntheses, 2);
+  assert.notEqual(stats.requests[0].requestID, stats.requests[1].requestID);
+  assert.equal(stats.requests[1].retry, true);
+  assert.deepEqual(readPaths, ["/api/v1/speech/tts/audio-1/audio", "/api/v1/speech/tts/audio-2/audio"]);
+  assert.equal(api.getSpeechPlaybackState().status, "idle");
+});
+
+test("a media disconnect or an unrelated conflict keeps the original synthesis for manual playback", async () => {
+  for (const [audioError, reason] of [[new ApiNetworkError(), "networkError"], [new ApiError("unexpected conflict", 409, undefined, "speech.conflict"), "failed"]]) {
+    const { api, stats, readPaths } = await playbackSetup({ audioErrors: [audioError] });
+    const errors = [];
+    await api.playSpeech("message", "Hello", (error) => errors.push(error), { manual: true });
+    assert.deepEqual(errors, [reason]);
+    await api.playSpeech("message", "Hello", assert.fail, { manual: true });
+    assert.equal(stats.syntheses, 1);
+    assert.deepEqual(readPaths, ["/api/v1/speech/tts/audio-1/audio", "/api/v1/speech/tts/audio-1/audio"]);
+  }
 });
 
 test("expired metadata and a 410 media response allow a bounded fresh synthesis on manual playback", async () => {

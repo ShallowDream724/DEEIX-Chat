@@ -294,6 +294,10 @@
     "resume": "继续朗读",
     "loading": "正在准备朗读…",
     "failed": "朗读失败，请稍后重试",
+    "generationInterrupted": "音频生成中断，点击「重试朗读」再试一次",
+    "networkError": "网络连接中断，请检查网络后重试",
+    "serviceUnavailable": "朗读服务暂不可用，请稍后重试",
+    "configurationChanged": "朗读设置已更新，请重新开始朗读",
     "tooLong": "这条回复过长，暂时无法朗读"
   },
   "messages": {

@@ -1,10 +1,12 @@
 import { authedFetch } from "@/shared/api/authed-client";
+import { ApiError, ApiNetworkError } from "@/shared/api/http-client";
 import { getSpeechSynthesis, synthesizeSpeech, type SpeechSynthesis, type SpeechSynthesisOptions } from "@/shared/api/speech";
 import { isRecordingActive } from "@/shared/lib/media-activity";
 import { normalizeSpeechContent } from "@/features/chat/lib/speech-text";
 import { createSpeechPlaybackLifecycle } from "@/features/chat/lib/speech-playback-lifecycle";
 
 export type SpeechPlaybackState = { messageID: string; status: "idle" | "loading" | "playing" | "paused" | "error" };
+type SpeechPlaybackError = "configurationChanged" | "failed" | "generationInterrupted" | "networkError" | "serviceUnavailable" | "tooLong";
 export type SpeechPlaybackOutput = SpeechSynthesisOptions & { model?: string; configurationVersion?: string; maxWeightedCharacters?: number; maxTextBytes?: number; autoReadEnabled?: boolean };
 type SpeechPlaybackConfig = { scope: string; user: string; token: string; output?: SpeechPlaybackOutput; refreshOutput: () => Promise<SpeechPlaybackOutput | undefined> };
 type SpeechPlaybackSnapshot = SpeechPlaybackOutput & Pick<SpeechPlaybackConfig, "scope" | "user" | "token">;
@@ -87,6 +89,13 @@ function rememberSynthesis(text: string, snapshot: SpeechPlaybackSnapshot, resul
   const entry = cache.get(synthesisKey(text, snapshot));
   if (entry?.result?.id === result.id) entry.result = result;
 }
+class UncertainSynthesisError extends Error {
+  constructor() { super("synthesisUncertain"); }
+}
+function assertSynthesisAvailable(result: SpeechSynthesis | undefined): asserts result is SpeechSynthesis {
+  if (result?.status === "uncertain") throw new UncertainSynthesisError();
+  if (!result || ["failed", "cancelled", "expired"].includes(result.status)) throw new Error("synthesisFailed");
+}
 async function synthesis(text: string, snapshot: SpeechPlaybackSnapshot, manual: boolean, signal: AbortSignal, reconcileTransport = false) {
   if (signal.aborted) throw abortError();
   const key = synthesisKey(text, snapshot);
@@ -119,16 +128,31 @@ async function synthesis(text: string, snapshot: SpeechPlaybackSnapshot, manual:
   }
   let result = entry.result ?? await abortable(entry.pending ?? Promise.reject(new Error("synthesisFailed")), signal);
   if (signal.aborted) throw abortError();
-  if (!result || ["uncertain", "failed", "cancelled", "expired"].includes(result.status)) throw new Error("synthesisFailed");
-  if (!result.media_url) result = await abortable(getSpeechSynthesis(snapshot.token, result.id, signal), signal);
-  rememberSynthesis(text, snapshot, result);
-  if (!result.media_url || ["uncertain", "failed", "cancelled", "expired"].includes(result.status)) throw new Error("synthesisFailed");
+  assertSynthesisAvailable(result);
+  if (!result.media_url) {
+    result = await abortable(getSpeechSynthesis(snapshot.token, result.id, signal), signal);
+    rememberSynthesis(text, snapshot, result);
+    assertSynthesisAvailable(result);
+    if (!result.media_url) throw new Error("synthesisFailed");
+  }
   return result;
 }
 function abortError() { return new DOMException("Aborted", "AbortError"); }
 function isTransientTransportError(error: unknown) {
   return error instanceof Error && (error.name === "ApiNetworkError" || error.name === "TypeError" || error.name === "SyntaxError" ||
     ("status" in error && (error.status === 408 || error.status === 502 || error.status === 503 || error.status === 504)));
+}
+function playbackErrorReason(error: unknown): SpeechPlaybackError {
+  if (error instanceof UncertainSynthesisError) return "generationInterrupted";
+  if (error instanceof ApiNetworkError) return "networkError";
+  if (error instanceof ApiError) {
+    switch (error.errorCode) {
+      case "speech.uncertain": return "generationInterrupted";
+      case "speech.unavailable": return "serviceUnavailable";
+      case "speech.tts_configuration_changed": return "configurationChanged";
+    }
+  }
+  return "failed";
 }
 function abortable<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -254,7 +278,7 @@ async function readWav(response: Response, playback: NonNullable<typeof active>,
     return { position: dataOffset && frames >= (position?.frames ?? 0) ? { frames, sampleRate, dataOffset } : position, byteCount, incomplete };
   } finally { playback.releaseReader(reader); void reader.cancel().catch(() => {}); try { reader.releaseLock(); } catch {} }
 }
-export async function playSpeech(messageID: string, text: string, onError: (reason: string) => void, options: { manual?: boolean; autoRead?: boolean } = {}) {
+export async function playSpeech(messageID: string, text: string, onError: (reason: SpeechPlaybackError) => void, options: { manual?: boolean; autoRead?: boolean } = {}) {
   const start = config;
   if (!start?.output || !start.token || isRecordingActive()) return;
   const normalized = normalizeSpeechText(text);
@@ -326,6 +350,11 @@ export async function playSpeech(messageID: string, text: string, onError: (reas
             return response;
           }), signal));
         } catch (error) {
+          if (error instanceof ApiError && error.errorCode === "speech.uncertain") {
+            // The media endpoint has confirmed that this attempt can no longer stream.
+            rememberSynthesis(textPart, snapshot, { ...result, status: "uncertain" });
+            throw error;
+          }
           if (!(error instanceof Error && "status" in error && error.status === 410)) throw error;
           rememberSynthesis(textPart, snapshot, { ...result, status: "expired" });
           if (!options.manual || replacedExpired || position) throw error;
@@ -342,6 +371,7 @@ export async function playSpeech(messageID: string, text: string, onError: (reas
         if (settled.id && settled.id !== result.id) throw new Error("audioChanged");
         const confirmed = { ...result, ...settled };
         rememberSynthesis(textPart, snapshot, confirmed);
+        if (confirmed.status === "uncertain") throw new UncertainSynthesisError();
         const expected = confirmed.audio_bytes;
         const finished = settled.status === "complete" || (result.status === "complete" && settled.status === "expired");
         // A proxy can end the HTTP stream cleanly before the completed WAV is delivered.
@@ -355,7 +385,7 @@ export async function playSpeech(messageID: string, text: string, onError: (reas
   } catch (error) {
     if (active === playback) {
       stopSpeechPlayback(); update({ messageID, status: "error" });
-      if (!(error instanceof DOMException && error.name === "AbortError")) onError("failed");
+      if (!(error instanceof DOMException && error.name === "AbortError")) onError(playbackErrorReason(error));
     }
   } finally { playback.dispose(); }
 }

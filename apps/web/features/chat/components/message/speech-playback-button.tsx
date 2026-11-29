@@ -15,7 +15,7 @@ export function SpeechPlaybackButton({ messageID, text, disabled }: { messageID:
   if (!isSpeechPlaybackAvailable()) return null;
   const label = status === "playing" ? t("pause") : status === "paused" ? t("resume") : status === "error" ? t("retry") : t("play");
   return <Tooltip><TooltipTrigger asChild>
-    <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground [&_svg]:size-3.5" disabled={disabled || !text.trim() || status === "loading"} aria-label={label} onClick={() => void playSpeech(messageID, text, (reason) => toast.error(t(reason === "tooLong" ? "tooLong" : "failed")), { manual: true })}>
+    <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground [&_svg]:size-3.5" disabled={disabled || !text.trim() || status === "loading"} aria-label={label} onClick={() => void playSpeech(messageID, text, (reason) => toast.error(t(reason)), { manual: true })}>
       {status === "loading" ? <LoaderCircle className="animate-spin" /> : status === "playing" ? <Pause /> : status === "paused" ? <Play /> : <Volume2 />}
     </Button>
   </TooltipTrigger><TooltipContent>{status === "loading" ? t("loading") : label}</TooltipContent></Tooltip>;

@@ -294,6 +294,10 @@
     "resume": "Resume reading",
     "loading": "Preparing audio…",
     "failed": "Could not read this reply. Try again later.",
+    "generationInterrupted": "Audio generation was interrupted. Select Retry reading to try again.",
+    "networkError": "The connection was interrupted. Check your connection and try again.",
+    "serviceUnavailable": "Read aloud is temporarily unavailable. Try again later.",
+    "configurationChanged": "Read-aloud settings changed. Start reading again to use the new settings.",
     "tooLong": "This reply is too long to read aloud."
   },
   "messages": {

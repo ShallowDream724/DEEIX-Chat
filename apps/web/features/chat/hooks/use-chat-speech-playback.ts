@@ -48,7 +48,7 @@ export function useChatSpeechPlayback(conversationID: string | null, draftScope:
   React.useEffect(() => subscribeResponseCompletion((event) => {
     const value = latest.current;
     if (!value.autoReadEnabled || event.conversationID !== (value.conversationID ?? value.scope) || document.hidden) return;
-    void playSpeech(event.messageID, event.content, (reason) => toast.error(value.t(reason === "tooLong" ? "tooLong" : "failed")), { autoRead: true });
+    void playSpeech(event.messageID, event.content, (reason) => toast.error(value.t(reason)), { autoRead: true });
   }), []);
   React.useEffect(() => () => stopSpeechPlayback(), []);
 }
