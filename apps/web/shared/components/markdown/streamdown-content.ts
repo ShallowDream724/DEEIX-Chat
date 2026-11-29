@@ -346,6 +346,20 @@ function normalizeEscapedDollarDelimiters(source: string): string {
   return consumedUntil ? normalizedSource + source.slice(consumedUntil) : source;
 }
 
+function displayMathBlock(body: string, before: string, firstPair: boolean): string {
+  // Preserve the Markdown container on existing lines. When expanding a compact
+  // formula, new lines must continue the same list item or blockquote as its opener.
+  const newline = before.lastIndexOf("\n");
+  const prefix = before.slice(newline + 1);
+  if ((firstPair || newline !== -1) && /^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?$/.test(prefix)) {
+    const continuation = prefix.replace(/[^ \t>]/g, " ");
+    const open = /^[ \t]*\r?\n/.test(body) ? "$$" : `$$\n${continuation}`;
+    const close = /\n[ \t>]*$/.test(body) ? "$$" : `\n${continuation}$$`;
+    return open + body + close;
+  }
+  return `$$\n${body.trim()}\n$$`;
+}
+
 function normalizePairedLatexDelimiters(source: string, opening: string, closing: string, display: boolean): string {
   const parts: string[] = [];
   let consumedUntil = 0;
@@ -354,8 +368,9 @@ function normalizePairedLatexDelimiters(source: string, opening: string, closing
     // No later opener can have a closer either. Do not repeatedly scan the
     // suffix when a streamed formula contains many unfinished delimiters.
     if (end < 0) break;
-    const mathContent = source.slice(start + opening.length, end).trim();
-    parts.push(source.slice(consumedUntil, start), display ? `$$\n${mathContent}\n$$` : `$${mathContent}$`);
+    const mathContent = source.slice(start + opening.length, end);
+    const before = source.slice(consumedUntil, start);
+    parts.push(before, display ? displayMathBlock(mathContent, before, consumedUntil === 0) : `$${mathContent.trim()}$`);
     consumedUntil = end + closing.length;
   }
   if (!consumedUntil) return source;

@@ -3,6 +3,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Script } from "node:vm";
 import { transformSync } from "next/dist/build/swc/index.js";
+import { createMathPlugin } from "@streamdown/math";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Streamdown } from "streamdown";
 
 const source = readFileSync(new URL("./streamdown-content.ts", import.meta.url), "utf8");
 // Count actual candidate/character visits in the real implementation. This
@@ -117,6 +121,30 @@ test("LaTeX delimiter pairs retain whitespace, display, escaping and code semant
     work.latex = 0;
     assert.equal(normalizeMathDelimiters(unfinished), unfinished);
     assert.equal(work.latex, 1);
+  }
+});
+
+test("display equations stay inside list items and leave the following Markdown intact", () => {
+  const equation = String.raw`2H_2O \rightarrow O_2 + 4H^+ + 4e^-`;
+  const plugins = { math: createMathPlugin({ singleDollarTextMath: true }) };
+  for (const block of [
+    `   \\[\n   ${equation}\n   \\]`,
+    `   \\[${equation}\\]`,
+  ]) {
+    const source = [
+      "1. 吸收光能。", "2. 激发 P680。", "3. 裂解水：", block, "4. 电子传递。",
+      "", "**关键点**", "", "---", "", "## Rubisco", "", "\\[", "x^2", "\\]", "", "因此选 **C**。",
+    ].join("\n");
+    for (const mode of ["static", "streaming"]) {
+      const html = renderToStaticMarkup(createElement(Streamdown, { mode, plugins }, normalizeMathDelimiters(source)));
+      const items = [...html.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/g)];
+      assert.equal(items.length, 4);
+      assert.match(items[2][1], /class="katex-display"/);
+      assert.match(items[3][1], /电子传递/);
+      assert.match(html, /<h2\b[^>]*>Rubisco<\/h2>/);
+      assert.match(html, /data-streamdown="strong">C</);
+      assert.equal(html.match(/class="katex-display"/g)?.length, 2);
+    }
   }
 });
 
