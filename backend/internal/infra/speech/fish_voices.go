@@ -10,14 +10,20 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	domain "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/speech"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/pkg/textutil"
+	"golang.org/x/text/language"
 )
 
 const (
-	fishVoicePageSize          = 20
-	fishVoiceResponseSizeLimit = 1 << 20
+	fishVoicePageSize            = 20
+	fishVoiceResponseSizeLimit   = 1 << 20
+	fishVoiceDescriptionMaxRunes = 300
+	fishVoiceLanguageLimit       = 20
+	fishVoiceLanguageMaxBytes    = 64
 )
 
 func (f *FishAudio) SearchVoices(ctx context.Context, query string) ([]domain.Voice, error) {
@@ -55,12 +61,14 @@ func (f *FishAudio) SearchVoices(ctx context.Context, query string) ([]domain.Vo
 	}
 	var result struct {
 		Items []struct {
-			ID         string `json:"_id"`
-			Title      string `json:"title"`
-			Type       string `json:"type"`
-			State      string `json:"state"`
-			Visibility string `json:"visibility"`
-			TakenDown  bool   `json:"dmca_taken_down"`
+			ID          string          `json:"_id"`
+			Title       string          `json:"title"`
+			Type        string          `json:"type"`
+			State       string          `json:"state"`
+			Visibility  string          `json:"visibility"`
+			TakenDown   bool            `json:"dmca_taken_down"`
+			Description json.RawMessage `json:"description"`
+			Languages   json.RawMessage `json:"languages"`
 		} `json:"items"`
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, fishVoiceResponseSizeLimit+1))
@@ -76,10 +84,65 @@ func (f *FishAudio) SearchVoices(ctx context.Context, query string) ([]domain.Vo
 			continue
 		}
 		seen[id] = true
-		voices = append(voices, domain.Voice{ID: id, Name: name})
+		voices = append(voices, domain.Voice{
+			ID:          id,
+			Name:        name,
+			Description: fishVoiceDescription(item.Description),
+			Languages:   fishVoiceLanguages(item.Languages),
+		})
 		if len(voices) == fishVoicePageSize {
 			break
 		}
 	}
 	return voices, nil
+}
+
+func fishVoiceDescription(raw json.RawMessage) string {
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	value = strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' '
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
+		return r
+	}, value)
+	return textutil.TruncateTrimmed(strings.Join(strings.Fields(value), " "), fishVoiceDescriptionMaxRunes)
+}
+
+func fishVoiceLanguages(raw json.RawMessage) []string {
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	var tags []string
+	seen := make(map[string]bool)
+	for _, entry := range entries {
+		var value string
+		if json.Unmarshal(entry, &value) != nil {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if value == "" || len(value) > fishVoiceLanguageMaxBytes {
+			continue
+		}
+		tag, err := language.Parse(value)
+		if err != nil || tag == language.Und {
+			continue
+		}
+		name := tag.String()
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		tags = append(tags, name)
+		if len(tags) == fishVoiceLanguageLimit {
+			break
+		}
+	}
+	return tags
 }

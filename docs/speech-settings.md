@@ -8,7 +8,11 @@
 | --- | --- | --- |
 | DeepSeek | 官方地址显示「服务默认」。如果兼容网关支持 `model`，可在自定义地址下填写其模型 ID | 默认海星，可选暗潮 |
 | MiMo | 默认 `mimo-v2.5-tts`，可填写其他兼容模型。声音设计版 `mimo-v2.5-tts-voicedesign` 使用文本描述，声音克隆版需要参考录音，当前朗读设置不接收录音 | 标准版默认冰糖，支持预设音色。声音设计版通过朗读风格描述声音 |
-| Fish Audio | 官方连接默认 `s2.1-pro-free`，可选择 `s2.1-pro`、`drama-3` 等付费模型。自定义兼容网关可填写自己的 ID | 默认使用服务默认音色，可搜索公开音色或粘贴 32 位十六进制音色 ID |
+| Fish Audio | 官方连接默认 `s2.1-pro-free`，可选择 `s2.1-pro`、`drama-3` 等付费模型。自定义兼容网关可填写自己的 ID | 初始使用服务默认音色。可选普通话、英语、日语常用音色或指定 32 位音色 ID；用户还可搜索公共音色库 |
+
+Fish Audio 的三款常用音色均由 Fish Official 发布。普通话「语彤 Yutong」是吐字清晰的年轻女声，英语「Sarah」是适合旁白的柔和女声，日语「じん Jin」是适合叙述的温和男声。管理员可选其中任意一款作为站点默认，用户可以跟随站点或覆盖自己的选择。[语彤](https://fish.audio/m/74c6aba5cbf94a15bbdc547ffce5cb38/) · [Sarah](https://fish.audio/m/933563129e564b19a115bedd57b7406a/) · [Jin](https://fish.audio/app/m/d738c70d206149e69f8e3b6fc8af9d96/)
+
+Fish 语速分为较慢（0.85×）、标准（1.0×）和较快（1.2×）。自动朗读会在回复完成后开始，音频随合成进度流式播放。本站不向正文插入情绪标签，语气由模型自然处理；语言随文本识别，选择日语音色不会把原文翻译为日语。[流式合成](https://docs.fish.audio/features/realtime-streaming) · [语气控制](https://docs.fish.audio/developer-guide/core-features/emotions)
 
 接入 Fish Audio 时，在「管理 → 语音 → 朗读回复」选择 Fish Audio，保留官方地址和默认模型，填入 Fish API Key 并保存。模型和音色分别用请求头 `model` 和正文 `reference_id` 传给上游。官方接口对未知模型名会回落到付费模型，官方地址仅允许选择已知型号。供应商按输入文本的 UTF-8 字节计价，本站向用户收费仍遵从管理员的朗读费率与开关。[官方接口](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech) · [官方定价](https://docs.fish.audio/developer-guide/models-pricing/pricing-and-rate-limits)
 

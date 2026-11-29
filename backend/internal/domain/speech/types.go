@@ -25,8 +25,10 @@ var (
 )
 
 type Voice struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Languages   []string `json:"languages,omitempty"`
 }
 type VoiceCatalog interface {
 	SearchVoices(context.Context, string) ([]Voice, error)

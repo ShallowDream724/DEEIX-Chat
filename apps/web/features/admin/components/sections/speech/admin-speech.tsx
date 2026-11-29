@@ -21,6 +21,7 @@ import {
   type SpeechSettingsField,
 } from "@/features/admin/model/speech-settings";
 import { SettingsFieldInset, SettingsFieldItem, SettingsFieldList, SettingsFieldRow, SettingsPage, SettingsSection, SettingsSectionSeparator } from "@/shared/components/settings-layout";
+import { SpeechFishVoiceField } from "./speech-fish-voice-field";
 
 const GROUPS = ["input", "output", "pricing"] as const;
 const FISH_AUDIO_ERRORS = [["fish_audio_model", "fishAudioModelRequired"], ["fish_audio_voice", "fishAudioVoiceInvalid"]] as const;
@@ -81,8 +82,12 @@ export function AdminSpeechPage() {
       ? t(credentialSource ? "connectionRequired" : field.type === "password" ? "apiKeyRequired" : "baseURLRequired")
       : undefined;
     const draft = settings.values[field.key] ?? "";
-    const value = officialFishAudioModel ? (fishError ? "" : draft.trim() || field.defaultValue) : fishVoice && draft === "default" ? "" : draft;
-    const placeholder = fishVoice ? t("serviceDefaultVoice") : field.useDefaultWhenBlank && !officialFishAudioModel ? field.defaultValue : undefined;
+    if (fishVoice) {
+      return <SpeechFishVoiceField key={field.key} value={draft} dirty={settings.dirtyKeys.has(field.key)} disabled={disabled}
+        error={validationMessage} onChange={(next) => settings.setValue(field.key, next)} />;
+    }
+    const value = officialFishAudioModel ? (fishError ? "" : draft.trim() || field.defaultValue) : draft;
+    const placeholder = field.useDefaultWhenBlank && !officialFishAudioModel ? field.defaultValue : undefined;
     return <SettingsFieldEditor
       key={field.key}
       field={{

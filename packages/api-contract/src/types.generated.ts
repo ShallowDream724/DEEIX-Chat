@@ -5660,7 +5660,9 @@ export interface UserSettingsResponseDoc {
 }
 
 export interface Voice {
+  description?: string;
   id: string;
+  languages?: string[];
   name: string;
 }
 

@@ -12537,8 +12537,14 @@ definitions:
     type: object
   Voice:
     properties:
+      description:
+        type: string
       id:
         type: string
+      languages:
+        items:
+          type: string
+        type: array
       name:
         type: string
     required:

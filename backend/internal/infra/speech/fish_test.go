@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -240,19 +241,31 @@ func TestFishAudioSearchVoices(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"items":[
-			{"_id":"9A9CF47702DA476AA4629E2506D4A857","title":"  清晰朗读  ","type":"tts","state":"trained","visibility":"public"},
+			{"_id":"9A9CF47702DA476AA4629E2506D4A857","title":"  清晰朗读  ","type":"tts","state":"trained","visibility":"public","description":"  平稳\n柔\u0000和\u202E，保留 <3  ","languages":[" EN ","en","zh_hant","en-US",false,null,"und","en<script>"]},
 			{"_id":"9a9cf47702da476aa4629e2506d4a857","title":"重复音色","type":"tts","state":"trained","visibility":"public"},
-			{"_id":"ca3007f96ae7499ab87d27ea3599956a","title":"私有音色","type":"tts","state":"trained","visibility":"private"},
+			{"_id":"ca3007f96ae7499ab87d27ea3599956a","title":"私有音色","type":"tts","state":"trained","visibility":"private","description":"私有音色说明","languages":["zh"]},
 			{"_id":"a026f4478538469a9a902a97712570c4","title":"训练中","type":"tts","state":"training","visibility":"public"},
 			{"_id":"a026f4478538469a9a902a97712570c5","title":"其他类型","type":"svc","state":"trained","visibility":"public"},
 			{"_id":"a026f4478538469a9a902a97712570c6","title":"已下架","type":"tts","state":"trained","visibility":"public","dmca_taken_down":true},
-			{"_id":"broken-id","title":"无效音色","type":"tts","state":"trained","visibility":"public"}
-		],"total":7}`)
+			{"_id":"broken-id","title":"无效音色","type":"tts","state":"trained","visibility":"public"},
+			{"_id":"a026f4478538469a9a902a97712570c7","title":"可用音色","type":"tts","state":"trained","visibility":"public","description":false,"languages":{"language":"en"}},
+			{"_id":"a026f4478538469a9a902a97712570c8","title":"长描述","type":"tts","state":"trained","visibility":"public","description":"`+strings.Repeat("测", fishVoiceDescriptionMaxRunes+5)+`","languages":null}
+		],"total":9}`)
 	}))
 	defer server.Close()
 	provider := NewFishAudio(ProviderConfig{BaseURL: server.URL + "/proxy/v1", APIKey: "test-only"}, server.Client())
 	voices, err := provider.SearchVoices(t.Context(), " 中文&悦耳  ")
-	if err != nil || len(voices) != 1 || voices[0] != (domain.Voice{ID: "9a9cf47702da476aa4629e2506d4a857", Name: "清晰朗读"}) {
+	want := []domain.Voice{
+		{
+			ID:          "9a9cf47702da476aa4629e2506d4a857",
+			Name:        "清晰朗读",
+			Description: "平稳 柔和，保留 <3",
+			Languages:   []string{"en", "zh-Hant", "en-US"},
+		},
+		{ID: "a026f4478538469a9a902a97712570c7", Name: "可用音色"},
+		{ID: "a026f4478538469a9a902a97712570c8", Name: "长描述", Description: strings.Repeat("测", fishVoiceDescriptionMaxRunes)},
+	}
+	if err != nil || !reflect.DeepEqual(voices, want) {
 		t.Fatalf("unexpected voice catalog: %+v, error %v", voices, err)
 	}
 	if _, err := provider.SearchVoices(t.Context(), strings.Repeat("测", 121)); !errors.Is(err, domain.ErrInvalid) {

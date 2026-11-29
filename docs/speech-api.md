@@ -13,7 +13,7 @@
 - `auto_read_replies_default`：用户自动朗读偏好为 `inherit` 时生效的站点默认值。实际播放还要求当前渠道可用。
 - `tts[]`：仅返回当前已启用且配置有效的朗读渠道，字段包含 `id,name,streaming,formats,voices:[{id,name}],default_voice,max_weighted_characters,max_text_bytes`；支持速度与风格的渠道另提供 `speeds:[{id,name}],default_speed,supports_style,default_style,max_style_characters`。
 
-可指定合成模型的渠道返回 `model`。DeepSeek 官方连接使用服务默认，省略该字段。可搜索音色的渠道返回 `supports_voice_search: true`。浏览器只在打开音色选择器时查询 `GET /api/v1/speech/tts/voices?provider=fish-audio&q=关键词`，返回 `{voices:[{id,name}]}`，最多 20 个公开可用音色。空查询浏览第一页。用户选择的音色保存在个人偏好中。
+可指定合成模型的渠道返回 `model`。DeepSeek 官方连接使用服务默认，省略该字段。可搜索音色的渠道返回 `supports_voice_search: true`。浏览器打开音色选择器时查询 `GET /api/v1/speech/tts/voices?provider=fish-audio&q=关键词`，空查询浏览第一页。响应 `voices` 最多包含 20 个公开可用音色，每项含 `id`、`name`，可选的 `description` 为纯文本简介，`languages` 为语言标签数组。用户选择的音色保存在个人偏好中。
 
 新客户端每次开始播放时取最新能力，并在各段合成请求中带上不透明的 `configuration_version`。服务端根据已选模型、连接和当前有效的站点默认音色、语速、风格生成该版本，在接受合成前校验。版本过期返回 `409 / speech.tts_configuration_changed`，旧版调用可以省略。客户端不指定站点使用的模型。内容缓存使用实际合成参数，站点调整默认值后，显式选择相同参数仍可复用已有音频。
 
