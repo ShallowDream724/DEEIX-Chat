@@ -163,6 +163,12 @@ function abortable<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 type WavPosition = { frames: number; sampleRate: number; dataOffset: number };
+const WAV_READ_BYTES = 32 * 1024;
+const WAV_MAX_HEADER_BYTES = 64 * 1024;
+const AUDIO_MAX_SAMPLE_RATE = 48000;
+const AUDIO_PREBUFFER_SECONDS = 1.2;
+const AUDIO_QUEUE_AHEAD_SECONDS = 0.6;
+const AUDIO_START_LEAD_SECONDS = 0.025;
 
 async function readAudioChunk(reader: ReadableStreamDefaultReader<Uint8Array>, signal: AbortSignal, timeout: boolean) {
   const read = reader.read();
@@ -177,10 +183,13 @@ async function readAudioChunk(reader: ReadableStreamDefaultReader<Uint8Array>, s
 async function readWav(response: Response, playback: NonNullable<typeof active>, scope: string, allowRecovery: boolean, position?: WavPosition) {
   const reader = response.body?.getReader();
   if (!reader) throw new Error("audioUnavailable");
-  let pending = new Uint8Array(0);
+  const maxPendingBytes = Math.max(WAV_MAX_HEADER_BYTES, Math.ceil(AUDIO_MAX_SAMPLE_RATE * AUDIO_PREBUFFER_SECONDS) * 2);
+  const pending = new Uint8Array(maxPendingBytes + WAV_READ_BYTES);
+  let pendingBytes = 0;
   let dataOffset = 0;
+  let dataBytes = 0;
   let sampleRate = 24000;
-  let cursor = playback.context.currentTime;
+  let cursor: number | undefined;
   let frames = 0;
   let byteCount = 0;
   let interrupted = false;
@@ -193,7 +202,11 @@ async function readWav(response: Response, playback: NonNullable<typeof active>,
     ensureActive();
     await playback.waitUntilRunning();
     ensureActive();
-    if (cursor - playback.context.currentTime > 0.3) await playback.waitForClock(50);
+    while (cursor !== undefined && cursor - playback.context.currentTime > AUDIO_QUEUE_AHEAD_SECONDS) {
+      await playback.waitForClock(50);
+      await playback.waitUntilRunning();
+      ensureActive();
+    }
   };
   try {
     playback.ownReader(reader);
@@ -206,52 +219,61 @@ async function readWav(response: Response, playback: NonNullable<typeof active>,
           if (allowRecovery && isTransientTransportError(error)) return undefined;
           throw error;
         });
-        if (!next) { interrupted = true; break; }
-        incoming = next.value;
-        byteCount += next.value?.length ?? 0;
+        interrupted = !next;
+        incoming = next?.value;
+        byteCount += incoming?.length ?? 0;
         incomingOffset = 0;
-        done = next.done;
+        done = !next || next.done;
       }
       ensureActive();
-      const value = incoming?.subarray(incomingOffset, incomingOffset + 32 * 1024);
+      const value = incoming?.subarray(incomingOffset, incomingOffset + WAV_READ_BYTES);
       incomingOffset += value?.length ?? 0;
       if (value?.length) {
-        const joined = new Uint8Array(pending.length + value.length); joined.set(pending); joined.set(value, pending.length); pending = joined;
+        pending.set(value, pendingBytes);
+        pendingBytes += value.length;
       }
       if (!dataOffset) {
-        if (pending.length < 12) { if (done) break; continue; }
+        if (pendingBytes < 12) { if (done) break; continue; }
         const tag = (offset: number) => String.fromCharCode(...pending.subarray(offset, offset + 4));
         if (tag(0) !== "RIFF" || tag(8) !== "WAVE") throw new Error("invalidAudio");
         let offset = 12;
-        while (offset + 8 <= pending.length) {
-          const view = new DataView(pending.buffer, pending.byteOffset, pending.byteLength);
+        const view = new DataView(pending.buffer, 0, pendingBytes);
+        while (offset + 8 <= pendingBytes) {
           const size = view.getUint32(offset + 4, true);
           const kind = tag(offset);
           if (kind === "data") {
             if (!formatValid) throw new Error("invalidAudio");
             dataOffset = offset + 8;
             if (position && (position.sampleRate !== sampleRate || position.dataOffset !== dataOffset)) throw new Error("audioChanged");
-            pending = pending.slice(dataOffset);
+            if (dataOffset > WAV_MAX_HEADER_BYTES) throw new Error("invalidAudio");
+            pending.copyWithin(0, dataOffset, pendingBytes);
+            pendingBytes -= dataOffset;
+            dataBytes = size;
             break;
           }
-          if (offset + 8 + size > pending.length) break;
+          if (offset + 8 + size > pendingBytes) break;
           if (kind === "fmt " && size >= 16) {
             formatValid = view.getUint16(offset + 8, true) === 1 && view.getUint16(offset + 10, true) === 1 && view.getUint16(offset + 22, true) === 16;
             sampleRate = view.getUint32(offset + 12, true);
-            if (sampleRate < 8000 || sampleRate > 48000) throw new Error("invalidAudio");
+            if (sampleRate < 8000 || sampleRate > AUDIO_MAX_SAMPLE_RATE) throw new Error("invalidAudio");
           }
           offset += 8 + size + (size % 2);
         }
-        if (!dataOffset) { if (pending.length > 65536) throw new Error("invalidAudio"); if (done) break; continue; }
+        if (!dataOffset) { if (pendingBytes > WAV_MAX_HEADER_BYTES) throw new Error("invalidAudio"); if (done) break; continue; }
       }
-      const skip = Math.min(Math.floor(pending.length / 2), Math.max(0, (position?.frames ?? 0) - frames));
+      const skip = Math.min(Math.floor(pendingBytes / 2), Math.max(0, (position?.frames ?? 0) - frames));
       let offset = skip * 2;
       frames += skip;
-      while (offset + 1 < pending.length) {
-        await playback.waitUntilRunning();
-        while (cursor - playback.context.currentTime > 0.3) await wait();
-        ensureActive();
-        const count = Math.min(4800, Math.floor(sampleRate * 0.2), Math.floor((pending.length - offset) / 2));
+      while (offset + 1 < pendingBytes) {
+        await wait();
+        if (cursor === undefined || cursor <= playback.context.currentTime) {
+          // Keep a little speech in hand before starting or after the queue has run dry.
+          const available = pendingBytes - offset;
+          const hasTail = done || dataBytes > 0 && frames * 2 + available >= dataBytes;
+          if (!hasTail && available < Math.ceil(sampleRate * AUDIO_PREBUFFER_SECONDS) * 2) break;
+          cursor = playback.context.currentTime + AUDIO_START_LEAD_SECONDS;
+        }
+        const count = Math.min(4800, Math.floor(sampleRate * 0.2), Math.floor((pendingBytes - offset) / 2));
         frames += count;
         if (frames > sampleRate * 1800) throw new Error("audioTooLong");
         const buffer = playback.context.createBuffer(1, count, sampleRate);
@@ -263,18 +285,25 @@ async function readWav(response: Response, playback: NonNullable<typeof active>,
         // Analysis taps the exact scheduled playback rather than the download rate.
         source.connect(playback.analyzer);
         playback.ownSource(source);
-        cursor = Math.max(cursor, playback.context.currentTime + 0.015); source.start(cursor); cursor += count / sampleRate;
+        source.start(cursor);
+        cursor += buffer.duration;
         playback.markPlaying();
         offset += count * 2;
       }
-      pending = pending.slice(offset);
+      if (offset > 0) {
+        pending.copyWithin(0, offset, pendingBytes);
+        pendingBytes -= offset;
+      }
       if (done) break;
     }
     // Commit only frames that the audio clock has actually played. A reconnect
     // then skips those samples without interrupting or duplicating queued audio.
-    while (cursor > playback.context.currentTime) { await playback.waitUntilRunning(); await playback.waitForClock(50); }
+    while (cursor !== undefined && cursor > playback.context.currentTime) {
+      await playback.waitUntilRunning();
+      await playback.waitForClock(50);
+    }
     ensureActive();
-    const incomplete = interrupted || !dataOffset || frames === 0 || pending.length !== 0 || frames < (position?.frames ?? 0);
+    const incomplete = interrupted || !dataOffset || frames === 0 || pendingBytes !== 0 || frames < (position?.frames ?? 0);
     return { position: dataOffset && frames >= (position?.frames ?? 0) ? { frames, sampleRate, dataOffset } : position, byteCount, incomplete };
   } finally { playback.releaseReader(reader); void reader.cancel().catch(() => {}); try { reader.releaseLock(); } catch {} }
 }

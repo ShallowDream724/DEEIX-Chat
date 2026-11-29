@@ -139,6 +139,25 @@ test("speech projection reads simple formulas without damaging prices, numeric u
   assert.equal(normalizeSpeechContent("公式 $x<y$ 然后 <b>继续正文</b>。"), "公式 x 小于 y 然后 继续正文 。");
 });
 
+test("speech projection reads plain text and font wrappers in math while preserving structured expressions", () => {
+  for (const [formula, spoken] of [
+    [String.raw`\mathrm{-CO-S-CoA}`, "-CO-S-CoA"],
+    [String.raw`\mathbf{AB-CD}`, "AB-CD"],
+    [String.raw`\textbf{\mathsf{Ready to continue}}`, "Ready to continue"],
+    [String.raw`\mathit{待审核}`, "待审核"],
+    ["这是普通文本", "这是普通文本"],
+    ["Ready to continue", "Ready to continue"],
+    ["ab", "a 乘 b"],
+    [String.raw`\mathrm{x-y}`, "x 减 y"],
+    [String.raw`\mathbf{\alpha + \beta}`, "阿尔法 加 贝塔"],
+    [String.raw`\mathbf{\alpha\beta}`, "阿尔法 乘 贝塔"],
+    [String.raw`\mathsf{x^2 + y^2}`, "x 的平方 加 y 的平方"],
+    [String.raw`\mathrm{CO_2}`, "C O 二"],
+  ]) {
+    assert.equal(normalizeSpeechContent(`前文。$${formula}$ 后文。`), `前文。${spoken} 后文。`, formula);
+  }
+});
+
 test("speech projection reads structural formulas in eight reaction expressions and preserves their arrow annotations", () => {
   const cases = [
     [String.raw`\text{CH}_4 + \text{Cl}_2 \xrightarrow{\text{光照}} \text{CH}_3\text{Cl} + \text{HCl}`,
@@ -235,8 +254,8 @@ test("speech list detection excludes decimals, prose, separators and omitted cod
   assert.equal(normalizeSpeechContent("- 甲\n\n      - 代码\n      1. 代码\n\n- 乙"), "1、甲 这里是一段代码。 2、乙");
   assert.equal(normalizeSpeechContent("    $$代码\n\n- 正文"), "这里是一段代码。 1、正文");
   assert.equal(normalizeSpeechContent("$$未闭合公式\n\n- 甲\n- 乙"), "这里有一条公式。 1、甲 2、乙");
-  assert.equal(normalizeSpeechContent("- $$\n- 公式内容\n$$\n- 正文"), "1、这里有一条公式。 2、正文");
-  assert.equal(normalizeSpeechContent("- 甲\n  公式：\\[\n- 公式内容\n  \\]\n- 乙"), "1、甲 公式：这里有一条公式。 2、乙");
+  assert.equal(normalizeSpeechContent("- $$\n- \\begin{matrix}a & b\\end{matrix}\n$$\n- 正文"), "1、这里有一条公式。 2、正文");
+  assert.equal(normalizeSpeechContent("- 甲\n  公式：\\[\n- \\begin{matrix}a & b\\end{matrix}\n  \\]\n- 乙"), "1、甲 公式：这里有一条公式。 2、乙");
   assert.equal(normalizeSpeechContent("项目 | 数值\n--- | ---\n内容 | 1.25\n\n- 正文"), "项目，数值。 内容，1.25。 1、正文");
 });
 
@@ -691,9 +710,11 @@ test("track-overload allowlist excludes mobile, unknown Chromium brands and old 
   assert.equal(await run({ ...browser, userAgent: "iPhone Chrome/140" }), false);
 });
 
-async function playbackSetup({ fail = false, expectedVersion, deferred = false, incomplete = false, statuses = [], settledStatuses = [], expiredReads = 0, audioErrors = [], sampleCount = 240, clockScale = 1, chunkSizes = [], streamingHeader = false, holdStream = false, deferSettlement = false, deferredAudio = false, operationDeadlineMS = 3000, readDeadlineMS = 25000, cuts = {}, capturePCM = false, metadataBytes = false, submitDisconnects = [], sessionID = "" } = {}) {
+async function playbackSetup({ fail = false, expectedVersion, deferred = false, incomplete = false, statuses = [], settledStatuses = [], expiredReads = 0, audioErrors = [], sampleCount = 240, clockScale = 1, chunkSizes = [], gatedChunks = [], streamingHeader = false, holdStream = false, deferSettlement = false, deferredAudio = false, operationDeadlineMS = 3000, readDeadlineMS = 25000, cuts = {}, capturePCM = false, metadataBytes = false, submitDisconnects = [], sessionID = "" } = {}) {
   const stats = { syntheses: 0, requests: [], reads: 0, contexts: 0, closed: 0, recording: false, resolve: null, samples: 0, maxBufferSamples: 0, maxAhead: 0, cancelled: 0, starts: 0, streamComplete: false, startsBeforeComplete: 0, finishStream: null, settle: null, inFlightSyntheses: 0, maxConcurrentSyntheses: 0, contextList: [], intervals: new Map(), timers: new Map(), activeActivities: 0, analysisSamples: 0, resumeCalls: 0, suspendCalls: 0, stoppedSources: 0, analyzersDisposed: 0, statusSignals: [], audioSignals: [], resolveAudio: null };
   const renderedPCM = [];
+  const schedule = [];
+  const chunkGates = new Map();
   const readPaths = [];
   const synthesisIDs = new Map();
   class Target extends EventTarget {
@@ -711,7 +732,7 @@ async function playbackSetup({ fail = false, expectedVersion, deferred = false, 
     async close() { if (this.state !== "closed") stats.closed++; this.setState("closed"); }
     createAnalyser() { return { fftSize: 256, getFloatTimeDomainData(buffer) { stats.analysisSamples++; buffer.fill(0); }, disconnect() { stats.analyzersDisposed++; } }; }
     createBuffer(_channels, count, sampleRate) { stats.samples += count; stats.maxBufferSamples = Math.max(stats.maxBufferSamples, count); const channel = new Float32Array(count); return { duration: count / sampleRate, getChannelData: () => channel }; }
-    createBufferSource() { const context = this; return { connect() {}, disconnect() {}, stop() { stats.stoppedSources++; }, start(when) { stats.starts++; if (capturePCM) renderedPCM.push(...this.buffer.getChannelData(0)); stats.maxAhead = Math.max(stats.maxAhead, when + this.buffer.duration - context.currentTime); if (!stats.streamComplete) stats.startsBeforeComplete++; } }; }
+    createBufferSource() { const context = this; return { connect() {}, disconnect() {}, stop() { stats.stoppedSources++; }, start(when) { stats.starts++; if (capturePCM) { renderedPCM.push(...this.buffer.getChannelData(0)); schedule.push([when, this.buffer.duration]); } stats.maxAhead = Math.max(stats.maxAhead, when + this.buffer.duration - context.currentTime); if (!stats.streamComplete) stats.startsBeforeComplete++; } }; }
   }
   const document = Object.assign(new Target(), { hidden: false });
   const window = Object.assign(new Target(), { location: { origin: "https://example.test" } });
@@ -776,8 +797,13 @@ async function playbackSetup({ fail = false, expectedVersion, deferred = false, 
             if (holdStream) return new Promise((resolve) => { stats.finishStream = () => { stats.streamComplete = true; if (!cancelled) controller.close(); resolve(); }; });
             stats.streamComplete = true; controller.close(); return;
           }
-          const end = Math.min(endOfRead, offset + (chunkSizes[index++] ?? audio.length));
-          controller.enqueue(audio.subarray(offset, end)); offset = end;
+          const chunkIndex = index++;
+          const end = Math.min(endOfRead, offset + (chunkSizes[chunkIndex] ?? audio.length));
+          const enqueue = () => { if (!cancelled) { controller.enqueue(audio.subarray(offset, end)); offset = end; } };
+          if (gatedChunks.includes(chunkIndex)) return new Promise((resolve) => {
+            chunkGates.set(chunkIndex, () => { chunkGates.delete(chunkIndex); enqueue(); resolve(); });
+          });
+          enqueue();
         },
         cancel() { cancelled = true; stats.cancelled++; },
       }));
@@ -799,7 +825,7 @@ async function playbackSetup({ fail = false, expectedVersion, deferred = false, 
     sessionID = nextSessionID;
     window.dispatchEvent(Object.assign(new Event("session-snapshot-changed"), { detail: { sessionID } }));
   };
-  return { api, stats, config, document, window, renderedPCM, readPaths, synthesisIDs, changeSession };
+  return { api, stats, config, document, window, renderedPCM, schedule, chunkGates, readPaths, synthesisIDs, changeSession };
 }
 
 test("TTS synthesis identity is separate from playback: repeated play reuses one synthesis and current voice changes its version", async () => {
@@ -826,7 +852,7 @@ test("TTS plays large transport chunks and fragmented streaming WAV headers with
 });
 
 test("MiMo schedules streaming WAV audio while the synthesis job and media stream are still unfinished", async () => {
-  const { api, stats, config } = await playbackSetup({ holdStream: true, streamingHeader: true, chunkSizes: [7, 13, 24, 480] });
+  const { api, stats, config } = await playbackSetup({ holdStream: true, sampleCount: 36000, streamingHeader: true, chunkSizes: [7, 13, 24, 480] });
   api.configureSpeechPlayback({ ...config, ...resolveSpeechPreferences(mimoCapability, {}), maxWeightedCharacters: 1200 });
   let completed = false; const errors = [];
   const playback = api.playSpeech("message", "现在就开始播放。", (reason) => errors.push(reason)).finally(() => { completed = true; });
@@ -841,6 +867,37 @@ test("MiMo schedules streaming WAV audio while the synthesis job and media strea
   } finally { stats.finishStream?.(); await playback; }
   assert.deepEqual(errors, []);
   assert.equal(api.getSpeechPlaybackState().status, "idle");
+});
+
+test("sparse startup WAV chunks wait for a PCM cushion, then play continuously before the stream completes", async () => {
+  const { api, stats, renderedPCM, schedule, chunkGates } = await playbackSetup({
+    sampleCount: 36000, chunkSizes: [44 + 1920 * 2 + 1, 2880 * 2 - 1], gatedChunks: [1, 2],
+    streamingHeader: true, capturePCM: true, holdStream: true,
+  });
+  const pending = api.playSpeech("message", "A streaming reply", assert.fail);
+  try {
+    for (const index of [1, 2]) {
+      await waitForPlayback(() => chunkGates.has(index));
+      // Let the reader handle the previous chunk while the next chunk is unavailable.
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      assert.equal(stats.starts, 0);
+      assert.equal(api.getSpeechPlaybackState().status, "loading");
+      chunkGates.get(index)();
+    }
+    await waitForPlayback(() => stats.starts > 2 && Boolean(stats.finishStream));
+    assert.equal(stats.streamComplete, false);
+  } finally {
+    for (const release of chunkGates.values()) release();
+    if (stats.finishStream) stats.finishStream();
+    else api.stopSpeechPlayback();
+    await pending;
+  }
+  assert.deepEqual(renderedPCM, Array.from({ length: 36000 }, (_, index) => index % 32767 / 32768));
+  assert.ok(stats.maxAhead <= 0.81);
+  for (let i = 1; i < schedule.length; i++) {
+    const [start, duration] = schedule[i - 1];
+    assert.ok(Math.abs(schedule[i][0] - start - duration) < 1e-6, "adjacent PCM blocks should share a playback boundary");
+  }
 });
 
 const longMiMoReply = `${"甲".repeat(420)}。${"乙".repeat(420)}。${"丙".repeat(250)}。`;
@@ -865,11 +922,11 @@ test("MiMo auto-read resumes a thousand-character reply at the exact frame after
 
 test("MiMo auto-read honors an explicit pause and discards recovery on navigation or configuration change", async () => {
   for (const action of ["resume", "navigate", "reconfigure"]) {
-    const { api, stats, config } = await playbackSetup({ clockScale: 1000, metadataBytes: true, streamingHeader: true, cuts: { 2: { bytes: 144, error: true, deferred: true } } });
+    const { api, stats, config } = await playbackSetup({ sampleCount: 36000, clockScale: 20, metadataBytes: true, streamingHeader: true, cuts: { 2: { bytes: 44 + 30000 * 2, error: true, deferred: true } } });
     const output = { ...config, ...resolveSpeechPreferences(mimoCapability, {}), maxWeightedCharacters: 1200, autoReadEnabled: true };
     api.configureSpeechPlayback(output);
     const pending = api.playSpeech("long-auto", longMiMoReply, assert.fail, { autoRead: true });
-    await waitForPlayback(() => Boolean(stats.finishCut) && stats.samples > 240);
+    await waitForPlayback(() => Boolean(stats.finishCut) && stats.samples > 36000);
     await api.playSpeech("long-auto", longMiMoReply, assert.fail, { manual: true });
     stats.finishCut();
     assert.equal(api.getSpeechPlaybackState().status, "paused");

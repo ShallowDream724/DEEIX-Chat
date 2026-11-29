@@ -26,6 +26,10 @@ const CHEMISTRY_ARROW_SPEECH: Record<string, string> = { "→": "生成", "←":
 const ARROW_VARIANTS: Record<string, string> = { "<=>": "⇌", "<->": "↔", "-->": "→", "->": "→", "<-": "←", "=>": "⇒", "⟶": "→", "⟵": "←", "⟼": "↦" };
 const BOND_VARIANTS: Record<string, string> = { "1": "-", "2": "=", "3": "≡", "#": "≡" };
 const GROUP_ENDS: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+const TEXT_WRAPPERS = new Set([
+  "text", "textnormal", "textrm", "textbf", "textit", "textsf", "texttt",
+  "mathrm", "mathbf", "mathit", "mathsf", "mathtt", "mathnormal",
+]);
 const COMMANDS: Record<string, string> = {
   times: "×", cdot: "·", div: "÷", le: "≤", leq: "≤", ge: "≥", geq: "≥", ne: "≠", neq: "≠",
   approx: "≈", sim: "~", pm: "±", mp: "∓", infty: "∞", circ: "°", degree: "°", colon: ":",
@@ -100,7 +104,7 @@ function normalizeFormula(source: string, depth = 0, mhchem = false): Formula | 
         index = above.end;
       } else if (symbol) {
         appendArrow(symbol);
-      } else if (["text", "mathrm", "textrm", "mathbf", "mathit", "ce", "ch", "frac", "dfrac", "tfrac", "sqrt"].includes(name)) {
+      } else if (TEXT_WRAPPERS.has(name) || ["ce", "ch", "frac", "dfrac", "tfrac", "sqrt"].includes(name)) {
         const group = groupAt(source, skipSpace(source, index));
         if (!group || source[skipSpace(source, index)] !== "{") return undefined;
         index = group.end;
@@ -329,6 +333,26 @@ const SYMBOL_SPEECH: Record<string, string> = {
   π: "派", σ: "西格玛", φ: "斐", ω: "欧米伽", "∞": "无穷", "¤": "未识别的符号",
 };
 
+function fullTextWrapper(source: string) {
+  const command = /^\\([A-Za-z]+)\s*(?=\{)/u.exec(source);
+  if (!command || !TEXT_WRAPPERS.has(command[1])) return undefined;
+  const group = groupAt(source, command[0].length);
+  return group?.end === source.length ? { body: group.body, name: command[1] } : undefined;
+}
+
+function plainFormulaText(input: string, wrapper: ReturnType<typeof fullTextWrapper>) {
+  const styled = Boolean(wrapper);
+  while (wrapper) {
+    input = wrapper.body.trim();
+    wrapper = fullTextWrapper(input);
+  }
+  if (!/^[\p{L}\p{M}\p{N}\p{Zs}\t.,!?;:'’()，。！？；：、（）-]+$/u.test(input)) return undefined;
+  if (Array.from(input).some((symbol) => Object.hasOwn(SYMBOL_SPEECH, symbol))) return undefined;
+  // Leave short, unmarked variable sequences and simple subtraction to math.
+  const word = styled ? /(?:\p{L}\p{M}*){2,}/u : /(?:\p{L}\p{M}*){3,}/u;
+  return word.test(input) || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(input) ? input : undefined;
+}
+
 function mathExpression(source: string) {
   if (/[A-Za-z]{3,}/u.test(source)) return undefined;
   const input = source.replace(/\s/gu, "");
@@ -441,16 +465,18 @@ function readFormula(input: string, depth = 0): string | undefined {
   }
   const formula = normalizeFormula(input);
   if (!formula) return undefined;
-  const textWrapper = /^\\(?:text|textrm|mathrm)\s*(?=\{)/u.exec(input);
-  const wrappedText = textWrapper && groupAt(input, textWrapper[0].length)?.end === input.length;
+  const textWrapper = fullTextWrapper(input);
+  const textStyle = textWrapper && ["text", "textrm", "mathrm"].includes(textWrapper.name);
+  const plainText = !formula.arrows.length ? plainFormulaText(input, textWrapper) : undefined;
   const terms = formula.terms.map((term, index) => {
     if (!term && formula.arrows.length === 1 && formula.terms.every((side) => !side)) return "";
     const chemical = chemistrySide(term, formula.chemistryTerms[index]);
-    if (chemical && (chemical.evidence || formula.chemistryTerms[index] || wrappedText)) return chemical.text;
+    if (chemical && (chemical.evidence || formula.chemistryTerms[index] || textStyle)) return chemical.text;
+    if (plainText) return plainText;
     if (term.includes("¤")) return term === "¤" ? undefined : linearFormula(term);
     if (/(?:°\s*C|℃|^[↑↓]$)/u.test(term)) return linearFormula(term);
     if (formula.arrows.length && /^[A-Z][a-z]+$/u.test(term)) return term;
-    if (wrappedText && /^[\p{L}][\p{L}\s]+$/u.test(term)) return linearFormula(term);
+    if (textStyle && /^[\p{L}][\p{L}\s]+$/u.test(term)) return linearFormula(term);
     return mathExpression(term) ?? (formula.arrows.length ? linearFormula(term) : undefined);
   });
   if (terms.some((term) => term === undefined)) return undefined;
