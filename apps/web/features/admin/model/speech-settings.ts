@@ -170,7 +170,6 @@ export function speechSettingsMissingConnectionFields(values: Record<string, str
     const apiKey = `${prefix}_api_key`;
     if (!validSpeechBaseURL(values[baseURLKey] ?? "")) missing.add(baseURLKey);
     if (!hasSpeechAPIKey(apiKey, values, items)) missing.add(apiKey);
-    if (provider === "fish-audio" && !validFishAudioModel(values)) missing.add("fish_audio_model");
   }
   return missing;
 }
@@ -202,7 +201,11 @@ export function buildSpeechSettingsGroupSave(
     return { patches: dirty.filter(({ key }) => key === "deepseek_tts_enabled"), missingConnectionFields: new Set<string>() };
   }
   const groupKeys = new Set(SPEECH_SETTINGS_FIELDS.filter((field) => field.group === group).map((field) => field.key));
-  const patches = dirty.filter((item) => groupKeys.has(item.key));
+  const patches = dirty.filter(({ key }) => {
+    if (!groupKeys.has(key)) return false;
+    if (group !== "output") return true;
+    return isSpeechSettingsFieldVisible(key, current) && (key !== "deepseek_tts_model" || !deepSeekTTSUsesOfficialEndpoint(current));
+  });
   if (group === "pricing" || patches.length === 0) return { patches, missingConnectionFields: new Set<string>() };
 
   const effective = { ...saved, ...Object.fromEntries(patches.map((item) => [item.key, item.value])) };
@@ -218,7 +221,7 @@ export function buildSpeechSettingsGroupSave(
     }
   }
   const missingConnectionFields = new Set(speechSettingsMissingConnectionFields(effective, items));
-  if (patches.some(({ key }) => key === "fish_audio_model") && !validFishAudioModel(effective)) {
+  if (group === "output" && effective.tts_provider === "fish-audio" && !validFishAudioModel(effective)) {
     missingConnectionFields.add("fish_audio_model");
   }
   const fishVoice = patches.find(({ key }) => key === "fish_audio_voice")?.value.trim();

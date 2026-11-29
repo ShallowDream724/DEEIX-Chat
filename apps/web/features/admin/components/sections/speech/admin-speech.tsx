@@ -67,9 +67,8 @@ export function AdminSpeechPage() {
       ? speechCredentialsSourceOptions(credentialSource, settings.values, settings.items).map((value) => ({ value, label: t(`connectionSources.${value}`) }))
       : playbackOptions ?? providerOptions?.map((value) => ({ value, label: t(`providers.${value}`) }));
     const missing = !settings.loading && settings.missingConnectionFields.has(field.key);
-    const fishError = !settings.loading && FISH_AUDIO_ERRORS.find(([key]) => (
-      field.key === key || (field.key === "tts_provider" && settings.values.tts_provider !== "fish-audio")
-    ) && (settings.missingConnectionFields.has(key) || settings.groupSaves.output.missingConnectionFields.has(key)));
+    const fishError = !settings.loading && FISH_AUDIO_ERRORS.find(([key]) =>
+      field.key === key && settings.groupSaves.output.missingConnectionFields.has(key));
     const validationMessage = fishError ? t(fishError[1]) : missing
       ? t(credentialSource ? "connectionRequired" : field.type === "password" ? "apiKeyRequired" : "baseURLRequired")
       : undefined;

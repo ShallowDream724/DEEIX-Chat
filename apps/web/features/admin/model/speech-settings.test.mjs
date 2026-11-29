@@ -206,7 +206,7 @@ test("MiMo uses an independent connection and preserves the DeepSeek provider de
   assert.deepEqual([...speechSettingsMissingConnectionFields(invalidURL, [])], ["mimo_base_url"]);
 });
 
-test("saving MiMo output leaves input credentials and pricing drafts independent", () => {
+test("saving MiMo output keeps other provider, input and pricing drafts independent", () => {
   const saved = flattenSpeechSettings([]);
   const current = {
     ...saved, tts_provider: "mimo", deepseek_tts_enabled: "true", mimo_api_key: "mimo-key", mimo_model: "gateway/mimo-premium",
@@ -214,13 +214,13 @@ test("saving MiMo output leaves input credentials and pricing drafts independent
   };
   const plan = buildSpeechSettingsGroupSave(current, saved, [], "output");
   assert.equal(plan.missingConnectionFields.size, 0);
-  assert.deepEqual(plan.patches.map((patch) => patch.key), ["deepseek_tts_enabled", "tts_provider", "deepseek_tts_credentials_source", "mimo_model", "mimo_api_key"]);
+  assert.deepEqual(plan.patches.map((patch) => patch.key), ["deepseek_tts_enabled", "tts_provider", "mimo_model", "mimo_api_key"]);
   const nextSaved = { ...saved, ...Object.fromEntries(plan.patches.map((patch) => [patch.key, patch.value])), mimo_api_key: "" };
   const merged = mergeSpeechSettingsDraft(current, saved, plan.patches, nextSaved);
   assert.equal(merged.mimo_api_key, "");
   assert.equal(merged.deepseek_asr_api_key, "asr-draft");
   assert.equal(merged.charge_tts, "true");
-  assert.deepEqual(buildSpeechSettingsPatch(merged, nextSaved).map((patch) => patch.key), ["input_provider", "deepseek_asr_api_key", "charge_tts"]);
+  assert.deepEqual(buildSpeechSettingsPatch(merged, nextSaved).map((patch) => patch.key), ["input_provider", "deepseek_asr_api_key", "deepseek_tts_credentials_source", "charge_tts"]);
 });
 
 test("DeepSeek input references remain atomic when MiMo is the selected output", () => {
@@ -246,6 +246,12 @@ test("when read aloud is enabled, DeepSeek shows the model row and permits an ov
   assert.deepEqual(buildSpeechSettingsPatch({ ...own, deepseek_tts_model: "" }, { ...own, deepseek_tts_model: "gateway/read-aloud" }), [
     { namespace: "speech", key: "deepseek_tts_model", value: "" },
   ]);
+
+  const items = [{ key: "deepseek_tts_api_key", configured: true }];
+  const switched = { ...enabled, deepseek_tts_model: "gateway/draft" };
+  const plan = buildSpeechSettingsGroupSave(switched, own, items, "output");
+  assert.deepEqual(plan.patches, [{ namespace: "speech", key: "deepseek_tts_base_url", value: "https://api.deepseek.com" }]);
+  assert.deepEqual(mergeSpeechSettingsDraft(switched, own, plan.patches, enabled), switched);
 });
 
 test("Fish Audio saves its model and connection in the output section and masks stored keys", () => {
@@ -341,6 +347,19 @@ test("disabling read aloud saves only the switch and leaves provider drafts avai
   const merged = mergeSpeechSettingsDraft(disabled, saved, disablePlan.patches, nextSaved);
   assert.deepEqual(merged, disabled);
   assert.equal(buildSpeechSettingsGroupSave(merged, nextSaved, items, "output").patches.length, 0);
+});
+
+test("switching providers can save while another provider has invalid drafts", () => {
+  const items = [{ key: "fish_audio_api_key", configured: true }, { key: "deepseek_tts_api_key", configured: true }];
+  const saved = { ...flattenSpeechSettings(items), tts_provider: "fish-audio", deepseek_tts_enabled: "true" };
+  const fish = { ...saved, fish_audio_model: "invalid model", fish_audio_voice: "invalid voice" };
+  assert.deepEqual([...buildSpeechSettingsGroupSave(fish, saved, items, "output").missingConnectionFields], ["fish_audio_model", "fish_audio_voice"]);
+
+  const current = { ...fish, tts_provider: "deepseek" };
+  const plan = buildSpeechSettingsGroupSave(current, saved, items, "output");
+  assert.equal(plan.missingConnectionFields.size, 0);
+  assert.deepEqual(plan.patches, [{ namespace: "speech", key: "tts_provider", value: "deepseek" }]);
+  assert.deepEqual(mergeSpeechSettingsDraft(current, saved, plan.patches, { ...saved, tts_provider: "deepseek" }), current);
 });
 
 test("Fish Audio voice validation leaves other sections saveable and supports restoring the service default", () => {
