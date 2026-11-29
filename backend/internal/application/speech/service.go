@@ -2,6 +2,7 @@ package speech
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -19,12 +20,14 @@ import (
 )
 
 type Config struct {
-	SelectedInputProvider string
-	SelectedTTSProvider   string
-	MaxRecordingSeconds   int
-	MaxConcurrentPerUser  int
-	MaxConcurrent         int
-	MaxAudioBytes         int64
+	SelectedInputProvider  string
+	SelectedTTSProvider    string
+	AutoReadRepliesDefault bool
+	CapabilitySigningKey   string
+	MaxRecordingSeconds    int
+	MaxConcurrentPerUser   int
+	MaxConcurrent          int
+	MaxAudioBytes          int64
 }
 
 const APIBasePath = "/api/v1"
@@ -84,28 +87,32 @@ type Session struct {
 	ExpiresAt     time.Time `json:"expires_at"`
 }
 type TTSInput struct {
-	Provider  string  `json:"provider"`
-	Text      string  `json:"text"`
-	Voice     string  `json:"voice"`
-	Format    string  `json:"format"`
-	Speed     string  `json:"speed,omitempty"`
-	Style     *string `json:"style,omitempty"`
-	RequestID string  `json:"request_id"`
-	Retry     bool    `json:"retry,omitempty"`
+	// ConfigurationVersion 是语音能力接口返回的可选配置预检值。
+	ConfigurationVersion string  `json:"configuration_version,omitempty"`
+	Provider             string  `json:"provider,omitempty"`
+	Text                 string  `json:"text"`
+	Voice                string  `json:"voice,omitempty"`
+	Format               string  `json:"format,omitempty"`
+	Speed                string  `json:"speed,omitempty"`
+	Style                *string `json:"style,omitempty"`
+	RequestID            string  `json:"request_id"`
+	Retry                bool    `json:"retry,omitempty"`
 }
 type TTSResult struct {
-	ID       string `json:"id"`
-	Status   string `json:"status"`
-	MediaURL string `json:"media_url"`
-	CacheHit bool   `json:"cache_hit"`
+	ID         string `json:"id"`
+	Status     string `json:"status"`
+	MediaURL   string `json:"media_url"`
+	CacheHit   bool   `json:"cache_hit"`
+	AudioBytes int64  `json:"audio_bytes,omitempty"`
 }
 type Capabilities struct {
+	AutoReadRepliesDefault bool                `json:"auto_read_replies_default"`
 	SelectedInputProvider  string              `json:"selected_input_provider"`
 	SelectedTTSProvider    string              `json:"selected_tts_provider"`
 	ASR                    []domain.Capability `json:"asr"`
 	TTS                    []domain.Capability `json:"tts"`
 	MaxRecordingDurationMS int64               `json:"max_recording_duration_ms"`
-}
+} // @name SpeechCapabilities
 
 func NewService(cfg func() Config, providers map[string]domain.Provider, policy domain.Authorizer, meter domain.Meter, store domain.Store) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -181,16 +188,12 @@ func (s *Service) Capabilities() Capabilities {
 	if cfg.SelectedInputProvider == "deepseek" && maximum > 120000 {
 		maximum = 120000
 	}
-	c := Capabilities{SelectedInputProvider: cfg.SelectedInputProvider, SelectedTTSProvider: cfg.SelectedTTSProvider, ASR: []domain.Capability{}, TTS: []domain.Capability{}, MaxRecordingDurationMS: maximum}
+	c := Capabilities{SelectedInputProvider: cfg.SelectedInputProvider, SelectedTTSProvider: cfg.SelectedTTSProvider, AutoReadRepliesDefault: cfg.AutoReadRepliesDefault, ASR: []domain.Capability{}, TTS: []domain.Capability{}, MaxRecordingDurationMS: maximum}
 	if cfg.SelectedInputProvider == "browser" {
 		c.ASR = append(c.ASR, domain.Capability{ID: "browser", Name: "浏览器", Streaming: true, Formats: []string{}, MaxDurationMS: maximum})
 	}
-	for _, id := range []string{"deepseek", "mimo", "doubao-ime", "wetype"} {
-		p := s.provider(id)
-		if p == nil {
-			continue
-		}
-		if a := p.ASRCapability(); a != nil && id == cfg.SelectedInputProvider {
+	if p := s.provider(cfg.SelectedInputProvider); p != nil {
+		if a := p.ASRCapability(); a != nil {
 			v := *a
 			v.MaxDurationMS = maximum
 			if v.MaxBytes == 0 || v.MaxBytes > cfg.MaxAudioBytes {
@@ -198,11 +201,50 @@ func (s *Service) Capabilities() Capabilities {
 			}
 			c.ASR = append(c.ASR, v)
 		}
-		if t := p.TTSCapability(); t != nil && id == cfg.SelectedTTSProvider {
-			c.TTS = append(c.TTS, *t)
+	}
+	if p := s.provider(cfg.SelectedTTSProvider); p != nil {
+		if t := p.TTSCapability(); t != nil {
+			v := *t
+			v.ConfigurationVersion = ttsConfigurationVersion(cfg.CapabilitySigningKey, t, ttsConnectionIdentity(p))
+			c.TTS = append(c.TTS, v)
 		}
 	}
 	return c
+}
+func ttsConnectionIdentity(p domain.Provider) string {
+	if scoped, ok := p.(interface{ CacheIdentity(string) string }); ok {
+		return scoped.CacheIdentity("tts")
+	}
+	return ""
+}
+
+func ttsConfigurationVersion(key string, capability *domain.Capability, identity string) string {
+	if key == "" || identity == "" {
+		return ""
+	}
+	// Public cache version. Never expose a hash of provider credentials as a verifier.
+	tag := hmac.New(sha256.New, []byte(key))
+	_ = json.NewEncoder(tag).Encode([]string{"speech-capability-v2", capability.ID, identity, capability.DefaultVoice, capability.DefaultSpeed, capability.DefaultStyle})
+	return hex.EncodeToString(tag.Sum(nil)[:16])
+}
+
+func (s *Service) SearchVoices(ctx context.Context, provider, query string) ([]domain.Voice, error) {
+	query = strings.TrimSpace(query)
+	if !utf8.ValidString(query) || utf8.RuneCountInString(query) > domain.MaxVoiceQueryRunes {
+		return nil, domain.ErrInvalid
+	}
+	if provider != s.config().SelectedTTSProvider {
+		return nil, domain.ErrTTSConfigurationChanged
+	}
+	p := s.provider(provider)
+	catalog, ok := p.(domain.VoiceCatalog)
+	if !ok {
+		return nil, domain.ErrUnavailable
+	}
+	if cap := p.TTSCapability(); cap == nil || !cap.SupportsVoiceSearch {
+		return nil, domain.ErrUnavailable
+	}
+	return catalog.SearchVoices(ctx, query)
 }
 func (s *Service) maxDuration(hard int64) int64 {
 	v := int64(s.config().MaxRecordingSeconds) * 1000
@@ -671,7 +713,7 @@ func (s *Service) Synthesize(ctx context.Context, user uint, in TTSInput) (TTSRe
 		in.Provider = cfg.SelectedTTSProvider
 	}
 	if in.Provider != cfg.SelectedTTSProvider {
-		return TTSResult{}, domain.ErrProviderChanged
+		return TTSResult{}, domain.ErrTTSConfigurationChanged
 	}
 	p := s.provider(in.Provider)
 	if p == nil {
@@ -681,6 +723,10 @@ func (s *Service) Synthesize(ctx context.Context, user uint, in TTSInput) (TTSRe
 	if capability == nil {
 		return TTSResult{}, domain.ErrUnavailable
 	}
+	identity := ttsConnectionIdentity(p)
+	if in.ConfigurationVersion != "" && in.ConfigurationVersion != ttsConfigurationVersion(cfg.CapabilitySigningKey, capability, identity) {
+		return TTSResult{}, domain.ErrTTSConfigurationChanged
+	}
 	synthesis, units, err := normalizeSynthesis(in, capability)
 	if err != nil {
 		return TTSResult{}, err
@@ -689,10 +735,8 @@ func (s *Service) Synthesize(ctx context.Context, user uint, in TTSInput) (TTSRe
 		return TTSResult{}, domain.ErrUnavailable
 	}
 	cacheParts := []string{"tts-v2", userKey(user), in.Provider, synthesis.Text, synthesis.Voice, synthesis.Format, synthesis.Speed, synthesis.Style}
-	if scoped, ok := p.(interface{ CacheIdentity(string) string }); ok {
-		if identity := scoped.CacheIdentity("tts"); identity != "" {
-			cacheParts = append(cacheParts, identity)
-		}
+	if identity != "" {
+		cacheParts = append(cacheParts, identity)
 	}
 	cacheKey := "cache-" + digest(cacheParts...)
 	requestKey := "request-" + digest(userKey(user), in.RequestID)
@@ -797,6 +841,10 @@ func normalizeSynthesis(in TTSInput, capability *domain.Capability) (domain.Synt
 	for _, voice := range capability.Voices {
 		validVoice = validVoice || result.Voice == voice.ID
 	}
+	if capability.ID == "fish-audio" && capability.SupportsVoiceSearch && domain.ValidFishVoiceID(result.Voice) {
+		result.Voice = strings.ToLower(result.Voice)
+		validVoice = true
+	}
 	validFormat := false
 	for _, format := range capability.Formats {
 		validFormat = validFormat || result.Format == format
@@ -832,7 +880,11 @@ func normalizeSynthesis(in TTSInput, capability *domain.Capability) (domain.Synt
 }
 
 func ttsResult(r domain.Record, hit bool) TTSResult {
-	return TTSResult{ID: r.ID, Status: r.Status, MediaURL: APIBasePath + "/speech/tts/" + r.ID + "/audio", CacheHit: hit}
+	result := TTSResult{ID: r.ID, Status: r.Status, MediaURL: APIBasePath + "/speech/tts/" + r.ID + "/audio", CacheHit: hit}
+	if r.Status == "complete" {
+		result.AudioBytes = r.Bytes
+	}
+	return result
 }
 func (s *Service) generate(r domain.Record, in domain.Synthesis, p domain.Provider, j *job, release func()) {
 	defer close(j.done)

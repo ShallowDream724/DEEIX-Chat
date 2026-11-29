@@ -17918,6 +17918,245 @@ const docTemplate = `{
                 }
             }
         },
+        "/speech/capabilities": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回管理员选定的语音服务及其能力，包括适用的合成模型、配置版本和音色选项。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "speech"
+                ],
+                "summary": "获取当前语音能力",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/SpeechCapabilitiesResponseDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/speech/tts": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "使用管理员配置的语音合成模型。传入语音能力接口返回的 configuration_version 可验证配置仍然有效。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "speech"
+                ],
+                "summary": "提交语音合成请求",
+                "parameters": [
+                    {
+                        "description": "语音合成参数",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/TTSInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/SynthesizeSpeechResponseDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    },
+                    "402": {
+                        "description": "Payment Required",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "请求标识冲突、计费冲突或语音合成配置已变更（speech.tts_configuration_changed）",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/speech/tts/voices": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "speech"
+                ],
+                "summary": "搜索语音合成服务的公开音色",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "当前支持音色搜索的语音合成服务",
+                        "name": "provider",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "音色名称关键词，最多 80 个字符",
+                        "name": "q",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/SpeechVoiceListResponseDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "语音合成服务已切换（speech.tts_configuration_changed）",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/speech/tts/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "合成完成后，响应中的 audio_bytes 表示完整音频的字节数。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "speech"
+                ],
+                "summary": "获取语音合成状态",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "语音合成任务 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/SynthesizeSpeechResponseDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/temporary-chat/messages/stream": {
             "post": {
                 "security": [
@@ -20653,6 +20892,83 @@ const docTemplate = `{
                 },
                 "errorMsg": {
                     "type": "string"
+                }
+            }
+        },
+        "Capability": {
+            "type": "object",
+            "required": [
+                "formats",
+                "id",
+                "name",
+                "streaming"
+            ],
+            "properties": {
+                "configuration_version": {
+                    "type": "string"
+                },
+                "default_speed": {
+                    "type": "string"
+                },
+                "default_style": {
+                    "type": "string"
+                },
+                "default_voice": {
+                    "type": "string"
+                },
+                "formats": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "id": {
+                    "type": "string"
+                },
+                "max_bytes": {
+                    "type": "integer"
+                },
+                "max_duration_ms": {
+                    "type": "integer"
+                },
+                "max_style_characters": {
+                    "type": "integer"
+                },
+                "max_text_bytes": {
+                    "type": "integer"
+                },
+                "max_weighted_characters": {
+                    "type": "integer"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "sample_rate": {
+                    "type": "integer"
+                },
+                "speeds": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/Voice"
+                    }
+                },
+                "streaming": {
+                    "type": "boolean"
+                },
+                "supports_style": {
+                    "type": "boolean"
+                },
+                "supports_voice_search": {
+                    "type": "boolean"
+                },
+                "voices": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/Voice"
+                    }
                 }
             }
         },
@@ -32278,6 +32594,87 @@ const docTemplate = `{
                 }
             }
         },
+        "SpeechCapabilities": {
+            "type": "object",
+            "required": [
+                "asr",
+                "auto_read_replies_default",
+                "max_recording_duration_ms",
+                "selected_input_provider",
+                "selected_tts_provider",
+                "tts"
+            ],
+            "properties": {
+                "asr": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/Capability"
+                    }
+                },
+                "auto_read_replies_default": {
+                    "type": "boolean"
+                },
+                "max_recording_duration_ms": {
+                    "type": "integer"
+                },
+                "selected_input_provider": {
+                    "type": "string"
+                },
+                "selected_tts_provider": {
+                    "type": "string"
+                },
+                "tts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/Capability"
+                    }
+                }
+            }
+        },
+        "SpeechCapabilitiesResponseDoc": {
+            "type": "object",
+            "required": [
+                "data",
+                "errorMsg"
+            ],
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/SpeechCapabilities"
+                },
+                "errorMsg": {
+                    "type": "string"
+                }
+            }
+        },
+        "SpeechVoiceList": {
+            "type": "object",
+            "required": [
+                "voices"
+            ],
+            "properties": {
+                "voices": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/Voice"
+                    }
+                }
+            }
+        },
+        "SpeechVoiceListResponseDoc": {
+            "type": "object",
+            "required": [
+                "data",
+                "errorMsg"
+            ],
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/SpeechVoiceList"
+                },
+                "errorMsg": {
+                    "type": "string"
+                }
+            }
+        },
         "StorageQuotaResponse": {
             "type": "object",
             "required": [
@@ -32590,6 +32987,84 @@ const docTemplate = `{
                     "$ref": "#/definitions/SyncUpstreamModelsResponse"
                 },
                 "errorMsg": {
+                    "type": "string"
+                }
+            }
+        },
+        "SynthesizeSpeechResponseDoc": {
+            "type": "object",
+            "required": [
+                "data",
+                "errorMsg"
+            ],
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/TTSResult"
+                },
+                "errorMsg": {
+                    "type": "string"
+                }
+            }
+        },
+        "TTSInput": {
+            "type": "object",
+            "required": [
+                "request_id",
+                "text"
+            ],
+            "properties": {
+                "configuration_version": {
+                    "description": "ConfigurationVersion 是语音能力接口返回的可选配置预检值。",
+                    "type": "string"
+                },
+                "format": {
+                    "type": "string"
+                },
+                "provider": {
+                    "type": "string"
+                },
+                "request_id": {
+                    "type": "string"
+                },
+                "retry": {
+                    "type": "boolean"
+                },
+                "speed": {
+                    "type": "string"
+                },
+                "style": {
+                    "type": "string"
+                },
+                "text": {
+                    "type": "string"
+                },
+                "voice": {
+                    "type": "string"
+                }
+            }
+        },
+        "TTSResult": {
+            "type": "object",
+            "required": [
+                "cache_hit",
+                "id",
+                "media_url",
+                "status"
+            ],
+            "properties": {
+                "audio_bytes": {
+                    "type": "integer"
+                },
+                "cache_hit": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "media_url": {
+                    "type": "string"
+                },
+                "status": {
                     "type": "string"
                 }
             }
@@ -35892,6 +36367,21 @@ const docTemplate = `{
                     "$ref": "#/definitions/UserSettingsResponse"
                 },
                 "errorMsg": {
+                    "type": "string"
+                }
+            }
+        },
+        "Voice": {
+            "type": "object",
+            "required": [
+                "id",
+                "name"
+            ],
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
                     "type": "string"
                 }
             }

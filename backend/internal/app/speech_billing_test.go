@@ -131,28 +131,35 @@ func TestSpeechRateNanousdRejectsInvalidRates(t *testing.T) {
 	}
 }
 
-func TestMiMoSpeechSiteChargeIsOptInAndSelectedProviderOnly(t *testing.T) {
+func TestSpeechSiteChargeIsOptInAndSelectedProviderOnly(t *testing.T) {
+	for _, provider := range []string{"mimo", "fish-audio"} {
+		t.Run(provider, func(t *testing.T) { checkSelectedTTSCharge(t, provider) })
+	}
+}
+
+func checkSelectedTTSCharge(t *testing.T, provider string) {
+	t.Helper()
 	repo := &speechPolicyBillingRepo{}
-	cfg := config.Config{BillingUSDToCNYRate: 7.2, Speech: config.SpeechConfig{TTSProvider: "mimo", TTSEnabled: true, TTSCNYPer10000Characters: 1.5}}
+	cfg := config.Config{BillingUSDToCNYRate: 7.2, Speech: config.SpeechConfig{TTSProvider: provider, TTSEnabled: true, TTSCNYPer10000Characters: 1.5}}
 	runtime := config.NewRuntime(cfg)
 	adapter := speechBillingAdapter{billing: billing.NewService(repo), runtime: runtime}
-	access := domainspeech.Access{UserID: 1, OperationID: "mimo-free", Provider: "mimo", Operation: "tts", Units: 200}
+	access := domainspeech.Access{UserID: 1, OperationID: provider + "-free", Provider: provider, Operation: "tts", Units: 200}
 	raw, err := adapter.Authorize(t.Context(), access)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var ticket billing.MeteredServiceAuthorization
 	if err := json.Unmarshal(raw.Snapshot, &ticket); err != nil || ticket.Quote.RateNanousd != 0 || repo.reservations != 0 {
-		t.Fatal("MiMo unexpectedly charged user", err)
+		t.Fatal("unexpected user charge", err)
 	}
 	cfg.Speech.ChargeTTS = true
 	runtime.Store(cfg)
-	access.OperationID = "mimo-charged"
+	access.OperationID = provider + "-charged"
 	raw, err = adapter.Authorize(t.Context(), access)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(raw.Snapshot, &ticket); err != nil || ticket.Quote.Provider != "mimo" || ticket.Quote.Unit != "character" || ticket.Quote.RateNanousd <= 0 {
+	if err := json.Unmarshal(raw.Snapshot, &ticket); err != nil || ticket.Quote.Provider != provider || ticket.Quote.Unit != "character" || ticket.Quote.RateNanousd <= 0 {
 		t.Fatal("site rate did not apply to selected provider", err)
 	}
 	access.Provider = "deepseek"

@@ -2,16 +2,21 @@ package settings
 
 import (
 	"context"
+	"strconv"
 	"strings"
+
+	domainspeech "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/speech"
 )
 
 func (s *Service) validateSpeechConfiguration(ctx context.Context, patches []PatchItem) error {
 	relevant := false
+	fishConnectionTouched := false
 	for _, p := range patches {
-		if p.Namespace == "speech" {
-			relevant = true
-			break
+		if p.Namespace != "speech" {
+			continue
 		}
+		relevant = true
+		fishConnectionTouched = fishConnectionTouched || p.Key == "fish_audio_model" || p.Key == "fish_audio_base_url"
 	}
 	if !relevant {
 		return nil
@@ -34,11 +39,27 @@ func (s *Service) validateSpeechConfiguration(ctx context.Context, patches []Pat
 	if ttsProvider == "" {
 		ttsProvider = "deepseek"
 	}
-	if value("deepseek_tts_enabled") == "true" && ttsProvider == "mimo" && strings.TrimSpace(value("mimo_api_key")) == "" {
-		return invalid("mimo_api_key", "required")
+	ttsEnabled, _ := strconv.ParseBool(value("deepseek_tts_enabled"))
+	fishModel := value("fish_audio_model")
+	if (fishConnectionTouched || ttsEnabled && ttsProvider == "fish-audio") &&
+		domainspeech.IsOfficialFishAudioURL(value("fish_audio_base_url")) &&
+		fishModel != "" && !domainspeech.IsFishAudioTTSModel(fishModel) {
+		return settingValidationForKey("speech", "fish_audio_model", settingRule("enum", strings.Join(domainspeech.FishAudioTTSModels(), ",")))
+	}
+	if ttsEnabled {
+		var key string
+		switch ttsProvider {
+		case "mimo":
+			key = "mimo_api_key"
+		case "fish-audio":
+			key = "fish_audio_api_key"
+		}
+		if key != "" && value(key) == "" {
+			return invalid(key, "required")
+		}
 	}
 	for _, role := range []string{"asr", "tts"} {
-		enabled := role == "asr" && value("input_provider") == "deepseek" || role == "tts" && value("deepseek_tts_enabled") == "true" && ttsProvider == "deepseek"
+		enabled := role == "asr" && value("input_provider") == "deepseek" || role == "tts" && ttsEnabled && ttsProvider == "deepseek"
 		if !enabled {
 			continue
 		}

@@ -3,10 +3,10 @@ package speech
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -18,15 +18,16 @@ import (
 	"unicode/utf8"
 
 	domain "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/speech"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
 )
 
 const (
-	MiMoDefaultVoice  = "冰糖"
-	MiMoDefaultSpeed  = "fast"
-	MiMoDefaultStyle  = "自然、明亮、轻盈地朗读，亲切有活力。专业术语吐字清楚，保持自然流畅。忠实朗读原文，不增删内容。中文用普通话，英文按英文发音。"
-	mimoModel         = "mimo-v2.5-tts"
-	mimoPromptVersion = "faithful-reading-v1"
-	mimoMaxEventBytes = 1 << 20
+	MiMoDefaultVoice     = domain.DefaultMiMoTTSVoice
+	MiMoDefaultSpeed     = domain.DefaultMiMoTTSSpeed
+	MiMoDefaultStyle     = domain.DefaultMiMoTTSStyle
+	mimoVoiceDesignModel = "mimo-v2.5-tts-voicedesign"
+	mimoPromptVersion    = "faithful-reading-v1"
+	mimoMaxEventBytes    = 1 << 20
 )
 
 // MiMo converts the provider's PCM audio SSE events to a bounded, pull-based WAV
@@ -37,6 +38,10 @@ type MiMo struct {
 }
 
 func NewMiMo(cfg ProviderConfig, client *http.Client) *MiMo {
+	cfg.Model = strings.TrimSpace(cfg.Model)
+	if cfg.Model == "" {
+		cfg.Model = config.DefaultMiMoTTSModel
+	}
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = "https://api.xiaomimimo.com"
 	}
@@ -54,22 +59,30 @@ func (m *MiMo) endpoint() string {
 }
 
 func (m *MiMo) CacheIdentity(operation string) string {
-	encoded, _ := json.Marshal([]string{operation, m.endpoint(), m.cfg.APIKey, mimoModel, mimoPromptVersion})
+	encoded, _ := json.Marshal([]string{operation, m.endpoint(), m.cfg.APIKey, m.cfg.Model, mimoPromptVersion})
 	hash := sha256.Sum256(encoded)
 	return hex.EncodeToString(hash[:])
 }
 
 func (*MiMo) ASRCapability() *domain.Capability { return nil }
 
-func (*MiMo) TTSCapability() *domain.Capability {
-	return &domain.Capability{
-		ID: "mimo", Name: "MiMo", Streaming: true, Formats: []string{"wav"}, SampleRate: 24000,
-		Voices:       []domain.Voice{{ID: "冰糖", Name: "冰糖"}, {ID: "茉莉", Name: "茉莉"}, {ID: "苏打", Name: "苏打"}, {ID: "白桦", Name: "白桦"}, {ID: "Mia", Name: "Mia"}, {ID: "Chloe", Name: "Chloe"}, {ID: "Milo", Name: "Milo"}, {ID: "Dean", Name: "Dean"}},
-		DefaultVoice: MiMoDefaultVoice,
-		Speeds:       []domain.Voice{{ID: "slow", Name: "较慢"}, {ID: "normal", Name: "标准"}, {ID: "fast", Name: "较快"}},
-		DefaultSpeed: MiMoDefaultSpeed, SupportsStyle: true, DefaultStyle: MiMoDefaultStyle,
-		MaxWeightedCharacters: 1200, MaxTextBytes: 16 << 10, MaxStyleCharacters: 500,
+func (m *MiMo) TTSCapability() *domain.Capability {
+	style := MiMoDefaultStyle
+	if m.cfg.DefaultStyle != nil {
+		style = *m.cfg.DefaultStyle
 	}
+	cap := &domain.Capability{
+		ID: "mimo", Name: "MiMo", Model: m.cfg.Model, Streaming: true, Formats: []string{"wav"}, SampleRate: 24000,
+		Voices: domain.MiMoTTSVoices(), DefaultVoice: cmp.Or(m.cfg.DefaultVoice, MiMoDefaultVoice),
+		Speeds: domain.TTSSpeeds(), DefaultSpeed: cmp.Or(m.cfg.DefaultSpeed, MiMoDefaultSpeed),
+		SupportsStyle: true, DefaultStyle: style,
+		MaxWeightedCharacters: 1200, MaxTextBytes: 16 << 10, MaxStyleCharacters: domain.MaxMiMoTTSStyleCharacters,
+	}
+	if m.cfg.Model == mimoVoiceDesignModel {
+		cap.Voices = nil
+		cap.DefaultVoice = ""
+	}
+	return cap
 }
 
 func (*MiMo) Transcribe(context.Context, domain.Audio) (domain.Transcript, error) {
@@ -101,7 +114,7 @@ func (m *MiMo) Synthesize(ctx context.Context, in domain.Synthesis) (io.ReadClos
 	if strings.TrimSpace(in.Text) == "" || weighted > cap.MaxWeightedCharacters || int64(len(in.Text)) > cap.MaxTextBytes || int64(utf8.RuneCountInString(in.Style)) > cap.MaxStyleCharacters || !utf8.ValidString(in.Text) || !utf8.ValidString(in.Style) || (in.Format != "" && in.Format != "wav") {
 		return nil, "", domain.ErrInvalid
 	}
-	validVoice := false
+	validVoice := len(cap.Voices) == 0 && in.Voice == ""
 	for _, voice := range cap.Voices {
 		validVoice = validVoice || in.Voice == voice.ID
 	}
@@ -124,7 +137,7 @@ func (m *MiMo) Synthesize(ctx context.Context, in domain.Synthesis) (io.ReadClos
 		Messages []mimoMessage    `json:"messages"`
 		Audio    mimoAudioRequest `json:"audio"`
 		Stream   bool             `json:"stream"`
-	}{mimoModel, []mimoMessage{{"user", message}, {"assistant", in.Text}}, mimoAudioRequest{in.Voice, "pcm16"}, true})
+	}{m.cfg.Model, []mimoMessage{{"user", message}, {"assistant", in.Text}}, mimoAudioRequest{in.Voice, "pcm16"}, true})
 	if err != nil {
 		return nil, "", err
 	}
@@ -155,7 +168,7 @@ func (m *MiMo) Synthesize(ctx context.Context, in domain.Synthesis) (io.ReadClos
 	scanner := bufio.NewScanner(res.Body)
 	scanner.Buffer(make([]byte, 4096), mimoMaxEventBytes)
 	scanner.Split(mimoSSELines)
-	return &mimoAudioStream{body: res.Body, cancel: cancel, scanner: scanner, pending: mimoWAVHeader()}, "audio/wav", nil
+	return &mimoAudioStream{body: res.Body, cancel: cancel, scanner: scanner, pending: streamingWAVHeader()}, "audio/wav", nil
 }
 
 type mimoMessage struct {
@@ -163,7 +176,7 @@ type mimoMessage struct {
 	Content string `json:"content"`
 }
 type mimoAudioRequest struct {
-	Voice  string `json:"voice"`
+	Voice  string `json:"voice,omitempty"`
 	Format string `json:"format"`
 }
 
@@ -369,21 +382,4 @@ func (s *mimoAudioStream) complete() error {
 
 func mimoStreamError(detail string) error {
 	return fmt.Errorf("%w: MiMo %s", domain.ErrUncertain, detail)
-}
-
-func mimoWAVHeader() []byte {
-	header := make([]byte, 44)
-	copy(header, "RIFF")
-	binary.LittleEndian.PutUint32(header[4:], ^uint32(0))
-	copy(header[8:], "WAVEfmt ")
-	binary.LittleEndian.PutUint32(header[16:], 16)
-	binary.LittleEndian.PutUint16(header[20:], 1)
-	binary.LittleEndian.PutUint16(header[22:], 1)
-	binary.LittleEndian.PutUint32(header[24:], 24000)
-	binary.LittleEndian.PutUint32(header[28:], 48000)
-	binary.LittleEndian.PutUint16(header[32:], 2)
-	binary.LittleEndian.PutUint16(header[34:], 16)
-	copy(header[36:], "data")
-	binary.LittleEndian.PutUint32(header[40:], ^uint32(0))
-	return header
 }

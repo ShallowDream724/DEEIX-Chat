@@ -68,7 +68,7 @@ func TestTTSSelectionExposesAndAcceptsOnlySelectedProvider(t *testing.T) {
 	if caps.SelectedTTSProvider != "mimo" || len(caps.TTS) != 1 || caps.TTS[0].ID != "mimo" {
 		t.Fatal("capabilities exposed a nonselected TTS provider", caps)
 	}
-	if _, err := s.Synthesize(t.Context(), 1, app.TTSInput{Provider: "deepseek", Text: "hello", RequestID: "bypass"}); !errors.Is(err, domain.ErrProviderChanged) {
+	if _, err := s.Synthesize(t.Context(), 1, app.TTSInput{Provider: "deepseek", Text: "hello", RequestID: "bypass"}); !errors.Is(err, domain.ErrTTSConfigurationChanged) {
 		t.Fatal("client bypassed administrator TTS selection", err)
 	}
 	accepted, err := s.Synthesize(t.Context(), 1, app.TTSInput{Text: "hello", RequestID: "selected"})

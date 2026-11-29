@@ -2,8 +2,9 @@ package settings
 
 import (
 	"context"
-	domainsettings "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/settings"
 	"strings"
+
+	domainsettings "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/settings"
 )
 
 // A legacy list of enabled backends did not express an administrator's single
@@ -42,7 +43,9 @@ func (s *Service) migrateSpeechRoleConnections(ctx context.Context, rows []domai
 		if row.Namespace != "speech" {
 			continue
 		}
-		if strings.HasPrefix(row.Key, "deepseek_asr_") && row.Key != "deepseek_asr_enabled" || strings.HasPrefix(row.Key, "deepseek_tts_") && row.Key != "deepseek_tts_enabled" {
+		switch row.Key {
+		case "deepseek_asr_credentials_source", "deepseek_asr_base_url", "deepseek_asr_api_key",
+			"deepseek_tts_credentials_source", "deepseek_tts_base_url", "deepseek_tts_api_key":
 			// A new connection was explicitly configured already; seeding may fill
 			// missing defaults, but must never substitute an old credential.
 			return nil

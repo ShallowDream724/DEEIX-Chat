@@ -9,8 +9,13 @@
 - `selected_input_provider`：管理员统一选择的 `browser`、`doubao-ime`、`wetype` 或 `deepseek`，默认 `browser`。
 - `max_recording_duration_ms`：当前所选渠道的有效单段录音上限，浏览器识别也使用此值。
 - `asr[]`：`id,name,streaming,formats,sample_rate,max_duration_ms,max_bytes`。仅返回当前所选渠道可用的能力；浏览器识别由端侧执行。
-- `selected_tts_provider`：管理员选择的朗读渠道，升级默认保持 `deepseek`，支持 `mimo`。
+- `selected_tts_provider`：管理员选择的朗读渠道，支持 `deepseek`、`mimo` 和 `fish-audio`，升级保留原选择。
+- `auto_read_replies_default`：用户自动朗读偏好为 `inherit` 时生效的站点默认值。实际播放还要求当前渠道可用。
 - `tts[]`：仅返回当前已启用且配置有效的朗读渠道，字段包含 `id,name,streaming,formats,voices:[{id,name}],default_voice,max_weighted_characters,max_text_bytes`；支持速度与风格的渠道另提供 `speeds:[{id,name}],default_speed,supports_style,default_style,max_style_characters`。
+
+可指定合成模型的渠道返回 `model`。DeepSeek 官方连接使用服务默认，省略该字段。可搜索音色的渠道返回 `supports_voice_search: true`。浏览器只在打开音色选择器时查询 `GET /api/v1/speech/tts/voices?provider=fish-audio&q=关键词`，返回 `{voices:[{id,name}]}`，最多 20 个公开可用音色。空查询浏览第一页。用户选择的音色保存在个人偏好中。
+
+新客户端每次开始播放时取最新能力，并在各段合成请求中带上不透明的 `configuration_version`。服务端根据已选模型、连接和当前有效的站点默认音色、语速、风格生成该版本，在接受合成前校验。版本过期返回 `409 / speech.tts_configuration_changed`，旧版调用可以省略。客户端不指定站点使用的模型。内容缓存使用实际合成参数，站点调整默认值后，显式选择相同参数仍可复用已有音频。
 
 每个 ASR 渠道的有效录音上限取本站上限与已确认上游硬上限的较小值。DeepSeek 完整文件 ASR 最长 120 秒、8 MiB；不提供原生流式识别。豆包、微信输入法的录音总长硬上限尚未由官方保证；当前仅声明本站上限，握手、收包与定稿超时不作为录音总长。
 
@@ -49,11 +54,13 @@ MiMo 示例：
 {"provider":"mimo","text":"你好，Hello。","voice":"冰糖","speed":"fast","format":"wav","request_id":"stable-mimo-attempt-id"}
 ```
 
-音色与速度严格按渠道能力列表校验，省略时使用渠道默认值。可传 `style` 自定义朗读风格，省略继承默认，显式空字符串取消个人风格指令；最多 500 个 Unicode 字符。MiMo 本站单请求限制为 1,200 加权字符和 16 KiB 文本。上游采用 `/v1/chat/completions`、`model=mimo-v2.5-tts`、`stream=true`、`audio.format=pcm16`，正文放在 assistant 消息、风格和速度放在 user 消息；只发送本段文本和指令。解析 SSE `choices[].delta.audio.data` 为 24 kHz PCM16 单声道，转换为未知长度 WAV 头加逐块 PCM，未完整生成即可播放。适配器不缓存整段 Base64 或整段解码音频，单 SSE 事件最多 1 MiB。
+MiMo 音色与速度按模型能力校验，省略时使用默认值。可传 `style` 自定义朗读风格，最多 500 个 Unicode 字符。MiMo 本站单请求限制为 1,200 加权字符和 16 KiB 文本。上游采用 `/v1/chat/completions`、管理员配置的 `model`、`stream=true` 和 `audio.format=pcm16`。正文放在 assistant 消息，风格和速度放在 user 消息。预设版发送 `audio.voice`，声音设计版省略。适配器将 SSE `choices[].delta.audio.data` 解码为 24 kHz 单声道 WAV 流，单 SSE 事件最多 1 MiB。
 
 只有成功 `finish_reason=stop` 且收到有效音频、正常结束的响应才能完成；截断、`length`、`content_filter`、错误事件与坏音频均不写成功缓存。上游响应 ID 与可选 `usage`（输入、输出、总 tokens）记录在语音操作元数据 `upstream_request_id` / `upstream_usage` 中。`usage=null` 保持缺失，不虚构为零；这些字段不代替站内加权字符计费。
 
-响应 `{id,status,media_url,cache_hit}`。`GET /api/v1/speech/tts/:id` 查询同样结构；`GET /api/v1/speech/tts/:id/audio` 通过普通身份认证后，以固定 32 KiB 缓冲读取正在增长的音频文件，首块无需等待整段生成结束。PCM 返回 `audio/L16;rate=24000;channels=1`。WAV 允许 RIFF/data 长度为 `FFFFFFFF` 的流式头，播放端按 HTTP 音频流处理。音频流 EOF 后再查询状态，只有 `complete` 可以视为完整可复用结果。
+Fish Audio 使用 `POST /v1/tts`，将管理员配置的模型放在 `model` 请求头。请求省略音色或语速时使用该渠道的站点默认值。有效音色为 32 位 ID 时发送 `reference_id`；选择服务默认 `default` 时省略此字段。按有效语速发送 `prosody.speed`，请求 24 kHz 单声道 16 位 PCM，逐块封装为同一 WAV 播放格式。空音频、末尾半个采样和传输错误不写入成功缓存。切换模型或音色生成不同的合成身份。[Fish Audio 流式接口](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech)
+
+响应包含 `id,status,media_url,cache_hit`。完成的结果还提供 `audio_bytes`，表示完整文件字节数（WAV 含文件头）。`GET /api/v1/speech/tts/:id` 查询同样结构；`GET /api/v1/speech/tts/:id/audio` 通过普通身份认证后，以固定 32 KiB 缓冲读取正在增长的音频文件，首块无需等待整段生成结束。PCM 返回 `audio/L16;rate=24000;channels=1`。WAV 允许 RIFF/data 长度为 `FFFFFFFF` 的流式头。播放器在 EOF 后核对最终状态以及可用的完整字节数，以识别正常结束的短传输。
 
 状态为 `pending`、`complete`、`uncertain`、`expired`、`cancelled`：
 

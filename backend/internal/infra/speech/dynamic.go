@@ -35,6 +35,14 @@ type enabledProvider struct {
 	asr, tts bool
 }
 
+func (p *enabledProvider) SearchVoices(ctx context.Context, query string) ([]domain.Voice, error) {
+	catalog, ok := p.Provider.(domain.VoiceCatalog)
+	if !p.tts || !ok {
+		return nil, domain.ErrUnavailable
+	}
+	return catalog.SearchVoices(ctx, query)
+}
+
 func (p *enabledProvider) CacheIdentity(operation string) string {
 	return providerCacheIdentity(p.Provider, operation)
 }

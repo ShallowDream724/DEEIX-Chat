@@ -647,6 +647,28 @@ export interface CapabilitiesResponseDoc {
   errorMsg: string;
 }
 
+export interface Capability {
+  configuration_version?: string;
+  default_speed?: string;
+  default_style?: string;
+  default_voice?: string;
+  formats: string[];
+  id: string;
+  max_bytes?: number;
+  max_duration_ms?: number;
+  max_style_characters?: number;
+  max_text_bytes?: number;
+  max_weighted_characters?: number;
+  model?: string;
+  name: string;
+  sample_rate?: number;
+  speeds?: Voice[];
+  streaming: boolean;
+  supports_style?: boolean;
+  supports_voice_search?: boolean;
+  voices?: Voice[];
+}
+
 export interface ChangePasswordRequest {
   /**
    * @minLength 6
@@ -4407,6 +4429,29 @@ export interface SkillSummaryResponse {
   updatedAt: string;
 }
 
+export interface SpeechCapabilities {
+  asr: Capability[];
+  auto_read_replies_default: boolean;
+  max_recording_duration_ms: number;
+  selected_input_provider: string;
+  selected_tts_provider: string;
+  tts: Capability[];
+}
+
+export interface SpeechCapabilitiesResponseDoc {
+  data: SpeechCapabilities;
+  errorMsg: string;
+}
+
+export interface SpeechVoiceList {
+  voices: Voice[];
+}
+
+export interface SpeechVoiceListResponseDoc {
+  data: SpeechVoiceList;
+  errorMsg: string;
+}
+
 export interface StorageQuotaResponse {
   createdAt: string;
   id: number;
@@ -4510,6 +4555,32 @@ export interface SyncUpstreamModelsResponse {
 export interface SyncUpstreamModelsResponseDoc {
   data: SyncUpstreamModelsResponse;
   errorMsg: string;
+}
+
+export interface SynthesizeSpeechResponseDoc {
+  data: TTSResult;
+  errorMsg: string;
+}
+
+export interface TTSInput {
+  /** ConfigurationVersion 是语音能力接口返回的可选配置预检值。 */
+  configuration_version?: string;
+  format?: string;
+  provider?: string;
+  request_id: string;
+  retry?: boolean;
+  speed?: string;
+  style?: string;
+  text: string;
+  voice?: string;
+}
+
+export interface TTSResult {
+  audio_bytes?: number;
+  cache_hit: boolean;
+  id: string;
+  media_url: string;
+  status: string;
 }
 
 export interface TemporaryChatHistoryMessage {
@@ -5586,6 +5657,11 @@ export interface UserSettingsResponse {
 export interface UserSettingsResponseDoc {
   data: UserSettingsResponse;
   errorMsg: string;
+}
+
+export interface Voice {
+  id: string;
+  name: string;
 }
 
 export interface WriteKnowledgeBaseRequest {
@@ -12076,6 +12152,80 @@ export namespace Skills {
     export type RequestBody = never;
     export type RequestHeaders = {};
     export type ResponseBody = SkillResponseDoc;
+  }
+}
+
+export namespace Speech {
+  /**
+   * @description 返回管理员选定的语音服务及其能力，包括适用的合成模型、配置版本和音色选项。
+   * @tags speech
+   * @name CapabilitiesList
+   * @summary 获取当前语音能力
+   * @request GET:/speech/capabilities
+   * @secure
+   */
+  export namespace CapabilitiesList {
+    export type RequestParams = {};
+    export type RequestQuery = {};
+    export type RequestBody = never;
+    export type RequestHeaders = {};
+    export type ResponseBody = SpeechCapabilitiesResponseDoc;
+  }
+
+  /**
+   * @description 使用管理员配置的语音合成模型。传入语音能力接口返回的 configuration_version 可验证配置仍然有效。
+   * @tags speech
+   * @name PostSpeech
+   * @summary 提交语音合成请求
+   * @request POST:/speech/tts
+   * @secure
+   */
+  export namespace PostSpeech {
+    export type RequestParams = {};
+    export type RequestQuery = {};
+    export type RequestBody = TTSInput;
+    export type RequestHeaders = {};
+    export type ResponseBody = SynthesizeSpeechResponseDoc;
+  }
+
+  /**
+   * No description
+   * @tags speech
+   * @name TtsVoicesList
+   * @summary 搜索语音合成服务的公开音色
+   * @request GET:/speech/tts/voices
+   * @secure
+   */
+  export namespace TtsVoicesList {
+    export type RequestParams = {};
+    export type RequestQuery = {
+      /** 当前支持音色搜索的语音合成服务 */
+      provider: string;
+      /** 音色名称关键词，最多 80 个字符 */
+      q?: string;
+    };
+    export type RequestBody = never;
+    export type RequestHeaders = {};
+    export type ResponseBody = SpeechVoiceListResponseDoc;
+  }
+
+  /**
+   * @description 合成完成后，响应中的 audio_bytes 表示完整音频的字节数。
+   * @tags speech
+   * @name GetSpeech
+   * @summary 获取语音合成状态
+   * @request GET:/speech/tts/{id}
+   * @secure
+   */
+  export namespace GetSpeech {
+    export type RequestParams = {
+      /** 语音合成任务 ID */
+      id: string;
+    };
+    export type RequestQuery = {};
+    export type RequestBody = never;
+    export type RequestHeaders = {};
+    export type ResponseBody = SynthesizeSpeechResponseDoc;
   }
 }
 

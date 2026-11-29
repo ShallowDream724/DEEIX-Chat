@@ -7,6 +7,24 @@ import (
 	domain "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/speech"
 )
 
+// Streaming 24 kHz mono PCM16 has no known sample count until HTTP EOF.
+func streamingWAVHeader() []byte {
+	header := make([]byte, 44)
+	copy(header, "RIFF")
+	binary.LittleEndian.PutUint32(header[4:], ^uint32(0))
+	copy(header[8:], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(header[16:], 16)
+	binary.LittleEndian.PutUint16(header[20:], 1)
+	binary.LittleEndian.PutUint16(header[22:], 1)
+	binary.LittleEndian.PutUint32(header[24:], 24000)
+	binary.LittleEndian.PutUint32(header[28:], 48000)
+	binary.LittleEndian.PutUint16(header[32:], 2)
+	binary.LittleEndian.PutUint16(header[34:], 16)
+	copy(header[36:], "data")
+	binary.LittleEndian.PutUint32(header[40:], ^uint32(0))
+	return header
+}
+
 // InspectAudio derives duration from encoded sample counts instead of trusting
 // browser wall clocks. Only the provider-supported PCM16 WAV/Ogg Opus pass.
 func InspectAudio(b []byte) (domain.Audio, error) {

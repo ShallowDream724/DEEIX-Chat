@@ -176,6 +176,18 @@ const SETTINGS_FIELD_LABELS: Record<AppLocale, Record<string, string>> = {
     "file:full_context_max_tokens": "Full-text token limit",
     "file:full_context_pdf_max_pages": "Full-text page limit",
     "mcp:mcp_enable": "MCP",
+    "speech:auto_read_replies_default": "Automatically read replies by default",
+    "speech:deepseek_tts_model": "DeepSeek model ID",
+    "speech:deepseek_tts_voice": "DeepSeek default voice",
+    "speech:mimo_model": "MiMo model ID",
+    "speech:mimo_voice": "MiMo default voice",
+    "speech:mimo_speed": "MiMo default speed",
+    "speech:mimo_style": "MiMo default reading style",
+    "speech:fish_audio_base_url": "Fish Audio service URL",
+    "speech:fish_audio_api_key": "Fish Audio API Key",
+    "speech:fish_audio_model": "Fish Audio model ID",
+    "speech:fish_audio_voice": "Fish Audio default voice ID",
+    "speech:fish_audio_speed": "Fish Audio default speed",
   },
   "zh-CN": {
     "auth:auto_link_verified_email": "同邮箱自动绑定",
@@ -228,6 +240,18 @@ const SETTINGS_FIELD_LABELS: Record<AppLocale, Record<string, string>> = {
     "file:full_context_max_tokens": "全文 Token 上限",
     "file:full_context_pdf_max_pages": "全文页数上限",
     "mcp:mcp_enable": "MCP",
+    "speech:auto_read_replies_default": "默认自动朗读",
+    "speech:deepseek_tts_model": "DeepSeek 模型 ID",
+    "speech:deepseek_tts_voice": "DeepSeek 默认音色",
+    "speech:mimo_model": "MiMo 模型 ID",
+    "speech:mimo_voice": "MiMo 默认音色",
+    "speech:mimo_speed": "MiMo 默认语速",
+    "speech:mimo_style": "MiMo 默认朗读风格",
+    "speech:fish_audio_base_url": "Fish Audio 服务地址",
+    "speech:fish_audio_api_key": "Fish Audio API Key",
+    "speech:fish_audio_model": "Fish Audio 模型 ID",
+    "speech:fish_audio_voice": "Fish Audio 默认音色 ID",
+    "speech:fish_audio_speed": "Fish Audio 默认语速",
   },
 };
 
@@ -450,6 +474,10 @@ function resolveSettingsValidationMessage(error: ApiError, locale: AppLocale): s
         return `${displayLabel}依赖条件未满足。`;
       case "clear_not_allowed":
         return `${displayLabel}不支持清空。`;
+      case "reference_audio_required":
+        return "此模型需要参考音频，请选择可直接朗读文本的 MiMo 模型。";
+      case "fish_audio_voice_id":
+        return "请填写 32 位十六进制 Fish Audio 音色 ID，或清空此项。";
       case "invalid_namespace":
         return "设置命名空间无效。";
       case "invalid_key":
@@ -540,6 +568,10 @@ function resolveSettingsValidationMessage(error: ApiError, locale: AppLocale): s
       return `${displayLabel} has an unmet dependency.`;
     case "clear_not_allowed":
       return `${displayLabel} cannot be cleared.`;
+    case "reference_audio_required":
+      return "This model requires reference audio. Choose a MiMo model that generates speech from text alone.";
+    case "fish_audio_voice_id":
+      return "Enter a Fish Audio voice ID with 32 hexadecimal characters or clear the field.";
     case "invalid_namespace":
       return "Invalid setting namespace.";
     case "invalid_key":

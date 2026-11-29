@@ -1,9 +1,11 @@
 package settings
 
 import (
+	"strings"
 	"testing"
 
 	domainsettings "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/settings"
+	domainspeech "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/speech"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
 )
 
@@ -21,9 +23,20 @@ func TestSpeechSettingsRejectInvalidPricesLimitsAndEndpoints(t *testing.T) {
 		}
 	}
 	for key, values := range map[string][]string{
-		"max_recording_seconds":   {"9", "1801"},
-		"max_concurrent_per_user": {"0", "9"},
-		"deepseek_base_url":       {"", "ftp://example.com", "https://user:secret@example.com", "https://example.com?key=secret", "http://169.254.169.254/latest/meta-data"},
+		"max_recording_seconds":     {"9", "1801"},
+		"max_concurrent_per_user":   {"0", "9"},
+		"deepseek_base_url":         {"", "ftp://example.com", "https://user:secret@example.com", "https://example.com?key=secret", "http://169.254.169.254/latest/meta-data"},
+		"fish_audio_base_url":       {"", "https://example.com?", "https://example.com#", "https://example.com?key=secret", "http://169.254.169.254/latest/meta-data"},
+		"deepseek_tts_model":        {"model id", "model\nid"},
+		"mimo_model":                {"", "mimo-v2.5-tts-voiceclone"},
+		"fish_audio_model":          {"", "\x01model-id"},
+		"deepseek_tts_voice":        {"", "milo"},
+		"mimo_voice":                {"", "stella"},
+		"mimo_speed":                {"", "1.5"},
+		"mimo_style":                {"无效\x00风格", strings.Repeat("文", domainspeech.MaxMiMoTTSStyleCharacters+1)},
+		"fish_audio_voice":          {"", "g123456789abcdef0123456789abcdef", "voice-123"},
+		"fish_audio_speed":          {"", "1.5"},
+		"auto_read_replies_default": {"", "yes"},
 	} {
 		for _, value := range values {
 			if err := validatePatchItem(PatchItem{Namespace: "speech", Key: key, Value: value}); err == nil {

@@ -2,6 +2,7 @@ package speech
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,8 +16,12 @@ import (
 )
 
 type ProviderConfig struct {
-	BaseURL string
-	APIKey  string
+	BaseURL      string
+	APIKey       string
+	Model        string
+	DefaultVoice string
+	DefaultSpeed string
+	DefaultStyle *string
 }
 type DeepSeek struct {
 	cfg    ProviderConfig
@@ -27,6 +32,11 @@ func NewDeepSeek(cfg ProviderConfig, client *http.Client) *DeepSeek {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = "https://api.deepseek.com"
 	}
+	cfg.Model = strings.TrimSpace(cfg.Model)
+	// Only compatible gateways can extend the official tools/tts schema.
+	if domain.IsOfficialDeepSeekURL(cfg.BaseURL) {
+		cfg.Model = ""
+	}
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -34,7 +44,11 @@ func NewDeepSeek(cfg ProviderConfig, client *http.Client) *DeepSeek {
 }
 func (d *DeepSeek) CacheIdentity(operation string) string {
 	base := strings.TrimSuffix(strings.TrimRight(d.cfg.BaseURL, "/"), "/v1")
-	encoded, _ := json.Marshal([]string{operation, base, d.cfg.APIKey})
+	parts := []string{operation, base, d.cfg.APIKey}
+	if operation == "tts" && d.cfg.Model != "" {
+		parts = append(parts, d.cfg.Model)
+	}
+	encoded, _ := json.Marshal(parts)
 	hash := sha256.Sum256(encoded)
 	return hex.EncodeToString(hash[:])
 }
@@ -42,7 +56,7 @@ func (d *DeepSeek) ASRCapability() *domain.Capability {
 	return &domain.Capability{ID: "deepseek", Name: "DeepSeek", Formats: []string{"wav", "ogg"}, MaxDurationMS: 120000, MaxBytes: 8 << 20}
 }
 func (d *DeepSeek) TTSCapability() *domain.Capability {
-	return &domain.Capability{ID: "deepseek", Name: "DeepSeek", Formats: []string{"wav", "pcm"}, Voices: []domain.Voice{{ID: "stella", Name: "海星"}, {ID: "tide", Name: "暗潮"}}, DefaultVoice: "stella", MaxWeightedCharacters: 10000, MaxTextBytes: 64 << 10}
+	return &domain.Capability{ID: "deepseek", Name: "DeepSeek", Model: d.cfg.Model, Streaming: true, Formats: []string{"wav", "pcm"}, Voices: domain.DeepSeekTTSVoices(), DefaultVoice: cmp.Or(d.cfg.DefaultVoice, domain.DefaultDeepSeekTTSVoice), MaxWeightedCharacters: 10000, MaxTextBytes: 64 << 10}
 }
 func (d *DeepSeek) request(ctx context.Context, path, ct string, body io.Reader, length int64) (*http.Response, error) {
 	if d.cfg.APIKey == "" {
@@ -105,12 +119,14 @@ func (d *DeepSeek) Stream(context.Context, domain.StreamRequest, <-chan []byte, 
 	return domain.Transcript{}, domain.ErrUnavailable
 }
 func (d *DeepSeek) Synthesize(ctx context.Context, in domain.Synthesis) (io.ReadCloser, string, error) {
+	in.Voice = cmp.Or(in.Voice, d.cfg.DefaultVoice, domain.DefaultDeepSeekTTSVoice)
 	b, e := json.Marshal(struct {
+		Model          string `json:"model,omitempty"`
 		Text           string `json:"text"`
 		Voice          string `json:"voice_id"`
 		Format         string `json:"format"`
 		FilterMarkdown bool   `json:"filter_markdown"`
-	}{in.Text, in.Voice, in.Format, true})
+	}{d.cfg.Model, in.Text, in.Voice, in.Format, true})
 	if e != nil {
 		return nil, "", e
 	}

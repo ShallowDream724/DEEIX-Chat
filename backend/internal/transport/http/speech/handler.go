@@ -45,6 +45,7 @@ func (m *Module) RegisterRoutes(authRequired, public *gin.RouterGroup) {
 	g.DELETE("/asr/sessions/:id", m.Handler.CancelSession)
 	g.POST("/asr/transcriptions", m.Handler.Transcribe)
 	g.POST("/tts", m.Handler.Synthesize)
+	g.GET("/tts/voices", m.Handler.SearchVoices)
 	g.GET("/tts/:id", m.Handler.GetTTS)
 	g.GET("/tts/:id/audio", m.Handler.Audio)
 	public.GET("/speech/asr/sessions/:id/stream", m.Handler.Stream)
@@ -80,6 +81,9 @@ func describe(err error) response.Description {
 	case errors.Is(err, domain.ErrConflict):
 		status = 409
 		public = apperr.New("speech.conflict", "speech request identity already has different content")
+	case errors.Is(err, domain.ErrTTSConfigurationChanged):
+		status = http.StatusConflict
+		public = apperr.New("speech.tts_configuration_changed", "reply speech configuration changed; start playback again")
 	case errors.Is(err, domain.ErrProviderChanged):
 		status = 409
 		public = apperr.New("speech.input_provider_changed", "speech input provider changed; start a new recording")
@@ -101,9 +105,42 @@ func fail(c *gin.Context, err error) {
 	response.RecordError(c, err)
 	response.ErrorDescribed(c, describe(err))
 }
+
+// Capabilities godoc
+// @Summary 获取当前语音能力
+// @Description 返回管理员选定的语音服务及其能力，包括适用的合成模型、配置版本和音色选项。
+// @Tags speech
+// @Produce json
+// @Security BearerAuth
+// @Success 200 {object} SpeechCapabilitiesResponseDoc
+// @Failure 401 {object} response.Envelope
+// @Router /speech/capabilities [get]
 func (h *Handler) Capabilities(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	response.Success(c, h.service.Capabilities())
+}
+
+// SearchVoices godoc
+// @Summary 搜索语音合成服务的公开音色
+// @Tags speech
+// @Produce json
+// @Security BearerAuth
+// @Param provider query string true "当前支持音色搜索的语音合成服务"
+// @Param q query string false "音色名称关键词，最多 80 个字符"
+// @Success 200 {object} SpeechVoiceListResponseDoc
+// @Failure 400 {object} response.Envelope
+// @Failure 401 {object} response.Envelope
+// @Failure 409 {object} response.Envelope "语音合成服务已切换（speech.tts_configuration_changed）"
+// @Failure 429 {object} response.Envelope
+// @Failure 503 {object} response.Envelope
+// @Router /speech/tts/voices [get]
+func (h *Handler) SearchVoices(c *gin.Context) {
+	voices, err := h.service.SearchVoices(c.Request.Context(), c.Query("provider"), c.Query("q"))
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	response.Success(c, SpeechVoiceList{Voices: voices})
 }
 func (h *Handler) CancelSession(c *gin.Context) {
 	if err := h.service.CancelSession(c.Request.Context(), middleware.MustUserID(c), c.Param("id")); err != nil {
@@ -161,6 +198,25 @@ func (h *Handler) Transcribe(c *gin.Context) {
 	}
 	response.Success(c, r)
 }
+
+// Synthesize godoc
+// @Summary 提交语音合成请求
+// @Description 使用管理员配置的语音合成模型。传入语音能力接口返回的 configuration_version 可验证配置仍然有效。
+// @Tags speech
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param body body app.TTSInput true "语音合成参数"
+// @Success 200 {object} SynthesizeSpeechResponseDoc
+// @Failure 400 {object} response.Envelope
+// @Failure 401 {object} response.Envelope
+// @Failure 402 {object} response.Envelope
+// @Failure 403 {object} response.Envelope
+// @Failure 409 {object} response.Envelope "请求标识冲突、计费冲突或语音合成配置已变更（speech.tts_configuration_changed）"
+// @Failure 429 {object} response.Envelope
+// @Failure 502 {object} response.Envelope
+// @Failure 503 {object} response.Envelope
+// @Router /speech/tts [post]
 func (h *Handler) Synthesize(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 66<<10)
 	var in app.TTSInput
@@ -175,6 +231,19 @@ func (h *Handler) Synthesize(c *gin.Context) {
 	}
 	response.Success(c, r)
 }
+
+// GetTTS godoc
+// @Summary 获取语音合成状态
+// @Description 合成完成后，响应中的 audio_bytes 表示完整音频的字节数。
+// @Tags speech
+// @Produce json
+// @Security BearerAuth
+// @Param id path string true "语音合成任务 ID"
+// @Success 200 {object} SynthesizeSpeechResponseDoc
+// @Failure 401 {object} response.Envelope
+// @Failure 404 {object} response.Envelope
+// @Failure 502 {object} response.Envelope
+// @Router /speech/tts/{id} [get]
 func (h *Handler) GetTTS(c *gin.Context) {
 	r, err := h.service.GetTTS(c.Request.Context(), middleware.MustUserID(c), c.Param("id"))
 	if err != nil {

@@ -15,6 +15,19 @@ func TestSpeechPreferencesPreserveProviderDefaultsAndUnicodeVoices(t *testing.T)
 	if allowedKeys["chat.speech_preferences"] != "{}" {
 		t.Fatal("new users must inherit provider defaults")
 	}
+	const selected = `{"fish-audio":{"voice":"0123456789abcdef0123456789abcdef","voice_name":"清朗女声"}}`
+	if err := validateSpeechPreferences(selected); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{
+		`{"fish-audio":{"voice_name":"orphan"}}`,
+		strings.Replace(selected, "清朗女声", strings.Repeat("名", 121), 1),
+		strings.Replace(selected, "清朗女声", `bad\nlabel`, 1),
+	} {
+		if validateSpeechPreferences(invalid) == nil {
+			t.Fatal("invalid voice label accepted")
+		}
+	}
 	for _, value := range []string{`null`, `[]`, `{} {}`, `{"mimo":{"voice":""}}`, `{"mimo":{"voice":"冰糖\u0000"}}`, `{"mimo":{"speed":123}}`, `{"mimo":{"key":"must-not-store-credentials"}}`, `{"bad provider":{}}`} {
 		if err := validateValue("chat.speech_preferences", value); err == nil {
 			t.Fatalf("invalid preferences accepted: %s", value)

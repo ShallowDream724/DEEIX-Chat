@@ -12,9 +12,10 @@ import (
 // erase a user's voice or apply one provider's controls to another provider.
 // Omitted fields inherit the capability defaults; an empty style is intentional.
 type speechPreference struct {
-	Voice *string `json:"voice,omitempty"`
-	Speed *string `json:"speed,omitempty"`
-	Style *string `json:"style,omitempty"`
+	Voice     *string `json:"voice,omitempty"`
+	VoiceName *string `json:"voice_name,omitempty"`
+	Speed     *string `json:"speed,omitempty"`
+	Style     *string `json:"style,omitempty"`
 }
 
 func validateSpeechPreferences(value string) error {
@@ -55,6 +56,12 @@ func validateSpeechPreferences(value string) error {
 				if unicode.IsControl(r) {
 					return invalid()
 				}
+			}
+		}
+		if preference.VoiceName != nil {
+			name := *preference.VoiceName
+			if preference.Voice == nil || name == "" || strings.TrimSpace(name) != name || utf8.RuneCountInString(name) > 120 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+				return invalid()
 			}
 		}
 		if preference.Speed != nil && !identifier(*preference.Speed, 32) {

@@ -34,7 +34,9 @@ func newSpeechModule(runtime *config.Runtime, billingService *billing.Service) (
 				roles.ASR = infraspeech.NewDeepSeek(infraspeech.ProviderConfig{BaseURL: asrURL, APIKey: asrKey}, client)
 			}
 			if cfg.TTSEnabled && (cfg.TTSProvider == "" || cfg.TTSProvider == "deepseek") && strings.TrimSpace(ttsKey) != "" {
-				roles.TTS = infraspeech.NewDeepSeek(infraspeech.ProviderConfig{BaseURL: ttsURL, APIKey: ttsKey}, client)
+				roles.TTS = infraspeech.NewDeepSeek(infraspeech.ProviderConfig{
+					BaseURL: ttsURL, APIKey: ttsKey, Model: cfg.DeepSeekTTSModel, DefaultVoice: cfg.DeepSeekTTSVoice,
+				}, client)
 			}
 			return roles, roles.ASR != nil, roles.TTS != nil
 		}},
@@ -43,7 +45,20 @@ func newSpeechModule(runtime *config.Runtime, billingService *billing.Service) (
 			if !cfg.TTSEnabled || cfg.TTSProvider != "mimo" || strings.TrimSpace(cfg.MiMoAPIKey) == "" {
 				return nil, false, false
 			}
-			return infraspeech.NewMiMo(infraspeech.ProviderConfig{BaseURL: cfg.MiMoBaseURL, APIKey: cfg.MiMoAPIKey}, client), false, true
+			return infraspeech.NewMiMo(infraspeech.ProviderConfig{
+				BaseURL: cfg.MiMoBaseURL, APIKey: cfg.MiMoAPIKey, Model: cfg.MiMoModel,
+				DefaultVoice: cfg.MiMoVoice, DefaultSpeed: cfg.MiMoSpeed, DefaultStyle: cfg.MiMoStyle,
+			}, client), false, true
+		}},
+		"fish-audio": &infraspeech.DynamicProvider{ResolveSnapshot: func() (domainspeech.Provider, bool, bool) {
+			cfg := runtime.Snapshot().Speech
+			if !cfg.TTSEnabled || cfg.TTSProvider != "fish-audio" || strings.TrimSpace(cfg.FishAudioAPIKey) == "" {
+				return nil, false, false
+			}
+			return infraspeech.NewFishAudio(infraspeech.ProviderConfig{
+				BaseURL: cfg.FishAudioBaseURL, APIKey: cfg.FishAudioAPIKey, Model: cfg.FishAudioModel,
+				DefaultVoice: cfg.FishAudioVoice, DefaultSpeed: cfg.FishAudioSpeed,
+			}, client), false, true
 		}},
 		"doubao-ime": &infraspeech.DynamicProvider{ResolveSnapshot: func() (domainspeech.Provider, bool, bool) {
 			return doubao, true, false
@@ -54,9 +69,14 @@ func newSpeechModule(runtime *config.Runtime, billingService *billing.Service) (
 	}
 	accounting := speechBillingAdapter{billing: billingService, runtime: runtime}
 	service := appspeech.NewService(func() appspeech.Config {
-		cfg := runtime.Snapshot().Speech
+		current := runtime.Snapshot()
+		cfg := current.Speech
 		store.Configure(cfg.CacheMaxBytes, time.Duration(cfg.CacheTTLHours)*time.Hour)
-		return appspeech.Config{SelectedInputProvider: cfg.InputProvider, SelectedTTSProvider: cfg.TTSProvider, MaxRecordingSeconds: cfg.MaxRecordingSeconds, MaxConcurrentPerUser: cfg.MaxConcurrentPerUser, MaxConcurrent: 32, MaxAudioBytes: 8 << 20}
+		return appspeech.Config{
+			SelectedInputProvider: cfg.InputProvider, SelectedTTSProvider: cfg.TTSProvider, AutoReadRepliesDefault: cfg.AutoReadRepliesDefault,
+			CapabilitySigningKey: current.JWTSecret, MaxRecordingSeconds: cfg.MaxRecordingSeconds,
+			MaxConcurrentPerUser: cfg.MaxConcurrentPerUser, MaxConcurrent: 32, MaxAudioBytes: 8 << 20,
+		}
 	}, providers, accounting, accounting, store)
 	handler := speechhttp.NewHandler(service, func() []string {
 		return strings.Split(runtime.Snapshot().CORSAllowOrigin, ",")

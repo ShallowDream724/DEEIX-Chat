@@ -9,27 +9,36 @@ import (
 )
 
 var (
-	ErrUnavailable     = errors.New("speech provider unavailable")
-	ErrInvalid         = errors.New("invalid speech request")
-	ErrForbidden       = errors.New("speech access denied")
-	ErrNotFound        = errors.New("speech resource not found")
-	ErrLimited         = errors.New("speech capacity exceeded")
-	ErrUncertain       = errors.New("speech upstream outcome uncertain")
-	ErrConflict        = errors.New("speech request identity conflict")
-	ErrBackpressure    = errors.New("speech audio buffer full")
-	ErrExpired         = errors.New("speech audio expired")
-	ErrRejected        = errors.New("speech request rejected before audio was returned")
-	ErrProviderChanged = errors.New("administrator selected a different speech input provider")
-	ErrDurationLimit   = errors.New("speech recording exceeds its duration and encoding tail allowance")
+	ErrUnavailable             = errors.New("speech provider unavailable")
+	ErrInvalid                 = errors.New("invalid speech request")
+	ErrForbidden               = errors.New("speech access denied")
+	ErrNotFound                = errors.New("speech resource not found")
+	ErrLimited                 = errors.New("speech capacity exceeded")
+	ErrUncertain               = errors.New("speech upstream outcome uncertain")
+	ErrConflict                = errors.New("speech request identity conflict")
+	ErrBackpressure            = errors.New("speech audio buffer full")
+	ErrExpired                 = errors.New("speech audio expired")
+	ErrRejected                = errors.New("speech request rejected before audio was returned")
+	ErrProviderChanged         = errors.New("administrator selected a different speech input provider")
+	ErrTTSConfigurationChanged = errors.New("reply speech configuration changed")
+	ErrDurationLimit           = errors.New("speech recording exceeds its duration and encoding tail allowance")
 )
 
 type Voice struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
+type VoiceCatalog interface {
+	SearchVoices(context.Context, string) ([]Voice, error)
+}
+
+const MaxVoiceQueryRunes = 80
+
 type Capability struct {
 	ID                    string   `json:"id"`
 	Name                  string   `json:"name"`
+	Model                 string   `json:"model,omitempty"`
+	ConfigurationVersion  string   `json:"configuration_version,omitempty"`
 	Streaming             bool     `json:"streaming"`
 	Formats               []string `json:"formats"`
 	SampleRate            int      `json:"sample_rate,omitempty"`
@@ -37,6 +46,7 @@ type Capability struct {
 	MaxBytes              int64    `json:"max_bytes,omitempty"`
 	Voices                []Voice  `json:"voices,omitempty"`
 	DefaultVoice          string   `json:"default_voice,omitempty"`
+	SupportsVoiceSearch   bool     `json:"supports_voice_search,omitempty"`
 	Speeds                []Voice  `json:"speeds,omitempty"`
 	DefaultSpeed          string   `json:"default_speed,omitempty"`
 	SupportsStyle         bool     `json:"supports_style,omitempty"`

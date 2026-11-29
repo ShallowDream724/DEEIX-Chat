@@ -1,5 +1,11 @@
 package config
 
+const (
+	DefaultMiMoTTSModel      = "mimo-v2.5-tts"
+	DefaultFishAudioTTSModel = "s2.1-pro-free"
+	DefaultFishAudioBaseURL  = "https://api.fish.audio"
+)
+
 // SpeechConfig is copied with the runtime snapshot so each speech request uses
 // one consistent set of service limits, credentials and prices.
 type SpeechConfig struct {
@@ -11,10 +17,23 @@ type SpeechConfig struct {
 	DeepSeekASRAPIKey            string
 	DeepSeekTTSBaseURL           string
 	DeepSeekTTSAPIKey            string
+	DeepSeekTTSModel             string
+	DeepSeekTTSVoice             string
 	MiMoBaseURL                  string
 	MiMoAPIKey                   string
-	ChargeASR                    bool
-	ChargeTTS                    bool
+	MiMoModel                    string
+	MiMoVoice                    string
+	MiMoSpeed                    string
+	// MiMoStyle points to the explicitly saved value, which can be empty.
+	MiMoStyle              *string
+	FishAudioBaseURL       string
+	FishAudioAPIKey        string
+	FishAudioModel         string
+	FishAudioVoice         string
+	FishAudioSpeed         string
+	AutoReadRepliesDefault bool
+	ChargeASR              bool
+	ChargeTTS              bool
 	// TTSEnabled retains the persisted deepseek_tts_enabled key for upgrades.
 	TTSEnabled               bool
 	DeepSeekBaseURL          string
