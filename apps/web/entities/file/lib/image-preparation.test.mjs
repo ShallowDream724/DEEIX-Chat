@@ -134,11 +134,50 @@ test("undersized native output falls back without upscaling, and transparency re
   assert.equal(closed, 2);
 });
 
-test("missing Worker refuses preparation without a main-thread decode", async t => {
+test("missing Worker still inspects canned camera images and preserves eligible bytes", async t => {
   const old = globalThis.Worker;
   globalThis.Worker = undefined;
   t.after(() => { globalThis.Worker = old; });
-  await assert.rejects(inspectImageSource(new File([png()], "missing.png"), new AbortController().signal), { code: "IMAGE_CAPABILITY_UNAVAILABLE" });
+  const source = new File([png()], "camera.jpg", { type: "application/octet-stream" });
+  const signal = new AbortController().signal;
+  const info = await inspectImageSource(source, signal);
+  assert.match(info.sourceSha256, /^[0-9a-f]{64}$/);
+  const { file } = await prepareImageSource(source, info, policy, signal);
+  assert.equal(file.name, "camera.png");
+  assert.equal(file.type, "image/png");
+  assert.deepEqual(await file.arrayBuffer(), await source.arrayBuffer());
+});
+
+test("camera source is retried on I/O failure and its recovered bytes survive losing the original handle", async t => {
+  const original = globalThis.Worker;
+  globalThis.Worker = class {
+    postMessage() { this.onmessage({ data: { ok: false, code: "IMAGE_SOURCE_UNAVAILABLE", message: "Camera still saving" } }); }
+    terminate() {}
+  };
+  t.after(() => { globalThis.Worker = original; });
+  const source = new File([png()], "photo.png", { type: "image/png" });
+  const read = source.arrayBuffer.bind(source);
+  let attempts = 0;
+  source.arrayBuffer = () => ++attempts === 2 ? read() : Promise.reject(new DOMException("Busy", "NotReadableError"));
+  const signal = new AbortController().signal;
+  const info = await inspectImageSource(source, signal);
+  assert.equal(attempts, 2);
+  const { file } = await prepareImageSource(source, info, policy, signal);
+  assert.notEqual(file, source);
+  assert.deepEqual(await file.arrayBuffer(), await read());
+});
+
+test("worker message cloning failure and missing WebCrypto do not block a valid image", async t => {
+  const original = globalThis.Worker;
+  globalThis.Worker = class { postMessage() { throw new DOMException("Clone failed", "DataCloneError"); } terminate() {} };
+  t.after(() => { globalThis.Worker = original; });
+  t.mock.getter(globalThis, "crypto", () => undefined);
+  const source = new File([jpeg(640, 480)], "ok.jpg", { type: "image/jpeg" });
+  const signal = new AbortController().signal;
+  const info = await inspectImageSource(source, signal);
+  assert.equal(info.sourceSha256, "");
+  assert.equal((await prepareImageSource(source, info, policy, signal)).file, source);
+  await assert.rejects(inspectImageSource(new File([], "empty.jpg"), signal), { code: "IMAGE_SOURCE_UNAVAILABLE" });
 });
 
 test("orientation is normalized by the worker bitmap path, including cleanup on encode failure", async t => {
@@ -159,7 +198,7 @@ test("orientation is normalized by the worker bitmap path, including cleanup on 
   const data = jpeg();
   const inspected = inspection(data);
   inspected.metadata.orientation = 6;
-  await assert.rejects(processImageWorkerRequest({ kind: "prepare", source: new File([data], "rotate.jpg"), inspection: inspected, policy }), { code: "IMAGE_INVALID" });
+  await assert.rejects(processImageWorkerRequest({ kind: "prepare", source: new File([data], "rotate.jpg"), inspection: inspected, policy }), { code: "IMAGE_CAPABILITY_UNAVAILABLE" });
   assert.equal(closed, 1);
   assert.deepEqual([canvas.width, canvas.height], [0, 0]);
 });

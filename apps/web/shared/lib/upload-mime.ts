@@ -14,6 +14,7 @@ export const ACTIVE_UPLOAD_MIMES = new Set([
 ]);
 
 const EXTENSION_MIMES: Record<string, string> = {
+  jpg: "image/jpeg", jpeg: "image/jpeg", jfif: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp",
   mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", mpeg: "video/mpeg", mpg: "video/mpeg",
   mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", aac: "audio/aac", ogg: "audio/ogg", oga: "audio/ogg",
   flac: "audio/flac", aif: "audio/aiff", aiff: "audio/aiff",
@@ -36,6 +37,9 @@ export function resolveFileExtension(fileName: string): string {
 export function normalizeUploadMimeValue(raw: string): string {
   const value = raw.split(";", 1)[0].trim().toLowerCase();
   switch (value) {
+    case "image/jpg":
+    case "image/pjpeg": return "image/jpeg";
+    case "image/x-png": return "image/png";
     case "application/x-zip":
     case "application/x-zip-compressed": return "application/zip";
     case "application/x-rar":
@@ -50,6 +54,12 @@ export function normalizeUploadMimeValue(raw: string): string {
   }
 }
 
+export function inferUploadMimeFromExtension(fileName: string): string {
+  const ext = resolveFileExtension(fileName);
+  if (Object.hasOwn(EXTENSION_MIMES, ext)) return EXTENSION_MIMES[ext];
+  return TEXT_FILE_EXTENSIONS.some((textExtension) => textExtension === ext) ? "text/plain" : "";
+}
+
 export function normalizeUploadMimeForPolicy(file: Pick<File, "name" | "type">): string {
   const browserMime = normalizeUploadMimeValue(file.type);
   const ext = resolveFileExtension(file.name);
@@ -57,7 +67,5 @@ export function normalizeUploadMimeForPolicy(file: Pick<File, "name" | "type">):
   if (browserMime.startsWith("image/") || browserMime.startsWith("audio/") || browserMime.startsWith("video/") || browserMime === "application/pdf") {
     return browserMime;
   }
-  if (EXTENSION_MIMES[ext]) return EXTENSION_MIMES[ext];
-  if ((TEXT_FILE_EXTENSIONS as readonly string[]).includes(ext)) return "text/plain";
-  return browserMime;
+  return inferUploadMimeFromExtension(file.name) || browserMime;
 }

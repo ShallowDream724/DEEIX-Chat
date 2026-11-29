@@ -3,7 +3,7 @@
 export { DeleteFilesOption } from "@/entities/file/components/delete-files-option";
 export { FileThumbnail } from "@/entities/file/components/file-thumbnail";
 export { FileResourceLifecycle } from "@/entities/file/components/file-resource-lifecycle";
-export { uploadPreparedFile, prepareLocalImageFile, isImageUploadCandidate } from "@/entities/file/lib/image-upload";
+export { uploadPreparedFile, prepareLocalImageFile, isImageUploadCandidate, detectImageUploadCandidate } from "@/entities/file/lib/image-upload";
 export { ImagePreparationError, isImagePreparationError } from "@/entities/file/lib/image-preparation";
 export {
   seedThumbnail,

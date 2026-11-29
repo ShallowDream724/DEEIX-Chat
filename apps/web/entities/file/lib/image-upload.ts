@@ -1,7 +1,10 @@
 import { getChatFilePolicy, lookupImageReuse, uploadFile } from "@/shared/api/file";
 import type { ChatFilePolicyDTO, ImageReuseLookupResult, ImageSourceReference, UploadFileResult } from "@/shared/api/file-types";
 import { readSessionID, readSessionRevision } from "@/shared/auth/session";
-import { ImagePreparationError, inspectImageSource, prepareImageSource, type ImageSourceInspection, type PreparedImageSource } from "./image-preparation";
+import { ACTIVE_UPLOAD_MIMES, inferUploadMimeFromExtension, normalizeUploadMimeValue } from "@/shared/lib/upload-mime";
+import { identifyImageFormat } from "./image-metadata";
+import { canonicalizeImageFile, ImagePreparationError, inspectImageSource, prepareImageSource, type ImageSourceInspection, type PreparedImageSource } from "./image-preparation";
+import { readSourceBytes } from "./image-source-inspection";
 import { seedThumbnail } from "./thumbnail-resource";
 
 type ImageOptions = { signal?: AbortSignal; scope?: string; allowAnimated?: boolean };
@@ -13,11 +16,13 @@ type LookupTask = { reference: ImageSourceReference; signal: AbortSignal; resolv
 type LookupBatch = { accessToken: string; session: OperationSession; tasks: LookupTask[] };
 
 const POLICY_TTL_MS = 30_000;
+const IMAGE_HEADER_PROBE_TIMEOUT_MS = 1_500;
 let cachedPolicy: { token: string; revision: number; expires: number; refreshFromVersion?: string; promise: Promise<ChatFilePolicyDTO> } | undefined;
 const batches = new Map<string, LookupBatch>();
+const detectedImageCandidates = new WeakMap<File, boolean>();
+const localSourceIDs = new WeakMap<File, string>();
+let nextLocalSourceID = 0;
 const abortError = () => new DOMException("The image operation was canceled", "AbortError");
-const mimeAliases: Record<string, string> = { "image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg", "image/x-png": "image/png" };
-const normalizeMime = (mime: string) => { const value = mime.split(";", 1)[0].trim().toLowerCase(); return mimeAliases[value] ?? value; };
 
 function isCurrentSession(session: OperationSession) {
   // Access-token rotation increments revision without changing the login. Only
@@ -58,21 +63,49 @@ function normalization(policy: ChatFilePolicyDTO): Normalization {
 }
 
 export function isImageUploadCandidate(source: File): boolean {
-  return normalizeMime(source.type).startsWith("image/") || /\.(?:jpe?g|png|gif|webp|svg|heic|heif|avif|bmp|tiff?|ico|jxl)$/i.test(source.name);
+  return normalizeUploadMimeValue(source.type).startsWith("image/") || /\.(?:jpe?g|jfif|png|gif|webp|svg|heic|heif|avif|bmp|tiff?|ico|jxl)$/i.test(source.name.trim());
 }
 
-function assertSupportedImage(source: File) {
-  const mime = normalizeMime(source.type);
-  const extension = source.name.split(".").at(-1)?.toLowerCase() || "";
-  const unsupported = ["svg", "heic", "heif", "avif", "bmp", "tif", "tiff", "ico", "jxl"];
-  if (unsupported.includes(extension) || (mime.startsWith("image/") && !["image/jpeg", "image/png", "image/gif", "image/webp"].includes(mime))) {
-    throw new ImagePreparationError("IMAGE_UNSUPPORTED", "This image format cannot be prepared by this browser.");
+/** Check ambiguous picker metadata with a bounded header read before applying document policy. */
+export async function detectImageUploadCandidate(source: File, signal: AbortSignal): Promise<boolean> {
+  signal.throwIfAborted();
+  if (isImageUploadCandidate(source)) return true;
+  if (!source.size) return false;
+  const expectedMime = inferUploadMimeFromExtension(source.name);
+  const browserMime = normalizeUploadMimeValue(source.type);
+  const namedTextFile = expectedMime === "text/plain" && (browserMime.startsWith("text/") || ACTIVE_UPLOAD_MIMES.has(browserMime));
+  if (namedTextFile || (expectedMime && (!browserMime || browserMime === "application/octet-stream" || expectedMime === browserMime))) return false;
+
+  const previous = detectedImageCandidates.get(source);
+  if (previous !== undefined) return previous;
+
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal.reason);
+  const timeout = setTimeout(() => controller.abort(), IMAGE_HEADER_PROBE_TIMEOUT_MS);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const size = Math.min(source.size, 12);
+    const read = readSourceBytes(source.slice(0, size), controller.signal);
+    const header = new Uint8Array(await withSignal(read, controller.signal));
+    signal.throwIfAborted();
+    if (header.byteLength !== size) return true;
+    const candidate = Boolean(identifyImageFormat(header));
+    detectedImageCandidates.set(source, candidate);
+    return candidate;
+  } catch {
+    // A camera or cloud provider can return a File before it is readable.
+    // Let image inspection attempt recovery before deciding by its bytes.
+    signal.throwIfAborted();
+    return true;
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", cancel);
   }
 }
 
 function validateOutput(file: { type: string; size: number }, policy: ChatFilePolicyDTO) {
-  const mime = normalizeMime(file.type);
-  if (!mime.startsWith("image/") || (policy.allowedMIMETypes.length && !policy.allowedMIMETypes.some((allowed) => normalizeMime(allowed) === mime))) {
+  const mime = normalizeUploadMimeValue(file.type);
+  if (!mime.startsWith("image/") || (policy.allowedMIMETypes.length && !policy.allowedMIMETypes.some((allowed) => normalizeUploadMimeValue(allowed) === mime))) {
     throw new ImagePreparationError("IMAGE_UNSUPPORTED", "The prepared image type is not allowed by the file policy.");
   }
   const limit = policy.effectiveImageMaxBytes || policy.imageMaxBytes || policy.maxUploadFileBytes;
@@ -126,8 +159,18 @@ function lookup(accessToken: string, reference: ImageSourceReference, signal: Ab
   }), signal);
 }
 
-function referenceFor(inspection: ImageSourceInspection, policy: Normalization): ImageSourceReference {
+function referenceFor(inspection: ImageSourceInspection, policy: Normalization): ImageSourceReference | undefined {
+  if (!policy.alias || !inspection.sourceSha256 || inspection.metadata.animated) return undefined;
   return { sourceSha256: inspection.sourceSha256, sourceSizeBytes: inspection.sourceSize, imagePolicyVersion: policy.version };
+}
+
+function localSourceIdentity(source: File): string {
+  let identity = localSourceIDs.get(source);
+  if (identity === undefined) {
+    identity = `local-${++nextLocalSourceID}`;
+    localSourceIDs.set(source, identity);
+  }
+  return identity;
 }
 
 async function prepare(source: File, inspection: ImageSourceInspection, policy: ChatFilePolicyDTO, options: ImageOptions, signal: AbortSignal, session: OperationSession): Promise<PreparedLocalImage> {
@@ -135,14 +178,15 @@ async function prepare(source: File, inspection: ImageSourceInspection, policy: 
   let result: PreparedImageSource;
   if (inspection.metadata.animated) {
     if (!options.allowAnimated) throw new ImagePreparationError("IMAGE_ANIMATED", "Animated images cannot be normalized without losing animation.");
-    const file = source.type === inspection.metadata.mime ? source : new File([source], source.name, { type: inspection.metadata.mime, lastModified: source.lastModified });
+    const file = canonicalizeImageFile(inspection.readableSource ?? source, inspection.metadata);
     result = { file, metadata: inspection.metadata, policyVersion: "image-original", reusedOriginal: true };
   } else {
     result = await prepareImageSource(source, inspection, normalized, signal);
   }
   assertCurrent(signal, session);
   validateOutput(result.file, policy);
-  const contentVersion = `${inspection.sourceSha256}:${result.policyVersion}`;
+  const identity = inspection.sourceSha256 || localSourceIdentity(source);
+  const contentVersion = `${identity}:${result.policyVersion}`;
   const assetID = `image:${contentVersion}`;
   return { ...result, preparedFile: result.file, assetID, contentVersion };
 }
@@ -151,8 +195,6 @@ export async function prepareLocalImageFile(source: File, options: ImageOptions 
   const signal = options.signal ?? new AbortController().signal;
   const session = captureSession();
   assertCurrent(signal, session);
-  if (!isImageUploadCandidate(source)) throw new ImagePreparationError("IMAGE_UNSUPPORTED", "The selected file is not a supported image.");
-  assertSupportedImage(source);
   const inspection = await inspectImageSource(source, signal);
   assertCurrent(signal, session);
   const result = await prepare(source, inspection, options.policy, options, signal, session);
@@ -160,27 +202,28 @@ export async function prepareLocalImageFile(source: File, options: ImageOptions 
   return result;
 }
 
-export async function uploadPreparedFile(accessToken: string, source: File, options: ImageOptions & { purpose?: string; policy?: ChatFilePolicyDTO } = {}): Promise<PreparedUploadResult> {
+export async function uploadPreparedFile(accessToken: string, source: File, options: ImageOptions & { purpose?: string; policy?: ChatFilePolicyDTO; imageCandidate?: true } = {}): Promise<PreparedUploadResult> {
   const signal = options.signal ?? new AbortController().signal;
   const session = captureSession();
   assertCurrent(signal, session);
-  if (!isImageUploadCandidate(source)) {
+  const imageCandidate = options.imageCandidate ?? await detectImageUploadCandidate(source, signal);
+  assertCurrent(signal, session);
+  if (!imageCandidate) {
     const result = await uploadFile(accessToken, source, { purpose: options.purpose, signal });
     assertCurrent(signal, session);
     return result;
   }
-  assertSupportedImage(source);
   const inspection = await inspectImageSource(source, signal);
   assertCurrent(signal, session);
   if (inspection.metadata.animated && !options.allowAnimated) throw new ImagePreparationError("IMAGE_ANIMATED", "Animated images cannot be normalized without losing animation.");
   let policy = options.policy ?? await policyFor(accessToken, signal, session);
   let normalized = normalization(policy);
   const scope = options.scope ?? sessionScope(session);
-  let alias = normalized.alias && !inspection.metadata.animated;
-  if (alias) {
+  let reference = referenceFor(inspection, normalized);
+  if (reference) {
+    const requestedReference = reference;
     let result: ImageReuseLookupResult | undefined;
-    const reference = referenceFor(inspection, normalized);
-    try { result = await lookup(accessToken, reference, signal, session, scope); }
+    try { result = await lookup(accessToken, requestedReference, signal, session, scope); }
     catch (error) {
       assertCurrent(signal, session);
       const status = typeof error === "object" && error !== null && "status" in error ? error.status : undefined;
@@ -192,9 +235,9 @@ export async function uploadPreparedFile(accessToken: string, source: File, opti
     if (result && result.imagePolicyVersion !== normalized.version) {
       policy = await policyFor(accessToken, signal, session, normalized.version);
       normalized = normalization(policy);
-      alias = normalized.alias && normalized.version === result.imagePolicyVersion;
+      reference = normalized.version === result.imagePolicyVersion ? referenceFor(inspection, normalized) : undefined;
     } else if (result) {
-      const hit = result.items.find((item) => item.sourceSha256 === reference.sourceSha256 && item.sourceSizeBytes === reference.sourceSizeBytes && item.imagePolicyVersion === reference.imagePolicyVersion)?.file;
+      const hit = result.items.find((item) => item.sourceSha256 === requestedReference.sourceSha256 && item.sourceSizeBytes === requestedReference.sourceSizeBytes && item.imagePolicyVersion === requestedReference.imagePolicyVersion)?.file;
       if (hit) {
         validateOutput({ type: hit.mimeType, size: hit.sizeBytes }, policy);
         return { file: hit, reused: true, quota: result.quota };
@@ -203,7 +246,7 @@ export async function uploadPreparedFile(accessToken: string, source: File, opti
   }
   const prepared = await prepare(source, inspection, policy, options, signal, session);
   assertCurrent(signal, session);
-  const result = await uploadFile(accessToken, prepared.file, { purpose: options.purpose, signal, imageSource: alias ? referenceFor(inspection, normalized) : undefined });
+  const result = await uploadFile(accessToken, prepared.file, { purpose: options.purpose, signal, imageSource: reference });
   assertCurrent(signal, session);
   validateOutput({ type: result.file.mimeType, size: result.file.sizeBytes }, policy);
   // A source-alias race can reuse a canonical image encoded by another browser.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeUploadMimeForPolicy, normalizeUploadMimeValue } from "./upload-mime.ts";
+import { normalizeUploadMimeForPolicy, normalizeUploadMimeValue } from "../../../shared/lib/upload-mime.ts";
 
 test("common archives use explicit MIME values when browsers omit type", () => {
   const samples = {
@@ -36,7 +36,16 @@ test("MIME aliases match equivalent administrator entries", () => {
     " APPLICATION/X-ZIP-COMPRESSED; charset=binary ": "application/zip",
     "application/x-rar-compressed": "application/vnd.rar", "application/x-gzip": "application/gzip",
     "application/bzip2": "application/x-bzip2", "application/x-zstd": "application/zstd",
+    "image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg", "image/x-png": "image/png",
   })) assert.equal(normalizeUploadMimeValue(raw), want);
+});
+
+test("supported image extensions supply missing or generic browser MIME", () => {
+  for (const [extension, mime] of Object.entries({ jpg: "image/jpeg", jpeg: "image/jpeg", jfif: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp" })) {
+    for (const type of ["", "application/octet-stream"]) {
+      assert.equal(normalizeUploadMimeForPolicy({ name: `photo.${extension.toUpperCase()}`, type }), mime);
+    }
+  }
 });
 
 test("unknown files and executables gain no new preflight MIME", () => {

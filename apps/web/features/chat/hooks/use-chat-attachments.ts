@@ -24,6 +24,7 @@ import { useOptionalAuthSession } from "@/shared/auth/auth-session-context";
 import { readSessionID } from "@/shared/auth/session";
 import {
   type FileStatusPollingResult,
+  detectImageUploadCandidate,
   isFileProcessing,
   useFileProcessingStatusPolling,
   uploadPreparedFile,
@@ -244,42 +245,50 @@ export function useChatAttachments({
         return [];
       }
       const targetConversationKey = conversationKey;
-      const policyAcceptedFiles: File[] = [];
+      activeUploadKeysRef.current.add(targetConversationKey);
+      const controller = new AbortController();
+      const uploadSessionID = readSessionID();
+      uploadControllersRef.current.add(controller);
+      let placeholders: UploadingAttachment[] = [];
       const policyLabels = {
         mimeNotAllowed: t("policy.mimeNotAllowed"),
         fullContextLimitExceeded: (limit: string) => t("policy.fullContextLimitExceeded", { limit }),
         sizeLimitExceeded: (limit: string) => t("policy.sizeLimitExceeded", { limit }),
       };
-      for (const file of files) {
-        const rejection = resolveUploadPolicyRejection(file, chatFilePolicy, policyLabels, { deferImageSizeCheck: true });
-        if (rejection) {
-          toast.error(t("policyRejected"), {
-            description: t("fileRejected", { name: file.name, reason: rejection }),
-          });
-          continue;
-        }
-        policyAcceptedFiles.push(file);
-      }
-      if (policyAcceptedFiles.length === 0) {
-        return [];
-      }
-      activeUploadKeysRef.current.add(targetConversationKey);
-
-      const batchPrefix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-      const placeholders = policyAcceptedFiles.map((file, index) => ({
-        tempID: `${batchPrefix}-${index}`,
-        fileName: file.name,
-        sizeBytes: file.size,
-      }));
-      setUploadingByKey((prev) => ({
-        ...prev,
-        [targetConversationKey]: [...(prev[targetConversationKey] ?? []), ...placeholders],
-      }));
-
-      const controller = new AbortController();
-      const uploadSessionID = readSessionID();
-      uploadControllersRef.current.add(controller);
       try {
+        const candidates = await runSettledItemsWithConcurrency({
+          items: files,
+          concurrency: 4,
+          signal: controller.signal,
+          runItem: (file) => detectImageUploadCandidate(file, controller.signal),
+        });
+        if (controller.signal.aborted || !mountedRef.current || readSessionID() !== uploadSessionID) return [];
+        const policyAcceptedFiles = candidates.flatMap((candidate) => {
+          if (candidate.status === "rejected") throw candidate.reason;
+          const { item: file, value: imageCandidate } = candidate;
+          // Images are validated against the policy using the prepared output.
+          const rejection = imageCandidate ? null : resolveUploadPolicyRejection(file, chatFilePolicy, policyLabels);
+          if (rejection) {
+            toast.error(t("policyRejected"), {
+              description: t("fileRejected", { name: file.name, reason: rejection }),
+            });
+            return [];
+          }
+          return [{ file, imageCandidate }];
+        });
+        if (policyAcceptedFiles.length === 0) return [];
+
+        const batchPrefix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        placeholders = policyAcceptedFiles.map(({ file }, index) => ({
+          tempID: `${batchPrefix}-${index}`,
+          fileName: file.name,
+          sizeBytes: file.size,
+        }));
+        setUploadingByKey((prev) => ({
+          ...prev,
+          [targetConversationKey]: [...(prev[targetConversationKey] ?? []), ...placeholders],
+        }));
+
         const token = await resolveAccessToken();
         if (controller.signal.aborted || !mountedRef.current) {
           return [];
@@ -296,9 +305,9 @@ export function useChatAttachments({
           // should not hold those workers idle while more files await prep.
           concurrency: 4,
           signal: controller.signal,
-          runItem: async (sourceFile): Promise<{ attachment: PendingAttachment; reused: boolean }> => {
+          runItem: async ({ file: sourceFile, imageCandidate }): Promise<{ attachment: PendingAttachment; reused: boolean }> => {
             if (temporary) {
-              const prepared = inferUploadCategory(sourceFile) === "image"
+              const prepared = imageCandidate
                 ? await prepareLocalImageFile(sourceFile, { policy, signal: controller.signal, scope: thumbnailScope })
                 : { file: sourceFile, assetID: undefined, contentVersion: undefined };
               const file = prepared.file;
@@ -320,7 +329,7 @@ export function useChatAttachments({
               } };
             }
             const result = await uploadPreparedFile(token, sourceFile, {
-              purpose: "conversation_attachment", signal: controller.signal, policy, scope: thumbnailScope,
+              purpose: "conversation_attachment", signal: controller.signal, policy, scope: thumbnailScope, imageCandidate: imageCandidate || undefined,
             });
             return { reused: Boolean(result.reused), attachment: {
               fileID: result.file.fileID,
@@ -394,7 +403,7 @@ export function useChatAttachments({
       } finally {
         activeUploadKeysRef.current.delete(targetConversationKey);
         uploadControllersRef.current.delete(controller);
-        if (mountedRef.current) {
+        if (mountedRef.current && placeholders.length > 0) {
           setUploadingByKey((prev) => {
             const tempIDs = new Set(placeholders.map((item) => item.tempID));
             const nextItems = (prev[targetConversationKey] ?? []).filter((item) => !tempIDs.has(item.tempID));

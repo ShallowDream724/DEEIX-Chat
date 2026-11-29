@@ -22,7 +22,10 @@ const sourceFile = () => new File(["image"], "image.png", { type: "image/png" })
 const attachment = (fileID, previewURL) => ({ fileID, fileName: `${fileID}.png`, mimeType: "image/png", sizeBytes: 5, previewURL });
 const uploaded = (fileID = "B") => ({ file: { ...attachment(fileID), processingReady: true }, reused: false, quota: {}, preparedFile: sourceFile() });
 
-function harness({ existing = [], upload = async () => uploaded() } = {}) {
+function harness({
+  existing = [], upload = async () => uploaded(), detectImage = async () => true,
+  prepareLocal = async () => ({ file: sourceFile() }), rejectByPolicy = () => null,
+} = {}) {
   const slots = [];
   let cursor = 0;
   let effects = [];
@@ -30,7 +33,7 @@ function harness({ existing = [], upload = async () => uploaded() } = {}) {
   let props;
   let result;
   let session = "session-a";
-  const calls = { upload: [], append: [], revoked: [], created: [] };
+  const calls = { upload: [], append: [], localPrep: [], preflight: [] };
   const stable = (key) => key;
   const memo = (factory, deps) => {
     const index = cursor++;
@@ -54,7 +57,7 @@ function harness({ existing = [], upload = async () => uploaded() } = {}) {
   const dependencies = {
     react: hooks, "next-intl": { useTranslations: () => stable }, sonner: { toast },
     "@/features/chat/hooks/use-chat-native-readiness": { useChatNativeReadiness: () => ({}) },
-    "@/features/chat/utils/attachments": { inferUploadCategory: () => "image", resolveUploadPolicyRejection: () => null },
+    "@/features/chat/utils/attachments": { inferUploadCategory: () => "image", resolveUploadPolicyRejection: (file) => { calls.preflight.push(file); return rejectByPolicy(file); } },
     "@/features/chat/utils/browser-media": {}, "@/features/chat/utils/chat-runtime": { resolveMaxFilesPerMessage: () => 10 },
     "@/i18n/use-localized-error": { useLocalizedErrorMessage: () => stable },
     "@/shared/api/file": { getChatFilePolicy: async () => ({ maxMessageFiles: 10 }) },
@@ -62,6 +65,7 @@ function harness({ existing = [], upload = async () => uploaded() } = {}) {
     "@/shared/auth/auth-session-context": { useOptionalAuthSession: () => ({ user: { id: 1 } }) },
     "@/shared/auth/session": { readSessionID: () => session },
     "@/entities/file": { isFileProcessing: () => false, useFileProcessingStatusPolling() {}, thumbnailScopeForUser: (id) => `user:${id}`, isImagePreparationError: () => false,
+      detectImageUploadCandidate: detectImage, prepareLocalImageFile: async (...args) => { calls.localPrep.push(args); return prepareLocal(...args); },
       uploadPreparedFile: async (...args) => { calls.upload.push(args); return upload(...args); } },
     "@/shared/lib/bulk-action": bulk, "@/shared/lib/secure-id": { createSecureUUID: () => "uuid" },
   };
@@ -102,6 +106,33 @@ test("two upload calls from the same committed render start only one batch", () 
   const result = await first;
   assert.equal(result[0].fileID, "B");
   assert.equal(h.calls.append.length, 1);
+}));
+
+test("an image identified from picker bytes bypasses source MIME policy in both chat modes", () => withURLs(async () => {
+  const picked = new File(["original"], "picker-file.bin", { type: "application/octet-stream" });
+  const prepared = new File(["normalized"], "picker-file.jpg", { type: "image/jpeg" });
+  const document = new File(["notes"], "notes.txt", { type: "text/plain" });
+  for (const temporary of [false, true]) {
+    const h = harness({
+      detectImage: async (file) => file === picked,
+      prepareLocal: async () => ({ file: prepared }),
+      rejectByPolicy: (file) => file === prepared ? null : "File type denied",
+    });
+    h.render({ temporary }); await h.settle();
+    const result = await h.current().onUploadFiles([picked, document]);
+    assert.equal(result.length, 1);
+    assert.equal(h.calls.preflight.includes(picked), false);
+    assert.equal(h.calls.preflight.includes(document), true);
+    if (temporary) {
+      assert.equal(h.calls.localPrep[0][0], picked);
+      assert.equal(h.calls.preflight.includes(prepared), true);
+      assert.equal(result[0].localFile, prepared);
+      assert.equal(h.calls.upload.length, 0);
+    } else {
+      assert.equal(h.calls.upload[0][1], picked);
+      assert.equal(h.calls.localPrep.length, 0);
+    }
+  }
 }));
 
 test("reselecting attached B returns the existing usable B object for replacing A and never returns a revoked preview", () => withURLs(async (urls) => {

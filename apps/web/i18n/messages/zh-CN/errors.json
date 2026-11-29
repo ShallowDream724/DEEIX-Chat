@@ -5,7 +5,8 @@
     "IMAGE_ANIMATED": "当前模型链路无法完整读取动图，请移除此附件或改用静态图片。",
     "IMAGE_COLOR_UNSUPPORTED": "此图片的色彩格式暂不支持，请先导出为 SDR 图片。",
     "IMAGE_MEMORY_LIMIT": "图片超过当前处理或单张图片大小上限，请缩小后重试。",
-    "IMAGE_CAPABILITY_UNAVAILABLE": "当前浏览器无法处理此图片，请更新浏览器或先导出为 JPEG、PNG。",
+    "IMAGE_CAPABILITY_UNAVAILABLE": "浏览器未能完成图片转换，可重新选择或上传缩小后的副本。",
+    "IMAGE_SOURCE_UNAVAILABLE": "暂时无法读取所选图片，请等照片保存完成后重新选择。",
     "IMAGE_TIMEOUT": "图片处理超时，请重试或缩小图片。"
   },
   "inputLimit": {

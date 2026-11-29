@@ -17,7 +17,7 @@ export type ImageMetadata = {
   jpegAuxiliary?: { kind: "mpf" | "gainmap-sdr" | "trailing-data"; primaryByteLength: number; stripRanges: [number, number][] };
 };
 
-export type ImagePreparationErrorCode = "IMAGE_INVALID" | "IMAGE_UNSUPPORTED" | "IMAGE_ANIMATED" | "IMAGE_COLOR_UNSUPPORTED" | "IMAGE_MEMORY_LIMIT" | "IMAGE_CAPABILITY_UNAVAILABLE" | "IMAGE_TIMEOUT";
+export type ImagePreparationErrorCode = "IMAGE_INVALID" | "IMAGE_UNSUPPORTED" | "IMAGE_ANIMATED" | "IMAGE_COLOR_UNSUPPORTED" | "IMAGE_MEMORY_LIMIT" | "IMAGE_CAPABILITY_UNAVAILABLE" | "IMAGE_SOURCE_UNAVAILABLE" | "IMAGE_TIMEOUT";
 export class ImagePreparationError extends Error {
   code: ImagePreparationErrorCode;
   constructor(code: ImagePreparationErrorCode, message: string) {
@@ -34,44 +34,176 @@ const be32 = (data: Uint8Array, start: number) => new DataView(data.buffer, data
 const le32 = (data: Uint8Array, start: number) => new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(start, true);
 
 type JpegSegment = { marker: number; start: number; payload: number; end: number };
+type GainmapRendition = "sdr" | "hdr" | "unknown";
+const ICC_SIGNATURE = "ICC_PROFILE\0";
+const MPF_SIGNATURE = "MPF\0";
+const ISO_GAINMAP_SIGNATURE = "urn:iso:std:iso:ts:21496:-1\0";
+const XMP_SIGNATURE = "http://ns.adobe.com/xap/1.0/\0";
+const EXTENDED_XMP_SIGNATURE = "http://ns.adobe.com/xmp/extension/\0";
+const xmpDecoder = new TextDecoder();
+
+function jpegSegmentStartsWith(data: Uint8Array, segment: JpegSegment, signature: string): boolean {
+  return segment.end - segment.payload >= signature.length && ascii(data, segment.payload, signature.length) === signature;
+}
+
+/** Read only the explicit HDR CICP transfer tag, leaving ICC conversion to the browser. */
+function jpegIccHasHdrTransfer(data: Uint8Array, segments: JpegSegment[]): boolean {
+  if (!segments.length || segments.length > 255) return false;
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (const { payload, end } of segments) {
+    const index = payload + ICC_SIGNATURE.length;
+    if (index + 2 > end) return false;
+    const part = data[index] - 1;
+    if (part < 0 || part >= segments.length || parts[part] || data[index + 1] !== segments.length) return false;
+    parts[part] = data.subarray(index + 2, end);
+    total += parts[part].length;
+  }
+  let profile = parts[0];
+  if (parts.length > 1) {
+    profile = new Uint8Array(total);
+    let offset = 0;
+    for (const part of parts) { profile.set(part, offset); offset += part.length; }
+  }
+  if (profile.length < 132 || ascii(profile, 36, 4) !== "acsp") return false;
+  const size = be32(profile, 0);
+  const count = be32(profile, 128);
+  if (size > profile.length || 132 + count * 12 > size) return false;
+  for (let entry = 132; entry < 132 + count * 12; entry += 12) {
+    if (ascii(profile, entry, 4) !== "cicp") continue;
+    const offset = be32(profile, entry + 4);
+    const length = be32(profile, entry + 8);
+    if (length >= 12 && offset + length <= size && ascii(profile, offset, 4) === "cicp") {
+      const transfer = profile[offset + 9];
+      if (transfer === 16 || transfer === 18) return true;
+    }
+  }
+  return false;
+}
+
 /** Walk JPEG markers and byte-stuffed entropy; this does not decode samples. */
-function scanJpeg(data: Uint8Array, start: number): { end: number; segments: JpegSegment[] } {
-  if (data[start] !== 0xff || data[start + 1] !== 0xd8) return invalid();
+function scanJpeg(data: Uint8Array, start: number, limit = data.length, headersOnly = false): { end?: number; segments: JpegSegment[] } {
   const segments: JpegSegment[] = [];
+  if (start + 2 > limit || data[start] !== 0xff || data[start + 1] !== 0xd8) return { segments };
   let offset = start + 2;
   let entropy = false;
   let sawScan = false;
-  while (offset < data.length) {
-    if (entropy) while (offset < data.length && data[offset] !== 0xff) offset++;
+  while (offset < limit) {
+    if (entropy) while (offset < limit && data[offset] !== 0xff) offset++;
     const markerStart = offset;
-    if (data[offset++] !== 0xff) return invalid();
-    while (data[offset] === 0xff) offset++;
+    if (offset === limit || data[offset++] !== 0xff) break;
+    while (offset < limit && data[offset] === 0xff) offset++;
+    if (offset === limit) break;
     const marker = data[offset++];
     if (entropy && (marker === 0 || marker >= 0xd0 && marker <= 0xd7)) continue;
-    if (marker === 0xd9) {
-      if (!sawScan) return invalid();
-      return { end: offset, segments };
-    }
-    if (marker === 0xd8 || marker === 0 || offset + 2 > data.length) return invalid();
+    if (marker === 0xd9) return { end: sawScan ? offset : undefined, segments };
+    if (marker === 0xd8 || marker === 0 || offset + 2 > limit) break;
     const length = be16(data, offset);
-    if (length < 2 || offset + length > data.length || segments.length >= 65536) return invalid();
+    if (length < 2 || offset + length > limit || segments.length >= 65536) break;
+    if (headersOnly && marker === 0xda) break;
     segments.push({ marker, start: markerStart, payload: offset + 2, end: offset + length });
     offset += length;
     entropy = marker === 0xda;
     sawScan ||= entropy;
   }
-  return invalid();
+  return { segments };
+}
+
+/** MP Entry offsets are relative to the TIFF header following the MPF signature. */
+function mpfImages(data: Uint8Array, segment: JpegSegment, primaryEnd: number): [number, number][] {
+  const start = segment.payload + MPF_SIGNATURE.length;
+  if (segment.end - start < 8) return [];
+  const order = ascii(data, start, 2);
+  if (order !== "MM" && order !== "II") return [];
+  const little = order === "II";
+  const view = new DataView(data.buffer, data.byteOffset + start, segment.end - start);
+  const ifd = view.getUint32(4, little);
+  if (view.getUint16(2, little) !== 42 || ifd < 8 || ifd + 2 > view.byteLength) return [];
+  const entries = view.getUint16(ifd, little);
+  if (ifd + 2 + entries * 12 > view.byteLength) return [];
+  for (let i = 0; i < entries; i++) {
+    const entry = ifd + 2 + i * 12;
+    if (view.getUint16(entry, little) !== 0xb002 || view.getUint16(entry + 2, little) !== 7) continue;
+    const length = view.getUint32(entry + 4, little);
+    const offset = view.getUint32(entry + 8, little);
+    if (length < 32 || length > 256 * 16 || length % 16 || offset < 8 || offset + length > view.byteLength) return [];
+    const images: [number, number][] = [];
+    for (let mpEntry = offset + 16; mpEntry < offset + length; mpEntry += 16) {
+      const imageStart = start + view.getUint32(mpEntry + 8, little);
+      const imageSize = view.getUint32(mpEntry + 4, little);
+      if (imageStart >= primaryEnd && imageStart < data.length && imageSize >= 2) images.push([imageStart, Math.min(data.length, imageStart + imageSize)]);
+    }
+    return images;
+  }
+  return [];
+}
+
+function isoGainmapRendition(data: Uint8Array, start: number, end: number): GainmapRendition {
+  if (end - start < 5 || be16(data, start) !== 0) return "unknown";
+  const flags = data[start + 4];
+  // The current layout stores independent headroom fractions. Older Android
+  // encoders could share their denominator and signal backward direction.
+  const sharedDenominator = (flags & 8) !== 0;
+  const channelCount = flags & 0x80 ? 3 : 1;
+  if (end - start < 5 + (sharedDenominator ? 12 + 20 * channelCount : 16 + 40 * channelCount)) return "unknown";
+  const baseDenominator = be32(data, start + (sharedDenominator ? 5 : 9));
+  const alternateDenominator = sharedDenominator ? baseDenominator : be32(data, start + 17);
+  if (!baseDenominator || !alternateDenominator) return "unknown";
+  const base = be32(data, start + (sharedDenominator ? 9 : 5)) / baseDenominator;
+  const alternate = be32(data, start + 13) / alternateDenominator;
+  if (flags & 4 || base > alternate) return "hdr";
+  return base < alternate ? "sdr" : "unknown";
+}
+
+function adobeGainmapRendition(packet: string): GainmapRendition | "declared" | undefined {
+  const namespace = packet.match(/\bxmlns:([\w.-]+)\s*=\s*["']http:\/\/ns\.adobe\.com\/hdr-gain-map\/1\.0\/["']/);
+  if (!namespace) return undefined;
+  if (/<!DOCTYPE|<!ENTITY/i.test(packet)) return "unknown";
+  const prefix = namespace[1].replace(/\./g, "\\.");
+  const values = (name: string) => {
+    const property = `${prefix}:${name}`;
+    const pattern = new RegExp(`\\s${property}\\s*=\\s*["']([^"']*)["']|<${property}\\s*>([^<]*)</${property}\\s*>`, "g");
+    return Array.from(packet.matchAll(pattern), match => (match[1] ?? match[2]).trim());
+  };
+  const version = values("Version");
+  const base = values("BaseRenditionIsHDR").map(value => value.toLowerCase());
+  if (base.includes("true")) return "hdr";
+  if (version.some(value => value !== "1.0") || base.some(value => value !== "false")) return "unknown";
+  // Adobe v1 defaults the base rendition to SDR when the property is absent.
+  return version.length ? "sdr" : "declared";
+}
+
+/** GContainer places each item after the preceding item's encoded bytes and padding. */
+function gContainerGainmap(packet: string, primaryEnd: number, sourceSize: number): [number, number] | "declared" | undefined {
+  const container = packet.match(/\bxmlns:([\w.-]+)\s*=\s*["']http:\/\/ns\.google\.com\/photos\/1\.0\/container\/["']/)?.[1].replace(/\./g, "\\.");
+  const item = packet.match(/\bxmlns:([\w.-]+)\s*=\s*["']http:\/\/ns\.google\.com\/photos\/1\.0\/container\/item\/["']/)?.[1].replace(/\./g, "\\.");
+  if (!container || !item) return undefined;
+  const tags = new RegExp(`<${container}:Item\\s[^>]*>`, "g");
+  let offset = primaryEnd;
+  for (const [tag] of packet.matchAll(tags)) {
+    const attribute = (name: string) => tag.match(new RegExp(`\\s${item}:${name}\\s*=\\s*["']([^"']*)["']`))?.[1];
+    const semantic = attribute("Semantic");
+    const length = Number(attribute("Length") ?? 0);
+    const padding = Number(attribute("Padding") ?? 0);
+    if (semantic === "GainMap") {
+      return Number.isSafeInteger(offset) && offset < sourceSize && Number.isSafeInteger(length) && length >= 2 && attribute("Mime") === "image/jpeg"
+        ? [offset, Math.min(sourceSize, offset + length)] : "declared";
+    }
+    if (Number.isSafeInteger(length) && length >= 0 && Number.isSafeInteger(padding) && padding >= 0) offset += (semantic === "Primary" ? 0 : length) + padding;
+    else offset = NaN;
+  }
 }
 
 function inspectJpeg(data: Uint8Array, metadata: ImageMetadata) {
   const primary = scanJpeg(data, 0);
+  const primaryEnd = primary.end;
+  if (primaryEnd === undefined) return invalid();
   const stripRanges: [number, number][] = [];
-  let hasMpf = false;
+  const mpfSegments: JpegSegment[] = [];
+  const iccSegments: JpegSegment[] = [];
+  const containerGainmaps: [number, number][] = [];
+  const renditions = new Set<GainmapRendition>();
   let hasGainmap = false;
-  let hasAdobeSdrVersion = false;
-  let hasIsoGainmap = false;
-  let unknownGainmap = false;
-  let hdrPrimary = false;
   const inspectSegments = (segments: JpegSegment[], isPrimary: boolean) => {
     for (const segment of segments) {
       const { marker, payload: start, end } = segment;
@@ -82,56 +214,79 @@ function inspectJpeg(data: Uint8Array, metadata: ImageMetadata) {
         metadata.width = be16(data, start + 3);
         if (data[start + 5] !== 1 && data[start + 5] !== 3) metadata.colorSpace = "unsupported";
       } else if (isPrimary && marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) metadata.colorSpace = "unsupported";
-      else if (isPrimary && marker === 0xe1 && ascii(data, start, 6) === "Exif\0\0") metadata.orientation = exifOrientation(data.subarray(start, end));
-      else if (isPrimary && marker === 0xe2 && ascii(data, start, 12) === "ICC_PROFILE\0" && metadata.colorSpace !== "unsupported") metadata.colorSpace = "icc";
-      if (marker === 0xe2 && ascii(data, start, 4) === "MPF\0") {
-        hasMpf = true;
+      else if (marker === 0xe2) {
+        if (isPrimary && jpegSegmentStartsWith(data, segment, ICC_SIGNATURE)) iccSegments.push(segment);
+        if (isPrimary && jpegSegmentStartsWith(data, segment, MPF_SIGNATURE)) {
+          mpfSegments.push(segment);
+          stripRanges.push([segment.start, end]);
+        } else if (jpegSegmentStartsWith(data, segment, ISO_GAINMAP_SIGNATURE)) {
+          hasGainmap = true;
+          const infoStart = start + ISO_GAINMAP_SIGNATURE.length;
+          if (isPrimary) {
+            stripRanges.push([segment.start, end]);
+            // ISO's primary segment normally contains only the two version fields.
+            if (end - infoStart < 4 || be16(data, infoStart) !== 0) renditions.add("unknown");
+            else if (end - infoStart > 4) renditions.add(isoGainmapRendition(data, infoStart, end));
+          } else renditions.add(isoGainmapRendition(data, infoStart, end));
+        }
+      } else if (marker === 0xe1) {
+        if (isPrimary && jpegSegmentStartsWith(data, segment, "Exif\0\0")) metadata.orientation = exifOrientation(data.subarray(start, end));
+        const xmpStart = jpegSegmentStartsWith(data, segment, XMP_SIGNATURE) ? start + XMP_SIGNATURE.length
+          : jpegSegmentStartsWith(data, segment, EXTENDED_XMP_SIGNATURE) ? start + EXTENDED_XMP_SIGNATURE.length + 40 : undefined;
+        if (xmpStart === undefined) continue;
         if (isPrimary) stripRanges.push([segment.start, end]);
+        if (xmpStart > end) continue;
+        const packet = xmpDecoder.decode(data.subarray(xmpStart, end));
+        if (isPrimary) {
+          const gainmap = gContainerGainmap(packet, primaryEnd, data.length);
+          if (gainmap) {
+            hasGainmap = true;
+            if (gainmap !== "declared") containerGainmaps.push(gainmap);
+          }
+        }
+        const rendition = adobeGainmapRendition(packet);
+        if (rendition) {
+          hasGainmap = true;
+          if (rendition !== "declared") renditions.add(rendition);
+        } else if (packet.includes("http://ns.apple.com/HDRGainMap/1.0/") && packet.includes("urn:com:apple:photo:2020:aux:hdrgainmap")) {
+          hasGainmap = true;
+          renditions.add("sdr");
+        }
       }
-      if (marker === 0xe2 && ascii(data, start, 27) === "urn:iso:std:iso:ts:21496:-1") {
-        hasIsoGainmap = true;
-        if (isPrimary) stripRanges.push([segment.start, end]);
-      }
-      if (marker !== 0xe1 || ascii(data, start, 6) === "Exif\0\0") continue;
-      const text = ascii(data, start, end - start);
-      if (isPrimary) stripRanges.push([segment.start, end]);
-      if (!/hdr-gain-map|hdrgm:|21496/i.test(text)) continue;
-      hasGainmap = true;
-      const namespace = text.match(/xmlns:([\w.-]+)\s*=\s*["']http:\/\/ns\.adobe\.com\/hdr-gain-map\/1\.0\/["']/);
-      if (!namespace || /<!DOCTYPE|<!ENTITY/i.test(text)) { unknownGainmap = true; continue; }
-      const prefix = namespace[1].replace(/\./g, "\\.");
-      const value = (name: string) => text.match(new RegExp(`${prefix}:${name}\\s*=\\s*["']([^"']*)["']`))?.[1] ?? text.match(new RegExp(`<${prefix}:${name}\\s*>([^<]*)</${prefix}:${name}\\s*>`))?.[1];
-      const version = value("Version");
-      const baseHdr = value("BaseRenditionIsHDR");
-      if (version === "1.0") hasAdobeSdrVersion = true;
-      else if (version !== undefined) unknownGainmap = true;
-      if (baseHdr !== undefined && baseHdr.toLowerCase() !== "false") hdrPrimary = true;
     }
   };
   inspectSegments(primary.segments, true);
-  // Inspect auxiliary JPEG headers too: Adobe's BaseRenditionIsHDR property is
-  // normally stored on the secondary gain map, not just the primary image.
-  if (hasMpf || hasGainmap || hasIsoGainmap) {
-    let offset = primary.end;
-    let images = 1;
-    while (offset < data.length) {
+  if (iccSegments.length && metadata.colorSpace !== "unsupported") metadata.colorSpace = jpegIccHasHdrTransfer(data, iccSegments) ? "unsupported" : "icc";
+  if (mpfSegments.length || hasGainmap) {
+    // Direction can live in an auxiliary header. The primary EOI is already
+    // verified, so a missing auxiliary or unrelated trailer cannot truncate it.
+    const inspectedOffsets = new Map<number, number>();
+    const inspectIndexed = (images: [number, number][]) => {
+      for (const [start, end] of images) {
+        if (inspectedOffsets.size >= 256) break;
+        if ((inspectedOffsets.get(start) ?? 0) >= end) continue;
+        inspectSegments(scanJpeg(data, start, end, true).segments, false);
+        inspectedOffsets.set(start, end);
+      }
+    };
+    inspectIndexed(containerGainmaps);
+    for (const mpf of mpfSegments) {
+      if (inspectedOffsets.size >= 256) break;
+      inspectIndexed(mpfImages(data, mpf, primaryEnd));
+    }
+    let offset = primaryEnd;
+    for (let images = 0; images < 256 && offset < data.length; images++) {
       while (offset < data.length && data[offset] === 0) offset++;
-      if (offset === data.length) break;
-      if (++images > 256) return invalid();
+      if (data[offset] !== 0xff || data[offset + 1] !== 0xd8) break;
       const auxiliary = scanJpeg(data, offset);
       inspectSegments(auxiliary.segments, false);
+      if (auxiliary.end === undefined) break;
       offset = auxiliary.end;
     }
-    // MPF is a multi-picture index, not an HDR transfer function. A known Adobe
-    // v1 SDR base can be separated from its gain map without tone mapping.
-    if (hdrPrimary || unknownGainmap || (hasGainmap || hasIsoGainmap) && !hasAdobeSdrVersion) metadata.colorSpace = "unsupported";
-    else metadata.jpegAuxiliary = { kind: hasGainmap || hasIsoGainmap ? "gainmap-sdr" : "mpf", primaryByteLength: primary.end, stripRanges };
-  } else if (primary.end !== data.length) {
-    // Editors and screenshot tools may append private data after a complete
-    // JPEG. The first codestream's EOI establishes its boundary; trailing
-    // bytes do not make those pixels incomplete. Decode only that codestream,
-    // while declared MPF/gain-map images still use the checks above.
-    metadata.jpegAuxiliary = { kind: "trailing-data", primaryByteLength: primary.end, stripRanges: [] };
+    if (renditions.has("hdr") || renditions.has("unknown") || hasGainmap && !renditions.has("sdr")) metadata.colorSpace = "unsupported";
+    else metadata.jpegAuxiliary = { kind: hasGainmap ? "gainmap-sdr" : "mpf", primaryByteLength: primaryEnd, stripRanges };
+  } else if (primaryEnd !== data.length) {
+    metadata.jpegAuxiliary = { kind: "trailing-data", primaryByteLength: primaryEnd, stripRanges };
   }
 }
 
@@ -163,7 +318,7 @@ export async function canonicalizeSrgbCanvasOutput(blob: Blob): Promise<Blob> {
     const jpeg = scanJpeg(data, 0);
     if (jpeg.end !== data.length) return invalid();
     for (const segment of jpeg.segments) {
-      if (segment.marker === 0xe2 && ascii(data, segment.payload, 12) === "ICC_PROFILE\0") ranges.push([segment.start, segment.end]);
+      if (segment.marker === 0xe2 && jpegSegmentStartsWith(data, segment, ICC_SIGNATURE)) ranges.push([segment.start, segment.end]);
     }
   } else if (blob.type === "image/png") {
     // Preserve every IDAT byte and CRC. Whole ancillary chunks can be removed
@@ -209,10 +364,19 @@ function exifOrientation(data: Uint8Array): number {
   return 1;
 }
 
+/** Identify a supported container from its first 12 bytes, independently of MIME. */
+export function identifyImageFormat(data: Uint8Array): ImageFormat | undefined {
+  if (data[0] === 0xff && data[1] === 0xd8) return "jpeg";
+  if (ascii(data, 0, 8) === "\x89PNG\r\n\x1a\n") return "png";
+  if (ascii(data, 0, 4) === "RIFF" && ascii(data, 8, 4) === "WEBP") return "webp";
+  if (["GIF87a", "GIF89a"].includes(ascii(data, 0, 6))) return "gif";
+}
+
 export function inspectImageMetadata(data: Uint8Array): ImageMetadata {
   const metadata: ImageMetadata = { format: "jpeg", mime: "image/jpeg", width: 0, height: 0, orientation: 1, animated: false, hasAlpha: false, bitDepth: 8, colorSpace: "srgb" };
   if (data.length < 12) return invalid();
-  if (ascii(data, 0, 8) === "\x89PNG\r\n\x1a\n") {
+  const format = identifyImageFormat(data);
+  if (format === "png") {
     metadata.format = "png";
     metadata.mime = "image/png";
     let end = false;
@@ -270,9 +434,9 @@ export function inspectImageMetadata(data: Uint8Array): ImageMetadata {
       offset = start + length + 4;
     }
     if (!end || !pixels) return invalid();
-  } else if (data[0] === 0xff && data[1] === 0xd8) {
+  } else if (format === "jpeg") {
     inspectJpeg(data, metadata);
-  } else if (ascii(data, 0, 4) === "RIFF" && ascii(data, 8, 4) === "WEBP") {
+  } else if (format === "webp") {
     metadata.format = "webp";
     metadata.mime = "image/webp";
     if (le32(data, 4) + 8 !== data.length) return invalid();
@@ -310,7 +474,7 @@ export function inspectImageMetadata(data: Uint8Array): ImageMetadata {
       if (offset > data.length) return invalid();
     }
     if (!pixels) return invalid();
-  } else if (["GIF87a", "GIF89a"].includes(ascii(data, 0, 6))) {
+  } else if (format === "gif") {
     metadata.format = "gif";
     metadata.mime = "image/gif";
     metadata.width = data[6] | data[7] << 8;

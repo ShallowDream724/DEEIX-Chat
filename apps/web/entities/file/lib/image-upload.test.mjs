@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Script } from "node:vm";
 import { transformSync } from "next/dist/build/swc/index.js";
+import * as uploadMime from "../../../shared/lib/upload-mime.ts";
+import { identifyImageFormat, inspectImageMetadata } from "./image-metadata.ts";
 
 const compiled = transformSync(readFileSync(new URL("./image-upload.ts", import.meta.url), "utf8"), {
   jsc: { parser: { syntax: "typescript" }, target: "es2022" }, module: { type: "commonjs" },
@@ -31,6 +33,7 @@ function harness(options = {}) {
   };
   const preparation = {
     ImagePreparationError,
+    canonicalizeImageFile: (source) => source,
     inspectImageSource: async (source, signal) => {
       calls.inspect.push([source, signal]);
       if (options.inspect) return options.inspect(source, signal);
@@ -46,7 +49,10 @@ function harness(options = {}) {
   new Script(`(function(require, module, exports) { ${compiled}\n})`).runInThisContext()((name) => {
     if (name === "@/shared/api/file") return api;
     if (name === "@/shared/auth/session") return { readSessionID: () => sessionID, readSessionRevision: () => revision };
+    if (name === "@/shared/lib/upload-mime") return uploadMime;
+    if (name === "./image-metadata") return { identifyImageFormat };
     if (name === "./image-preparation") return preparation;
+    if (name === "./image-source-inspection") return { readSourceBytes: options.readSourceBytes ?? ((blob) => blob.arrayBuffer()) };
     if (name === "./thumbnail-resource") return { seedThumbnail: (...args) => calls.seed.push(args) };
     throw Error(`Unexpected dependency ${name}`);
   }, module, module.exports);
@@ -119,6 +125,24 @@ test("temporary preparation exposes stable local identity and seeds its thumbnai
   assert.equal(h.calls.seed[0][0].localFile, result.file);
   assert.equal(h.calls.seed[0][2], "temporary:1");
   assert.equal(h.calls.lookup.length + h.calls.upload.length + h.calls.policy.length, 0);
+});
+
+test("missing source fingerprints skip aliases and give each local File a stable distinct identity", async () => {
+  const inspect = async (source) => ({ sourceSha256: "", sourceSize: source.size, metadata: { mime: "image/png", animated: false } });
+  const h = harness({ inspect });
+  const source = sourceFile();
+  const first = await h.prepareLocalImageFile(source, { policy });
+  const second = await h.prepareLocalImageFile(source, { policy });
+  const other = await h.prepareLocalImageFile(sourceFile(), { policy });
+  assert.equal(first.assetID, second.assetID);
+  assert.equal(first.contentVersion, second.contentVersion);
+  assert.notEqual(first.assetID, other.assetID);
+  assert.notEqual(first.contentVersion, other.contentVersion);
+
+  const result = await h.uploadPreparedFile("token", source, { policy });
+  assert.equal(result.preparedFile, h.calls.upload[0][1]);
+  assert.equal(h.calls.lookup.length, 0);
+  assert.equal(h.calls.upload[0][2].imageSource, undefined);
 });
 
 test("fingerprints ready in one turn use one lookup; cancellation of one image leaves the other running", async () => {
@@ -286,19 +310,82 @@ test("legacy policy preserves dimensions and disables aliases; unsupported forma
   assert.equal(h.calls.lookup.length, 0);
   assert.equal(h.calls.prepare[0][2].maxDimension, 0);
   assert.equal(h.calls.upload[0][2].imageSource, undefined);
-  for (const [name, type] of [["image.svg", "image/svg+xml"], ["image.heic", "image/heic"], ["image.unknown", "image/unknown"]]) {
-    await assert.rejects(h.uploadPreparedFile("token", sourceFile(name, 30, type), { policy }), { code: "IMAGE_UNSUPPORTED" });
+  const unsupported = harness({ inspect: async (source) => ({ metadata: inspectImageMetadata(new Uint8Array(await source.arrayBuffer())) }) });
+  for (const [name, type, bytes] of [
+    ["image.svg", "image/svg+xml", '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+    ["image.heic", "image/heic", "\0\0\0\x18ftypheic\0\0\0\0mif1heic"],
+    ["image.unknown", "image/unknown", "unknown image"],
+  ]) {
+    await assert.rejects(unsupported.uploadPreparedFile("token", new File([bytes], name, { type }), { policy }), { code: "IMAGE_UNSUPPORTED" });
   }
+  assert.equal(unsupported.calls.inspect.length, 3);
+  assert.equal(unsupported.calls.upload.length, 0);
   await assert.rejects(h.uploadPreparedFile("token", sourceFile(), { policy: { ...policy, imagePolicyVersion: "other:1024" } }), { code: "IMAGE_UNSUPPORTED" });
 });
 
 test("ordinary files keep the existing upload path without image inspection or policy reads", async () => {
   const h = harness();
   const source = sourceFile("notes.txt", 20, "text/plain");
+  source.slice = () => { throw Error("ordinary named files should skip header probing"); };
   await h.uploadPreparedFile("token", source, { purpose: "chat" });
   assert.equal(h.calls.upload[0][1], source);
   assert.equal(h.calls.upload[0][2].purpose, "chat");
   assert.equal(h.calls.inspect.length + h.calls.prepare.length + h.calls.lookup.length + h.calls.policy.length, 0);
+});
+
+test("picker images with conflicting or absent metadata go through preparation", async () => {
+  const h = harness();
+  const signatures = {
+    jpeg: Uint8Array.of(0xff, 0xd8, 0xff, 0xe0),
+    png: Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
+    gif: "GIF89a",
+    webp: "RIFF\0\0\0\0WEBP",
+  };
+  const picks = [
+    new File([signatures.jpeg], "photo.heic", { type: "image/heic" }),
+    new File([signatures.png], "photo.bin"),
+    new File([signatures.gif], "photo", { type: "application/pdf" }),
+    new File([signatures.webp], "untitled.dat", { type: "video/mp4" }),
+  ];
+  for (const source of picks) {
+    assert.equal(await h.detectImageUploadCandidate(source, new AbortController().signal), true);
+    const result = await h.uploadPreparedFile("token", source, { policy });
+    assert.equal(result.preparedFile.type, "image/jpeg");
+  }
+  assert.deepEqual(h.calls.inspect.map(([source]) => source), picks);
+});
+
+test("an unreadable ambiguous picker source reaches image recovery instead of a generic upload", async () => {
+  const h = harness();
+  const source = sourceFile("shot", 30, "");
+  source.slice = () => { throw new DOMException("Source is not readable yet", "NotReadableError"); };
+  const result = await h.uploadPreparedFile("token", source, { policy });
+  assert.equal(h.calls.inspect[0][0], source);
+  assert.equal(result.preparedFile.type, "image/jpeg");
+  assert.equal(h.calls.upload[0][1], result.preparedFile);
+});
+
+test("an ambiguous picker probe that stalls is canceled and passed to image recovery", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let probeSignal;
+    const h = harness({ readSourceBytes: (blob, signal) => {
+      assert.equal(blob.size, 12);
+      if (probeSignal) return blob.arrayBuffer();
+      probeSignal = signal;
+      return new Promise(() => {});
+    } });
+    const source = sourceFile("shot", 30, "");
+    const upload = h.uploadPreparedFile("token", source, { policy });
+    assert.equal(h.calls.inspect.length, 0);
+    t.mock.timers.tick(1500);
+    await upload;
+    assert.equal(probeSignal.aborted, true);
+    assert.equal(h.calls.inspect[0][0], source);
+    assert.equal(await h.detectImageUploadCandidate(source, new AbortController().signal), false);
+  } finally {
+    t.mock.timers.reset();
+  }
 });
 
 test("shared image classifier routes unsupported images to explicit preparation errors without throwing itself", () => {
