@@ -46,6 +46,7 @@ export type SettingsFieldDefinition = {
   valueSuffix?: string;
   zeroDisplayLabel?: string;
   options?: SettingsFieldOption[];
+  suggestions?: readonly string[];
   actions?: SettingsFieldAction[];
   statusBadge?: ServiceRuntimeStatusBadge;
   loading?: boolean;
@@ -410,6 +411,7 @@ export function SettingsFieldEditor({
     [t],
   );
   const dirtyBadge = dirty ? <Badge variant="ghost" className="relative -mt-1.5 text-[8px] font-medium text-amber-800">{t("states.unsaved")}</Badge> : null;
+  const suggestionsID = field.suggestions?.length ? `${field.id}-suggestions` : undefined;
   const inlineRuntimeStatusBadge =
     field.statusBadge ??
     (field.serviceRuntime
@@ -590,7 +592,13 @@ export function SettingsFieldEditor({
                       suffix={field.valueSuffix}
                       zeroDisplayLabel={field.type === "int" ? field.zeroDisplayLabel : undefined}
                       dirty={dirty}
+                      list={suggestionsID}
                     />
+                  {suggestionsID ? (
+                    <datalist id={suggestionsID}>
+                      {field.suggestions?.map((value) => <option key={value} value={value} />)}
+                    </datalist>
+                  ) : null}
                   {(inlineRuntimeActions ?? []).map((action) => {
                     const Icon = action.icon;
                     return (

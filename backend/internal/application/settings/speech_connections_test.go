@@ -142,26 +142,15 @@ func TestFishAudioSettingsPersistWhileAnotherProviderIsActive(t *testing.T) {
 	}
 }
 
-func TestFishAudioModelDependsOnEffectiveGateway(t *testing.T) {
+func TestFishAudioAcceptsCustomModelOnOfficialAndCompatibleEndpoints(t *testing.T) {
 	s := NewService(newSettingsSeedRepo(), testKeyring())
 	customModel := PatchItem{Namespace: "speech", Key: "fish_audio_model", Value: "gateway/tts-v3:fast"}
 	customBase := PatchItem{Namespace: "speech", Key: "fish_audio_base_url", Value: "https://speech.example.test"}
 	officialBase := PatchItem{Namespace: "speech", Key: "fish_audio_base_url", Value: "https://API.FISH.AUDIO.:443/v1"}
-	for _, items := range [][]PatchItem{{customModel}, {officialBase, customModel}} {
-		_, err := s.BatchUpdate(t.Context(), items)
-		var validation *SettingValidationError
-		if !errors.As(err, &validation) || validation.Details().Field != "speech:fish_audio_model" || validation.Details().Rule != "enum" {
-			t.Fatalf("expected official Fish Audio model validation, got %v", err)
+	for _, items := range [][]PatchItem{{customModel}, {customBase, customModel}, {officialBase}} {
+		if _, err := s.BatchUpdate(t.Context(), items); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if _, err := s.BatchUpdate(t.Context(), []PatchItem{customModel, customBase}); err != nil {
-		t.Fatal("custom gateway rejected a custom model", err)
-	}
-	if _, err := s.BatchUpdate(t.Context(), []PatchItem{officialBase}); err == nil {
-		t.Fatal("official gateway accepted the previously saved custom model")
-	}
-	if _, err := s.BatchUpdate(t.Context(), []PatchItem{officialBase, {Namespace: "speech", Key: "fish_audio_model", Value: "s3-pro"}}); err != nil {
-		t.Fatal("official gateway rejected a supported model", err)
 	}
 }
 

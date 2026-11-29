@@ -20,9 +20,9 @@ export function SpeechFishVoiceField({ value, dirty, disabled, error, onChange }
     <SettingsFieldEditor
       field={{
         id: "speech.fish_audio_voice", type: "select",
-        label: t("fields.fish_audio_voice.label"), description: t("fields.fish_audio_voice.description"),
+        label: t("fields.fish_audio_voice.label"), description: "",
         options: [
-          { value: "default", label: t("serviceDefaultVoice") },
+          { value: "default", label: t("providerSelectedVoice") },
           ...FISH_VOICE_PRESETS.map((voice) => ({ value: voice.id, label: `${voice.name} · ${tVoice(voice.locale)}` })),
           { value: "custom", label: t("customVoiceID") },
         ],

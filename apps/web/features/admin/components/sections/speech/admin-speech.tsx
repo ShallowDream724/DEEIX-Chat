@@ -24,7 +24,7 @@ import { SettingsFieldInset, SettingsFieldItem, SettingsFieldList, SettingsField
 import { SpeechFishVoiceField } from "./speech-fish-voice-field";
 
 const GROUPS = ["input", "output", "pricing"] as const;
-const FISH_AUDIO_ERRORS = [["fish_audio_model", "fishAudioModelRequired"], ["fish_audio_voice", "fishAudioVoiceInvalid"]] as const;
+const FISH_AUDIO_ERRORS = [["fish_audio_model", "fishAudioModelInvalid"], ["fish_audio_voice", "fishAudioVoiceInvalid"]] as const;
 
 function credentialSourceRole({ key, subgroupKey }: SpeechSettingsField) {
   if ((subgroupKey === "asr" || subgroupKey === "tts") && key === speechCredentialsSourceKey(subgroupKey)) return subgroupKey;
@@ -55,15 +55,8 @@ export function AdminSpeechPage() {
   })) })).filter(({ blocks }) => blocks.length > 0);
 
   const renderEditor = (field: SpeechSettingsField) => {
-    if (field.key === "deepseek_tts_model" && deepSeekTTSUsesOfficialEndpoint(settings.values)) {
-      return (
-        <SettingsFieldRow key={field.key} title={t("fields.deepseek_tts_model.label")}>
-          <span id="speech.deepseek_tts_model" className="text-xs text-muted-foreground">{t("serviceDefaultModel")}</span>
-        </SettingsFieldRow>
-      );
-    }
+    const officialDeepSeekModel = field.key === "deepseek_tts_model" && deepSeekTTSUsesOfficialEndpoint(settings.values);
     const credentialSource = credentialSourceRole(field);
-    const officialFishAudioModel = field.key === "fish_audio_model" && officialFishAudio;
     const fishVoice = field.key === "fish_audio_voice";
     const providerOptions = field.key === "input_provider" ? SPEECH_INPUT_PROVIDERS : field.key === "tts_provider" ? SPEECH_OUTPUT_PROVIDERS : undefined;
     const playbackOptions = field.options?.map((value) => ({
@@ -72,8 +65,7 @@ export function AdminSpeechPage() {
     }));
     const options = credentialSource
       ? speechCredentialsSourceOptions(credentialSource, settings.values, settings.items).map((value) => ({ value, label: t(`connectionSources.${value}`) }))
-      : officialFishAudioModel ? FISH_AUDIO_MODELS.map((value) => ({ value, label: value }))
-        : playbackOptions ?? providerOptions?.map((value) => ({ value, label: t(`providers.${value}`) }));
+      : playbackOptions ?? providerOptions?.map((value) => ({ value, label: t(`providers.${value}`) }));
     const missing = !settings.loading && settings.missingConnectionFields.has(field.key);
     const fishError = !settings.loading && FISH_AUDIO_ERRORS.find(([key]) => (
       field.key === key || (field.key === "tts_provider" && settings.values.tts_provider !== "fish-audio")
@@ -86,23 +78,23 @@ export function AdminSpeechPage() {
       return <SpeechFishVoiceField key={field.key} value={draft} dirty={settings.dirtyKeys.has(field.key)} disabled={disabled}
         error={validationMessage} onChange={(next) => settings.setValue(field.key, next)} />;
     }
-    const value = officialFishAudioModel ? (fishError ? "" : draft.trim() || field.defaultValue) : draft;
-    const placeholder = field.useDefaultWhenBlank && !officialFishAudioModel ? field.defaultValue : undefined;
+    const descriptionKey = `fields.${field.key}.description`;
     return <SettingsFieldEditor
       key={field.key}
       field={{
         id: `speech.${field.key}`,
-        type: officialFishAudioModel ? "select" : field.type,
+        type: field.type,
         label: t(`fields.${field.key}.label`),
-        description: t(`fields.${field.key}.description`),
-        placeholder,
+        description: !officialDeepSeekModel && t.has(descriptionKey) ? t(descriptionKey) : "",
+        placeholder: officialDeepSeekModel ? t("deepSeekOfficialModel") : field.useDefaultWhenBlank ? field.defaultValue : undefined,
         options,
+        suggestions: field.key === "fish_audio_model" && officialFishAudio ? FISH_AUDIO_MODELS : undefined,
         valueSuffix: field.key === "max_recording_seconds" ? t("seconds") : undefined,
       }}
-      value={value}
+      value={officialDeepSeekModel ? "" : draft}
       configured={settings.items.some((item) => item.key === field.key && item.configured)}
-      dirty={settings.dirtyKeys.has(field.key)}
-      disabled={disabled}
+      dirty={!officialDeepSeekModel && settings.dirtyKeys.has(field.key)}
+      disabled={disabled || officialDeepSeekModel}
       afterControl={validationMessage ? <p role="alert" className="text-xs text-destructive">{validationMessage}</p> : undefined}
       onChange={(next) => settings.setValue(field.key, field.key === "mimo_style" ? Array.from(next).slice(0, MAX_MIMO_STYLE_CHARACTERS).join("") : next)}
     />;

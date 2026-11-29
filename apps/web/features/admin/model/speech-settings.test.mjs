@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { flattenSpeechSettings, buildSpeechSettingsPatch, buildSpeechSettingsGroupSave, mergeSpeechSettingsDraft, isSpeechSettingsFieldVisible, speechSettingsMissingAPIKey, changeSpeechSetting, canReuseSpeechConnection, speechCredentialsSourceOptions, speechSettingsMissingConnectionFields, deepSeekTTSUsesOfficialEndpoint } from "./speech-settings.ts";
+import { SPEECH_SETTINGS_FIELDS, flattenSpeechSettings, buildSpeechSettingsPatch, buildSpeechSettingsGroupSave, mergeSpeechSettingsDraft, isSpeechSettingsFieldVisible, speechSettingsMissingAPIKey, changeSpeechSetting, canReuseSpeechConnection, speechCredentialsSourceOptions, speechSettingsMissingConnectionFields, deepSeekTTSUsesOfficialEndpoint } from "./speech-settings.ts";
 
 test("saving speech settings preserves a configured, masked API key", () => {
   const saved = flattenSpeechSettings([
@@ -196,7 +196,7 @@ test("MiMo uses an independent connection and preserves the DeepSeek provider de
   const enabled = changeSpeechSetting(values, "deepseek_tts_enabled", "true", []);
   assert.equal(enabled.deepseek_tts_credentials_source, "own");
   assert.equal(isSpeechSettingsFieldVisible("mimo_api_key", values), false);
-  assert.equal(isSpeechSettingsFieldVisible("mimo_model", values), true);
+  assert.equal(isSpeechSettingsFieldVisible("mimo_model", values), false);
   assert.equal(isSpeechSettingsFieldVisible("mimo_api_key", enabled), true);
   assert.equal(isSpeechSettingsFieldVisible("mimo_model", enabled), true);
   assert.equal(isSpeechSettingsFieldVisible("deepseek_tts_api_key", enabled), false);
@@ -214,7 +214,7 @@ test("saving MiMo output leaves input credentials and pricing drafts independent
   };
   const plan = buildSpeechSettingsGroupSave(current, saved, [], "output");
   assert.equal(plan.missingConnectionFields.size, 0);
-  assert.deepEqual(plan.patches.map((patch) => patch.key), ["tts_provider", "deepseek_tts_enabled", "deepseek_tts_credentials_source", "mimo_api_key", "mimo_model"]);
+  assert.deepEqual(plan.patches.map((patch) => patch.key), ["deepseek_tts_enabled", "tts_provider", "deepseek_tts_credentials_source", "mimo_model", "mimo_api_key"]);
   const nextSaved = { ...saved, ...Object.fromEntries(plan.patches.map((patch) => [patch.key, patch.value])), mimo_api_key: "" };
   const merged = mergeSpeechSettingsDraft(current, saved, plan.patches, nextSaved);
   assert.equal(merged.mimo_api_key, "");
@@ -232,9 +232,9 @@ test("DeepSeek input references remain atomic when MiMo is the selected output",
   assert.equal(plan.patches.some((patch) => patch.key === "mimo_api_key"), false);
 });
 
-test("DeepSeek always shows the model row and permits an override with a custom endpoint", () => {
+test("when read aloud is enabled, DeepSeek shows the model row and permits an override with a custom endpoint", () => {
   const defaults = flattenSpeechSettings([]);
-  assert.equal(isSpeechSettingsFieldVisible("deepseek_tts_model", defaults), true);
+  assert.equal(isSpeechSettingsFieldVisible("deepseek_tts_model", defaults), false);
   assert.equal(deepSeekTTSUsesOfficialEndpoint(defaults), true);
   const enabled = { ...defaults, deepseek_tts_enabled: "true" };
   const own = { ...enabled, deepseek_tts_base_url: "https://speech.example.test" };
@@ -255,7 +255,7 @@ test("Fish Audio saves its model and connection in the output section and masks 
   assert.equal(saved.fish_audio_model, "s2.1-pro-free");
   assert.equal(saved.fish_audio_api_key, "");
   assert.equal(isSpeechSettingsFieldVisible("fish_audio_model", saved), false);
-  assert.equal(isSpeechSettingsFieldVisible("fish_audio_model", { ...saved, tts_provider: "fish-audio" }), true);
+  assert.equal(isSpeechSettingsFieldVisible("fish_audio_model", { ...saved, tts_provider: "fish-audio" }), false);
   const current = {
     ...saved, tts_provider: "fish-audio", deepseek_tts_enabled: "true", fish_audio_base_url: "https://speech.example.test/tts",
     fish_audio_model: "gateway/fish-premium", input_provider: "deepseek", charge_tts: "true",
@@ -265,24 +265,26 @@ test("Fish Audio saves its model and connection in the output section and masks 
   const plan = buildSpeechSettingsGroupSave(current, saved, items, "output");
   assert.equal(plan.missingConnectionFields.size, 0);
   assert.deepEqual(plan.patches.map(({ key, value }) => [key, value]), [
-    ["tts_provider", "fish-audio"], ["deepseek_tts_enabled", "true"], ["fish_audio_base_url", "https://speech.example.test/tts"],
-    ["fish_audio_model", "gateway/fish-premium"],
+    ["deepseek_tts_enabled", "true"], ["tts_provider", "fish-audio"], ["fish_audio_model", "gateway/fish-premium"],
+    ["fish_audio_base_url", "https://speech.example.test/tts"],
   ]);
   assert.deepEqual([...buildSpeechSettingsGroupSave(current, saved, [], "output").missingConnectionFields], ["fish_audio_api_key"]);
 });
 
-test("the official Fish Audio endpoint accepts paid selections and rejects custom IDs even while inactive", () => {
+test("Fish Audio accepts custom model IDs on every endpoint and checks the header value", () => {
   const saved = {
     ...flattenSpeechSettings([]), tts_provider: "fish-audio", deepseek_tts_enabled: "true",
     fish_audio_base_url: "https://speech.example.test", fish_audio_model: "gateway/fish-premium",
   };
   const items = [{ key: "fish_audio_api_key", configured: true }];
-  const official = { ...saved, fish_audio_base_url: "https://API.FISH.AUDIO.:443" };
-  assert.equal(buildSpeechSettingsGroupSave(official, saved, items, "output").missingConnectionFields.has("fish_audio_model"), true);
-  const paid = { ...official, fish_audio_model: "s2.1-pro" };
-  assert.equal(buildSpeechSettingsGroupSave(paid, saved, items, "output").missingConnectionFields.size, 0);
-  const inactive = { ...official, deepseek_tts_enabled: "false" };
-  assert.equal(buildSpeechSettingsGroupSave(inactive, saved, items, "output").missingConnectionFields.has("fish_audio_model"), true);
+  const official = { ...saved, fish_audio_base_url: "https://API.FISH.AUDIO.:443", fish_audio_model: "custom/model-v2:fast" };
+  const plan = buildSpeechSettingsGroupSave(official, saved, items, "output");
+  assert.equal(plan.missingConnectionFields.size, 0);
+  assert.ok(plan.patches.some(({ key, value }) => key === "fish_audio_model" && value === "custom/model-v2:fast"));
+  for (const model of ["model id", "模型", "a".repeat(257)]) {
+    const invalid = { ...official, fish_audio_model: model };
+    assert.ok(buildSpeechSettingsGroupSave(invalid, saved, items, "output").missingConnectionFields.has("fish_audio_model"));
+  }
 });
 
 test("clearing MiMo or custom Fish Audio models resets their defaults on save", () => {
@@ -295,52 +297,70 @@ test("clearing MiMo or custom Fish Audio models resets their defaults on save", 
   }
 });
 
-test("administrators can edit provider defaults with read aloud disabled", () => {
+test("read aloud configuration starts with the switch, provider and model", () => {
   const defaults = flattenSpeechSettings([]);
-  assert.equal(defaults.auto_read_replies_default, "false");
+  assert.equal(defaults.auto_read_replies_default, undefined);
   assert.equal(defaults.deepseek_tts_voice, "stella");
   assert.equal(defaults.mimo_voice, "冰糖");
   assert.equal(defaults.mimo_speed, "fast");
   assert.ok(defaults.mimo_style);
   assert.equal(defaults.fish_audio_voice, "default");
   assert.equal(defaults.fish_audio_speed, "normal");
+  const visibleOutputKeys = (values) => SPEECH_SETTINGS_FIELDS
+    .filter(({ key, group }) => group === "output" && isSpeechSettingsFieldVisible(key, values))
+    .map(({ key }) => key);
+  for (const [provider, model] of [["deepseek", "deepseek_tts_model"], ["mimo", "mimo_model"], ["fish-audio", "fish_audio_model"]]) {
+    const values = { ...defaults, tts_provider: provider };
+    assert.deepEqual(visibleOutputKeys(values), ["deepseek_tts_enabled"]);
+    assert.deepEqual(visibleOutputKeys({ ...values, deepseek_tts_enabled: "true" }).slice(0, 3), ["deepseek_tts_enabled", "tts_provider", model]);
+  }
+});
 
+test("disabling read aloud saves only the switch and leaves provider drafts available", () => {
+  const items = [{ key: "mimo_api_key", configured: true }];
   const saved = flattenSpeechSettings([
-    { key: "tts_provider", value: "mimo" }, { key: "mimo_voice", value: "Mia" },
+    { key: "tts_provider", value: "mimo" }, { key: "deepseek_tts_enabled", value: "true" }, { key: "mimo_voice", value: "Mia" },
     { key: "mimo_speed", value: "slow" }, { key: "mimo_style", value: "Existing style" },
   ]);
-  const current = { ...saved, mimo_model: "mimo-v2.5-tts-voicedesign", mimo_style: "", auto_read_replies_default: "true" };
+  const current = { ...saved, mimo_model: "mimo-v2.5-tts-voicedesign", mimo_style: "" };
   assert.equal(isSpeechSettingsFieldVisible("mimo_voice", saved), true);
   assert.equal(isSpeechSettingsFieldVisible("mimo_voice", current), false);
   assert.equal(isSpeechSettingsFieldVisible("mimo_speed", current), true);
   assert.equal(isSpeechSettingsFieldVisible("mimo_style", current), true);
-  assert.equal(isSpeechSettingsFieldVisible("deepseek_tts_voice", defaults), true);
-  assert.equal(isSpeechSettingsFieldVisible("fish_audio_voice", { ...defaults, tts_provider: "fish-audio" }), true);
-  const plan = buildSpeechSettingsGroupSave(current, saved, [], "output");
-  assert.equal(plan.missingConnectionFields.size, 0);
+  const plan = buildSpeechSettingsGroupSave(current, saved, items, "output");
   assert.deepEqual(plan.patches.map(({ key, value }) => [key, value]), [
-    ["auto_read_replies_default", "true"], ["mimo_model", "mimo-v2.5-tts-voicedesign"], ["mimo_style", ""],
+    ["mimo_model", "mimo-v2.5-tts-voicedesign"], ["mimo_style", ""],
   ]);
   assert.equal(flattenSpeechSettings([{ key: "mimo_style", value: "" }]).mimo_style, "");
+
+  const disabled = { ...current, deepseek_tts_enabled: "false", tts_provider: "fish-audio", fish_audio_model: "invalid id", fish_audio_voice: "invalid" };
+  const disablePlan = buildSpeechSettingsGroupSave(disabled, saved, items, "output");
+  assert.deepEqual(disablePlan.patches.map(({ key, value }) => [key, value]), [["deepseek_tts_enabled", "false"]]);
+  assert.equal(disablePlan.missingConnectionFields.size, 0);
+  const nextSaved = { ...saved, deepseek_tts_enabled: "false" };
+  const merged = mergeSpeechSettingsDraft(disabled, saved, disablePlan.patches, nextSaved);
+  assert.deepEqual(merged, disabled);
+  assert.equal(buildSpeechSettingsGroupSave(merged, nextSaved, items, "output").patches.length, 0);
 });
 
 test("Fish Audio voice validation leaves other sections saveable and supports restoring the service default", () => {
   const voice = "a1b2c3d4e5f6a7b8a1b2c3d4e5f6a7b8";
-  const saved = { ...flattenSpeechSettings([]), tts_provider: "fish-audio" };
+  const saved = { ...flattenSpeechSettings([]), tts_provider: "fish-audio", deepseek_tts_enabled: "true" };
+  const items = [{ key: "fish_audio_api_key", configured: true }];
   const current = { ...saved, fish_audio_voice: voice, fish_audio_speed: "fast", max_recording_seconds: "180", charge_tts: "true" };
   const invalidVoice = { ...current, fish_audio_voice: "bad-voice" };
-  assert.deepEqual([...buildSpeechSettingsGroupSave(invalidVoice, saved, [], "output").missingConnectionFields], ["fish_audio_voice"]);
-  assert.equal(buildSpeechSettingsGroupSave(invalidVoice, saved, [], "input").missingConnectionFields.size, 0);
+  assert.deepEqual([...buildSpeechSettingsGroupSave(invalidVoice, saved, items, "output").missingConnectionFields], ["fish_audio_voice"]);
+  assert.equal(buildSpeechSettingsGroupSave(invalidVoice, saved, items, "input").missingConnectionFields.size, 0);
   assert.equal(buildSpeechSettingsGroupSave(invalidVoice, saved, [], "pricing").missingConnectionFields.size, 0);
 
-  const plan = buildSpeechSettingsGroupSave(current, saved, [], "output");
+  const plan = buildSpeechSettingsGroupSave(current, saved, items, "output");
   assert.deepEqual(plan.patches.map(({ key, value }) => [key, value]), [["fish_audio_voice", voice], ["fish_audio_speed", "fast"]]);
   assert.equal(plan.missingConnectionFields.size, 0);
   const nextSaved = { ...saved, fish_audio_voice: voice, fish_audio_speed: "fast" };
   const merged = mergeSpeechSettingsDraft(current, saved, plan.patches, nextSaved);
   assert.equal(merged.max_recording_seconds, "180");
   assert.equal(merged.charge_tts, "true");
-  assert.deepEqual(buildSpeechSettingsGroupSave({ ...nextSaved, fish_audio_voice: "" }, nextSaved, [], "output").patches, [
+  assert.deepEqual(buildSpeechSettingsGroupSave({ ...nextSaved, fish_audio_voice: "" }, nextSaved, items, "output").patches, [
     { namespace: "speech", key: "fish_audio_voice", value: "default" },
   ]);
 });

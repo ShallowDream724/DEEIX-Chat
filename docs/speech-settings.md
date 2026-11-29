@@ -2,19 +2,21 @@
 
 管理员在「管理 → 语音」统一选择全站语音输入来源：浏览器、豆包输入法、微信输入法或 DeepSeek。默认使用浏览器；普通用户不选择供应商，也不保存个人语音来源。朗读回复单独开启，默认关闭。
 
-管理员在「管理 → 语音 → 朗读回复」选择渠道、配置连接和模型，并设置全站默认自动朗读、音色，以及渠道支持的语速和风格。不同渠道各自保留一套默认声音设置。新用户跟随站点默认；已有个人选择继续有效。用户在「设置 → 聊天 → 朗读回复」可逐项覆盖，再切回跟随站点。密钥加密保存，已配置后留空保留原值。MiMo 与 Fish Audio 各自使用独立密钥。
+管理员在「管理 → 语音」打开「朗读回复」后，依次选择朗读渠道、默认模型，并设置连接、默认音色及渠道支持的语速和风格。关闭朗读并保存时仅提交总开关，各渠道原先保存的配置可以再次启用。用户在「设置 → 聊天 → 朗读回复」决定是否自动播放，也可覆盖站点的声音设置。密钥加密保存，已配置后留空保留原值。MiMo 与 Fish Audio 各自使用独立密钥。
 
 | 朗读渠道 | 管理员看到的模型 | 初始音色与可选项 |
 | --- | --- | --- |
-| DeepSeek | 官方地址显示「服务默认」。如果兼容网关支持 `model`，可在自定义地址下填写其模型 ID | 默认海星，可选暗潮 |
+| DeepSeek | 官方朗读接口未提供模型 ID，模型输入框只读。兼容网关支持 `model` 时可直接填写 | 默认海星，可选暗潮 |
 | MiMo | 默认 `mimo-v2.5-tts`，可填写其他兼容模型。声音设计版 `mimo-v2.5-tts-voicedesign` 使用文本描述，声音克隆版需要参考录音，当前朗读设置不接收录音 | 标准版默认冰糖，支持预设音色。声音设计版通过朗读风格描述声音 |
-| Fish Audio | 官方连接默认 `s2.1-pro-free`，可选择 `s2.1-pro`、`drama-3` 等付费模型。自定义兼容网关可填写自己的 ID | 初始使用服务默认音色。可选普通话、英语、日语常用音色或指定 32 位音色 ID；用户还可搜索公共音色库 |
+| Fish Audio | 默认 `s2.1-pro-free`。官方地址和兼容网关都可直接填写模型 ID | 初始由 Fish Audio 选择音色。可选普通话、英语、日语常用音色或指定 32 位音色 ID；用户还可搜索公共音色库 |
 
 Fish Audio 的三款常用音色均由 Fish Official 发布。普通话「语彤 Yutong」是吐字清晰的年轻女声，英语「Sarah」是适合旁白的柔和女声，日语「じん Jin」是适合叙述的温和男声。管理员可选其中任意一款作为站点默认，用户可以跟随站点或覆盖自己的选择。[语彤](https://fish.audio/m/74c6aba5cbf94a15bbdc547ffce5cb38/) · [Sarah](https://fish.audio/m/933563129e564b19a115bedd57b7406a/) · [Jin](https://fish.audio/app/m/d738c70d206149e69f8e3b6fc8af9d96/)
 
 Fish 语速分为较慢（0.85×）、标准（1.0×）和较快（1.2×）。自动朗读会在回复完成后开始，音频随合成进度流式播放。本站不向正文插入情绪标签，语气由模型自然处理；语言随文本识别，选择日语音色不会把原文翻译为日语。[流式合成](https://docs.fish.audio/features/realtime-streaming) · [语气控制](https://docs.fish.audio/developer-guide/core-features/emotions)
 
-接入 Fish Audio 时，在「管理 → 语音 → 朗读回复」选择 Fish Audio，保留官方地址和默认模型，填入 Fish API Key 并保存。模型和音色分别用请求头 `model` 和正文 `reference_id` 传给上游。官方接口对未知模型名会回落到付费模型，官方地址仅允许选择已知型号。供应商按输入文本的 UTF-8 字节计价，本站向用户收费仍遵从管理员的朗读费率与开关。[官方接口](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech) · [官方定价](https://docs.fish.audio/developer-guide/models-pricing/pricing-and-rate-limits)
+接入 Fish Audio 时，开启「朗读回复」，选择 Fish Audio，填入专用 API Key 并保存。要使用免费模型，模型 ID 填 `s2.1-pro-free`。本站将模型 ID 原样放入 `model` 请求头，指定的音色 ID 放入正文 `reference_id`。Fish 官方对无法识别的型号会回落到付费的 `s2.1-pro`。供应商按输入文本的 UTF-8 字节计价，本站向用户收费遵从管理员的朗读费率与开关。[官方接口](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech) · [官方定价](https://docs.fish.audio/developer-guide/models-pricing/pricing-and-rate-limits)
+
+合成请求由后端连接供应商。如果服务器需要代理才能访问 Fish Audio，在启动后端的进程环境中设置 `HTTPS_PROXY`，用 `NO_PROXY` 指定需要直连的服务。更改后重启后端；仅修改浏览器代理不会改变合成请求的出口。
 
 保存按钮沿用设置页的分组行为：仅在存在未保存修改的对应分块标题右侧显示，改回原值或成功保存后隐藏，失败保留修改供重试。计费只保存计费字段，不受输入/朗读的未配置草稿阻断；保存一组后保留其他组的草稿。输入或朗读新引用尚未保存的对侧连接时，只将必要的连接字段与本组变更原子提交，不连带保存对侧启用状态、录音上限或其他未提交内容。连接校验针对此次提交后的有效配置，不以其他未保存草稿阻断当前保存。
 
@@ -54,7 +56,7 @@ DeepSeek 官方当前没有合成语速参数，使用官方默认速度。官�
 | `input_provider` | `browser` | 全站唯一输入来源：`browser`、`doubao-ime`、`wetype`、`deepseek` |
 | `deepseek_tts_enabled` | `false` | 朗读总开关；保留旧持久键名以兼容升级，内部字段为 `TTSEnabled` |
 | `tts_provider` | `deepseek` | 朗读渠道：`deepseek`、`mimo`、`fish-audio` |
-| `auto_read_replies_default` | `false` | 全站自动朗读默认值；用户可明确开启、关闭或跟随站点 |
+| `auto_read_replies_default` | `false` | 兼容既有站点为「跟随站点」保存的自动朗读偏好。管理面板仅提供朗读总开关 |
 | `deepseek_tts_model` | 空 | 自定义兼容网关的朗读模型。DeepSeek 官方连接使用服务默认 |
 | `deepseek_tts_voice` | `stella` | DeepSeek 默认音色 |
 | `mimo_model` | `mimo-v2.5-tts` | MiMo 朗读模型 ID |

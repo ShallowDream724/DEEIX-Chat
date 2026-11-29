@@ -2,33 +2,28 @@ package speech
 
 import (
 	"net/url"
-	"slices"
 	"strings"
 )
 
 func IsOfficialDeepSeekURL(baseURL string) bool {
-	return isOfficialSpeechURL(baseURL, "api.deepseek.com")
-}
-
-func IsOfficialFishAudioURL(baseURL string) bool {
-	return isOfficialSpeechURL(baseURL, "api.fish.audio")
-}
-
-func isOfficialSpeechURL(baseURL, host string) bool {
 	baseURL = strings.TrimSpace(baseURL)
 	if baseURL == "" {
-		// The speech adapters use the provider's official endpoint by default.
+		// The adapter uses the official endpoint by default.
 		return true
 	}
 	parsed, err := url.Parse(baseURL)
-	return err == nil && strings.EqualFold(strings.TrimSuffix(parsed.Hostname(), "."), host)
+	return err == nil && strings.EqualFold(strings.TrimSuffix(parsed.Hostname(), "."), "api.deepseek.com")
 }
 
-// FishAudioTTSModels lists the model IDs accepted by the official Fish Audio API.
-func FishAudioTTSModels() []string {
-	return []string{"s2.1-pro-free", "s2.1-pro", "s2-pro", "drama-3", "s3-pro", "s1"}
-}
-
-func IsFishAudioTTSModel(model string) bool {
-	return slices.Contains(FishAudioTTSModels(), model)
+// ValidFishAudioModelID validates a model ID sent in the Fish Audio model header.
+func ValidFishAudioModelID(model string) bool {
+	if len(model) == 0 || len(model) > 256 {
+		return false
+	}
+	for i := 0; i < len(model); i++ {
+		if model[i] < '!' || model[i] > '~' {
+			return false
+		}
+	}
+	return true
 }

@@ -31,23 +31,22 @@ export const SPEECH_SETTINGS_FIELDS: readonly SpeechSettingsField[] = [
   { key: "deepseek_asr_api_key", type: "password", defaultValue: "", group: "input", subgroupKey: "asr", requiresOwnConnection: true },
   { key: "max_recording_seconds", type: "int", defaultValue: "120", group: "input" },
   { key: "max_concurrent_per_user", type: "int", defaultValue: "2", group: "input" },
-  { key: "tts_provider", type: "select", defaultValue: "deepseek", group: "output" },
   { key: "deepseek_tts_enabled", type: "bool", defaultValue: "false", group: "output" },
-  { key: "auto_read_replies_default", type: "bool", defaultValue: "false", group: "output" },
+  { key: "tts_provider", type: "select", defaultValue: "deepseek", group: "output" },
+  { key: "deepseek_tts_model", type: "string", defaultValue: "", group: "output", subgroupKey: "tts", outputProvider: "deepseek" },
   { key: "deepseek_tts_credentials_source", type: "select", defaultValue: "own", group: "output", subgroupKey: "tts" },
   { key: "deepseek_tts_base_url", type: "string", defaultValue: DEFAULT_DEEPSEEK_URL, group: "output", subgroupKey: "tts", requiresOwnConnection: true },
   { key: "deepseek_tts_api_key", type: "password", defaultValue: "", group: "output", subgroupKey: "tts", requiresOwnConnection: true },
-  { key: "deepseek_tts_model", type: "string", defaultValue: "", group: "output", subgroupKey: "tts", outputProvider: "deepseek" },
   { key: "deepseek_tts_voice", type: "select", defaultValue: "stella", group: "output", subgroupKey: "tts", outputProvider: "deepseek", options: ["stella", "tide"] },
+  { key: "mimo_model", type: "string", defaultValue: "mimo-v2.5-tts", group: "output", subgroupKey: "mimo", outputProvider: "mimo", useDefaultWhenBlank: true },
   { key: "mimo_base_url", type: "string", defaultValue: "https://api.xiaomimimo.com/v1", group: "output", subgroupKey: "mimo" },
   { key: "mimo_api_key", type: "password", defaultValue: "", group: "output", subgroupKey: "mimo" },
-  { key: "mimo_model", type: "string", defaultValue: "mimo-v2.5-tts", group: "output", subgroupKey: "mimo", outputProvider: "mimo", useDefaultWhenBlank: true },
   { key: "mimo_voice", type: "select", defaultValue: "冰糖", group: "output", subgroupKey: "mimo", outputProvider: "mimo", options: ["冰糖", "茉莉", "苏打", "白桦", "Mia", "Chloe", "Milo", "Dean"] },
   { key: "mimo_speed", type: "select", defaultValue: "fast", group: "output", subgroupKey: "mimo", outputProvider: "mimo", options: SPEED_OPTIONS },
   { key: "mimo_style", type: "textarea", defaultValue: DEFAULT_MIMO_STYLE, group: "output", subgroupKey: "mimo", outputProvider: "mimo" },
+  { key: "fish_audio_model", type: "string", defaultValue: DEFAULT_FISH_AUDIO_MODEL, group: "output", subgroupKey: "fish-audio", outputProvider: "fish-audio", useDefaultWhenBlank: true },
   { key: "fish_audio_base_url", type: "string", defaultValue: "https://api.fish.audio", group: "output", subgroupKey: "fish-audio" },
   { key: "fish_audio_api_key", type: "password", defaultValue: "", group: "output", subgroupKey: "fish-audio" },
-  { key: "fish_audio_model", type: "string", defaultValue: DEFAULT_FISH_AUDIO_MODEL, group: "output", subgroupKey: "fish-audio", outputProvider: "fish-audio", useDefaultWhenBlank: true },
   { key: "fish_audio_voice", type: "string", defaultValue: "default", group: "output", subgroupKey: "fish-audio", outputProvider: "fish-audio", useDefaultWhenBlank: true },
   { key: "fish_audio_speed", type: "select", defaultValue: "normal", group: "output", subgroupKey: "fish-audio", outputProvider: "fish-audio", options: SPEED_OPTIONS },
   { key: "charge_asr", type: "bool", defaultValue: "false", group: "pricing" },
@@ -102,7 +101,7 @@ export function deepSeekTTSUsesOfficialEndpoint(values: Record<string, string>):
 
 function validFishAudioModel(values: Record<string, string>): boolean {
   const model = values.fish_audio_model?.trim() || DEFAULT_FISH_AUDIO_MODEL;
-  return !fishAudioUsesOfficialEndpoint(values) || FISH_AUDIO_MODELS.some((option) => option === model);
+  return /^[!-~]{1,256}$/.test(model);
 }
 
 export function canReuseSpeechConnection(role: SpeechRole, values: Record<string, string>, items: readonly SettingItem[]): boolean {
@@ -135,15 +134,16 @@ export function changeSpeechSetting(
 export function isSpeechSettingsFieldVisible(key: string, values: Record<string, string>): boolean {
   const field = SPEECH_SETTINGS_FIELDS.find((field) => field.key === key);
   if (!field) return false;
+  if (field.group === "output" && key !== "deepseek_tts_enabled" && values.deepseek_tts_enabled !== "true") return false;
   if (field.outputProvider) {
     return values.tts_provider === field.outputProvider && (key !== "mimo_voice" || values.mimo_model?.trim() !== "mimo-v2.5-tts-voicedesign");
   }
   const subgroup = field.subgroupKey;
   if (subgroup === "asr" || subgroup === "tts") {
-    const enabled = subgroup === "asr" ? values.input_provider === "deepseek" : values.deepseek_tts_enabled === "true" && values.tts_provider === "deepseek";
+    const enabled = subgroup === "asr" ? values.input_provider === "deepseek" : values.tts_provider === "deepseek";
     return enabled && (!field.requiresOwnConnection || values[speechCredentialsSourceKey(subgroup)] === "own");
   }
-  if (subgroup) return values.deepseek_tts_enabled === "true" && values.tts_provider === subgroup;
+  if (subgroup) return values.tts_provider === subgroup;
   if (key === "charge_asr") return Boolean(values.input_provider) && values.input_provider !== "browser";
   if (key === "asr_cny_per_hour") return values.input_provider !== "browser" && Boolean(values.input_provider) && values.charge_asr === "true";
   if (key === "tts_cny_per_10000_characters") return values.charge_tts === "true";
@@ -198,6 +198,9 @@ export function buildSpeechSettingsGroupSave(
   current: Record<string, string>, saved: Record<string, string>, items: readonly SettingItem[], group: SpeechSettingsGroup,
 ) {
   const dirty = buildSpeechSettingsPatch(current, saved);
+  if (group === "output" && current.deepseek_tts_enabled !== "true") {
+    return { patches: dirty.filter(({ key }) => key === "deepseek_tts_enabled"), missingConnectionFields: new Set<string>() };
+  }
   const groupKeys = new Set(SPEECH_SETTINGS_FIELDS.filter((field) => field.group === group).map((field) => field.key));
   const patches = dirty.filter((item) => groupKeys.has(item.key));
   if (group === "pricing" || patches.length === 0) return { patches, missingConnectionFields: new Set<string>() };
@@ -215,7 +218,7 @@ export function buildSpeechSettingsGroupSave(
     }
   }
   const missingConnectionFields = new Set(speechSettingsMissingConnectionFields(effective, items));
-  if (patches.some(({ key }) => key === "fish_audio_base_url" || key === "fish_audio_model") && !validFishAudioModel(effective)) {
+  if (patches.some(({ key }) => key === "fish_audio_model") && !validFishAudioModel(effective)) {
     missingConnectionFields.add("fish_audio_model");
   }
   const fishVoice = patches.find(({ key }) => key === "fish_audio_voice")?.value.trim();

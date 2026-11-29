@@ -4,19 +4,16 @@ import (
 	"context"
 	"strconv"
 	"strings"
-
-	domainspeech "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/speech"
 )
 
 func (s *Service) validateSpeechConfiguration(ctx context.Context, patches []PatchItem) error {
 	relevant := false
-	fishConnectionTouched := false
 	for _, p := range patches {
 		if p.Namespace != "speech" {
 			continue
 		}
 		relevant = true
-		fishConnectionTouched = fishConnectionTouched || p.Key == "fish_audio_model" || p.Key == "fish_audio_base_url"
+		break
 	}
 	if !relevant {
 		return nil
@@ -40,12 +37,6 @@ func (s *Service) validateSpeechConfiguration(ctx context.Context, patches []Pat
 		ttsProvider = "deepseek"
 	}
 	ttsEnabled, _ := strconv.ParseBool(value("deepseek_tts_enabled"))
-	fishModel := value("fish_audio_model")
-	if (fishConnectionTouched || ttsEnabled && ttsProvider == "fish-audio") &&
-		domainspeech.IsOfficialFishAudioURL(value("fish_audio_base_url")) &&
-		fishModel != "" && !domainspeech.IsFishAudioTTSModel(fishModel) {
-		return settingValidationForKey("speech", "fish_audio_model", settingRule("enum", strings.Join(domainspeech.FishAudioTTSModels(), ",")))
-	}
 	if ttsEnabled {
 		var key string
 		switch ttsProvider {

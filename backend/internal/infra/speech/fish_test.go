@@ -85,7 +85,7 @@ func TestFishAudioRequestAndStreamingWAV(t *testing.T) {
 	}
 }
 
-func TestFishAudioDefaultsAndOfficialModelValidation(t *testing.T) {
+func TestFishAudioDefaults(t *testing.T) {
 	var requests int
 	audio := &mimoTrackedBody{Reader: bytes.NewReader([]byte{1, 2})}
 	client := &http.Client{Transport: mimoTestTransport(func(r *http.Request) (*http.Response, error) {
@@ -114,9 +114,37 @@ func TestFishAudioDefaultsAndOfficialModelValidation(t *testing.T) {
 	if _, _, err := provider.Synthesize(context.Background(), domain.Synthesis{Text: "测试", Voice: "bad-voice"}); !errors.Is(err, domain.ErrInvalid) || requests != 1 {
 		t.Fatalf("invalid voice reached upstream: %d requests, error %v", requests, err)
 	}
-	bad := NewFishAudio(ProviderConfig{BaseURL: "https://API.fish.audio./v1/", APIKey: "test-only", Model: "s2.1-pro-fre"}, client)
-	if _, _, err := bad.Synthesize(context.Background(), domain.Synthesis{Text: "测试"}); !errors.Is(err, domain.ErrInvalid) || requests != 1 {
-		t.Fatalf("unknown official model reached upstream: %d requests, error %v", requests, err)
+}
+
+func TestFishAudioModelHeader(t *testing.T) {
+	const model = "Future/Voice-TTS:preview"
+	var requests int
+	client := &http.Client{Transport: mimoTestTransport(func(r *http.Request) (*http.Response, error) {
+		requests++
+		if r.URL.Host != "api.fish.audio" || r.Header.Get("model") != model {
+			t.Errorf("unexpected host %q or model %q", r.URL.Host, r.Header.Get("model"))
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewReader([]byte{1, 2})),
+			Header:     http.Header{"Content-Type": {"audio/pcm"}},
+		}, nil
+	})}
+	provider := NewFishAudio(ProviderConfig{APIKey: "test-only", Model: model}, client)
+	stream, _, err := provider.Synthesize(t.Context(), domain.Synthesis{Text: "测试"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stream.Close()
+	if requests != 1 {
+		t.Fatalf("got %d requests, want 1", requests)
+	}
+	for _, invalidModel := range []string{"model id", "model\r\nid", "模型", strings.Repeat("a", 257)} {
+		provider := NewFishAudio(ProviderConfig{APIKey: "test-only", Model: invalidModel}, client)
+		_, _, err := provider.Synthesize(t.Context(), domain.Synthesis{Text: "测试"})
+		if !errors.Is(err, domain.ErrInvalid) || requests != 1 {
+			t.Errorf("invalid model %q reached upstream: %d requests, error %v", invalidModel, requests, err)
+		}
 	}
 }
 

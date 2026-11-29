@@ -35,7 +35,7 @@ func speechSettingSpecs() []settingSpec {
 		}},
 		{Namespace: "speech", Key: "fish_audio_base_url", ValueType: "string", Default: config.DefaultFishAudioBaseURL, Description: "Fish Audio 朗读回复服务地址", Validate: validateSpeechBaseURL, Apply: applyField(func(c *config.Config) *string { return &c.Speech.FishAudioBaseURL }, trimmedText)},
 		{Namespace: "speech", Key: "fish_audio_api_key", ValueType: "string", Default: "", Description: "Fish Audio 朗读回复 API Key", Sensitive: true, Validate: maxLength(4096), Apply: applyField(func(c *config.Config) *string { return &c.Speech.FishAudioAPIKey }, trimmedText)},
-		{Namespace: "speech", Key: "fish_audio_model", ValueType: "string", Default: config.DefaultFishAudioTTSModel, Description: "Fish Audio 朗读回复模型 ID", Validate: speechIdentifier(true), Apply: applyField(func(c *config.Config) *string { return &c.Speech.FishAudioModel }, trimmedText)},
+		{Namespace: "speech", Key: "fish_audio_model", ValueType: "string", Default: config.DefaultFishAudioTTSModel, Description: "Fish Audio 朗读回复模型 ID", Validate: validateFishAudioModel, Apply: applyField(func(c *config.Config) *string { return &c.Speech.FishAudioModel }, trimmedText)},
 		{Namespace: "speech", Key: "fish_audio_voice", ValueType: "string", Default: domainspeech.DefaultFishAudioTTSVoice, Description: "Fish Audio 默认朗读音色", Validate: validateFishAudioTTSVoice, Apply: func(c *config.Config, value string) {
 			c.Speech.FishAudioVoice = strings.ToLower(strings.TrimSpace(value))
 		}},
@@ -83,6 +83,13 @@ func validateFishAudioTTSVoice(value, _ string) error {
 		return nil
 	}
 	return settingRule("fish_audio_voice_id", "")
+}
+
+func validateFishAudioModel(value, _ string) error {
+	if !domainspeech.ValidFishAudioModelID(value) {
+		return settingRule("invalid", "")
+	}
+	return nil
 }
 
 func validateMiMoTTSModel(value, key string) error {

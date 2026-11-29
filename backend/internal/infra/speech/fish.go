@@ -110,9 +110,8 @@ func (f *FishAudio) Synthesize(ctx context.Context, in domain.Synthesis) (io.Rea
 	if strings.TrimSpace(f.cfg.APIKey) == "" {
 		return nil, "", domain.ErrUnavailable
 	}
-	// Fish Audio silently switches unrecognized models to the paid default.
-	if domain.IsOfficialFishAudioURL(f.cfg.BaseURL) && !domain.IsFishAudioTTSModel(f.cfg.Model) {
-		return nil, "", fmt.Errorf("%w: unsupported Fish Audio model", domain.ErrInvalid)
+	if !domain.ValidFishAudioModelID(f.cfg.Model) {
+		return nil, "", fmt.Errorf("%w: invalid Fish Audio model ID", domain.ErrInvalid)
 	}
 	if (in.Format != "" && in.Format != "wav") || in.Style != "" ||
 		strings.TrimSpace(in.Text) == "" || !utf8.ValidString(in.Text) || len(in.Text) > fishMaxTextBytes {
