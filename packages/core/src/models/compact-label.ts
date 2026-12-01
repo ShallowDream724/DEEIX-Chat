@@ -1,14 +1,18 @@
-/** A UI alias and a catalog title are optional. The ID stays untouched for routing. */
 export interface CompactModelInput {
   id: string;
   name?: string | null;
-  alias?: string | null;
 }
 
-const LIMIT = 22;
+const routePattern = /^(?:~?([a-z0-9][a-z0-9._-]*)\/)?([a-z0-9][a-z0-9._-]*)((?::[a-z0-9][a-z0-9._-]*)*)$/i;
 const familyPattern = /^(GPT|Claude|Gemini|DeepSeek|Qwen|Llama|Mistral|Grok)(?=[\s_.-]|\d|$)[\s_.-]*/i;
+const modelVersion = /^(?:v?\d+(?:[.-]\d+)*[a-z]?|r\d+[a-z\d]*)$/i;
+const modelDescriptors = /^(?:opus|sonnet|haiku|fable|sol|terra|luna|astra|pro|flash|lite|mini|nano|medium|small|large|turbo|max|plus|prime|omni|codex|audio|image|vision|chat|coder|next|preview|experimental|exp|instruct|batch|free|latest|reasoning|thinking|instant|oss|vl|a?\d+(?:\.\d+)?[btkm]|\d{4}(?:-\d{2}-\d{2})?|\d{2}-\d{2})$/i;
+const catalogVendorNames = new Map([
+  ["cognitivecomputations", "venice"], ["ibm-granite", "ibm"], ["liquid", "liquidai"], ["meta-llama", "meta"],
+  ["mistralai", "mistral"], ["nousresearch", "nous"], ["ricursiveai", "ricursive"], ["tngtech", "tng"], ["x-ai", "spacexsi"],
+]);
 const shortWords: Record<string, string> = {
-  contributor: "Contr.", experimental: "Exp", instruct: "Inst", preview: "Prev",
+  contributor: "Contrib", experimental: "Exp", instruct: "Inst", preview: "Prev",
   reasoning: "Rsn", thinking: "Think",
 };
 
@@ -16,31 +20,8 @@ function key(value: string): string {
   return value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
 }
 
-// Approximate display columns across native/web fonts without requiring Intl.Segmenter.
-function width(char: string): number {
-  if (/[\p{Mark}\u200d]/u.test(char)) return 0;
-  return /[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Extended_Pictographic}\u3000-\u303f\uff01-\uff60]/u.test(char) ? 2 : 1;
-}
-
-function columns(value: string): number {
-  return Array.from(value).reduce((total, char) => total + width(char), 0);
-}
-
-function take(chars: string[], limit: number): string[] {
-  let used = 0;
-  for (let i = 0; i < chars.length; i++) {
-    used += width(chars[i]);
-    if (used > limit) return chars.slice(0, i);
-  }
-  return chars;
-}
-
-function fit(value: string, limit = LIMIT): string {
-  if (columns(value) <= limit) return value;
-  const chars = Array.from(value);
-  const tail = take([...chars].reverse(), Math.floor((limit - 1) / 2)).reverse().join("").trimStart();
-  const head = take(chars, limit - 1 - columns(tail)).join("").trimEnd();
-  return `${head}…${tail}`;
+function catalogKey(value: string): string {
+  return key(value).replace(/[^a-z0-9]/g, "");
 }
 
 function humanToken(word: string): string {
@@ -51,45 +32,43 @@ function humanToken(word: string): string {
 }
 
 function words(value: string): string[] {
-  // Treat release dates as one token, including the month-year format used by Cohere.
+  // Keep release dates and their month-year or month-day forms together.
   return (value.match(/\d{4}-\d{2}-\d{2}|\d{2}-\d{4}|\d{2}-\d{2}|[^\s_()[\]-]+/gu) ?? []).map(humanToken);
 }
 
-function fitWords(tokens: string[]): string {
-  const title = tokens.join(" ");
-  if (columns(title) <= LIMIT) return title;
-  let text = title.replace(/\bCustom Tools\b/gi, "Tools").replace(/\b[a-z]+\b/gi, word =>
-    Object.hasOwn(shortWords, key(word)) ? shortWords[key(word)] : word);
-  if (columns(text) <= LIMIT) return text;
-  // Pack a product and its generation together before shortening any names (Nemotron3.5).
-  text = text.replace(/^([A-Za-z]+) (?=\d)/, "$1");
-  const excess = columns(text) - LIMIT;
-  if (excess <= 0) return text;
-  // Shorten at most one long word. Leave tiers, flags, dates and parameter sizes legible.
-  const longest = (text.match(/[A-Za-z]{5,}/g) ?? [])
-    .filter(word => !/^(latest|batch|flash|fable|astra|terra|sonnet|haiku|instruct|preview)$/i.test(word))
-    .sort((a, b) => b.length - a.length)[0];
-  if (longest && longest.length - excess >= 3) {
-    return text.replace(longest, `${longest.slice(0, longest.length - excess - 1)}.`);
+function wrappedCatalogTitle(name: string, provider: string, slug: string): string | undefined {
+  if (!provider) return;
+  const [wrapper, title] = name.match(/^([^:]+):\s+([a-z\d_.:+() /-]+)$/i)?.slice(1) ?? [];
+  const vendor = catalogKey(wrapper ?? "");
+  const route = catalogKey(slug);
+  if (title && (vendor === catalogKey(provider) || vendor === catalogVendorNames.get(provider))) {
+    const product = catalogKey(words(title)[0] ?? "");
+    if (product && route.startsWith(product)) return title;
+    // Some catalog titles use a product name that is different from the route's product.
+    if ((provider === "google" && /^gemini-/.test(slug) && /^Nano Banana\b/.test(title)) ||
+        (provider === "cognitivecomputations" && slug.endsWith("-venice-edition") && title === "Uncensored") ||
+        (provider === "deepseek" && route.startsWith(`deepseek${product}`) && /^R\d/.test(title)) ||
+        (provider === "mistralai" && slug === "mistral-saba" && title === "Saba") ||
+        (provider === "sao10k" && slug.startsWith("l3-") && /^Llama 3\b/.test(title))) return title;
   }
-  return fit(text);
 }
 
-function makeLabel(model: CompactModelInput) {
-  const id = model.id.trim();
-  const leaf = id.split("/").pop() ?? id;
-  const [slug, ...routeVariants] = leaf.split(":");
-  const raw = model.name?.trim();
-  const catalogName = raw && raw !== id ? raw : slug;
-  const title = catalogName.replace(/^.{1,60}?:\s+/u, "").trim();
-  // Catalog image entries put the alternate technical name in parentheses after the product name.
+function isKnownModelName(name: string): boolean {
+  const family = name.match(familyPattern)?.[0];
+  if (!family || !/^[a-z\d_.+() -]+$/i.test(name)) return false;
+  const tokens = words(name.slice(family.length));
+  return tokens.some(token => modelVersion.test(token) || /^latest$/i.test(token)) &&
+    tokens.every(token => modelVersion.test(token) || modelDescriptors.test(token));
+}
+
+function catalogLabel(title: string, slug: string, variants: string): { label: string; family: string } {
   const display = title.replace(/\s+\(Gemini\b([^()]*)\)/i, (_, technicalName: string) =>
     /\bpreview\b/i.test(technicalName) ? " Preview" : "").replace(/\(older (v\d+)\)/i, "$1");
-  const matchedFamily = key(display.match(familyPattern)?.[1] ?? "");
+  const matchedFamily = display.match(familyPattern)?.[1]?.toLowerCase() ?? "";
   const family = matchedFamily === "gpt" ? "GPT" : matchedFamily === "deepseek" ? "DeepSeek" : humanToken(matchedFamily);
   let body = family ? display.replace(familyPattern, "") || family : display;
   if (family) {
-    // 6-2-Sol and Sonnet-4-6 are version notations. A dated snapshot like 06-05 is separate.
+    // 6-2-Sol and Sonnet-4-6 are versions. A dated snapshot such as 06-05 is separate.
     body = body.replace(/^(\D*?)(\d)-(\d{1,2})(?=[\s_-]|$)/i, "$1$2.$3");
     body = body.replace(/^(Opus|Sonnet|Haiku|Fable|Sol|Terra|Luna|Astra|Pro|Flash)[ -]+(\d+(?:\.\d+)*)(?=[\s_-]|$)/i, "$2 $1");
   }
@@ -99,37 +78,62 @@ function makeLabel(model: CompactModelInput) {
       tokens.slice(1).every(token => /^(?:batch|free|\d{4}(?:-\d{2}-\d{2})?)$/i.test(token))) {
     tokens.unshift(family);
   }
-  // Some providers publish the channel, context or snapshot only in the route ID.
-  const routeDetails = slug.match(/(?:^|-)(\d{4}-\d{2}-\d{2}|\d{8}|\d{2}-\d{4}|\d{4}|\d{2}-\d{2}|\d+[km]|(?:budget|context)-\d+[km]?|preview|thinking|reasoning|latest)(?=-|$)/gi) ?? [];
-  const qualifiers = [...routeDetails.map(token => token.replace(/^-/, "")), ...routeVariants];
-  for (const qualifier of qualifiers) {
-    const fingerprint = key(qualifier).replace(/-/g, "");
+  // Some catalog titles omit the channel, context window or snapshot carried by the route.
+  const routeDetails = slug.match(/(?:^|-)(?:\d{4}-\d{2}-\d{2}|\d{8}|\d{2}-\d{4}|\d{4}|\d{2}-\d{2}|\d+[km]|(?:budget|context)-\d+[km]?|preview|thinking|reasoning|latest)(?=-|$)/gi) ?? [];
+  for (const qualifier of [...routeDetails.map(token => token.replace(/^-/, "")), ...variants.split(":").slice(1)]) {
+    const fingerprint = catalogKey(qualifier);
     const present = tokens.some(token => {
-      const known = key(token).replace(/-/g, "");
+      const known = catalogKey(token);
       return known === fingerprint || (/^\d{4}$/.test(fingerprint) && /^(v\d{4}|\d{8})$/.test(known) && known.endsWith(fingerprint));
     });
-    if (fingerprint && !present) {
-      for (const token of words(qualifier)) {
-        if (!tokens.some(existing => key(existing) === key(token))) tokens.push(token);
-      }
+    if (present) continue;
+    for (const token of words(qualifier)) {
+      if (!tokens.some(existing => key(existing) === key(token))) tokens.push(token);
     }
   }
-  const alias = model.alias?.trim();
-  const provider = id.includes("/") ? id.split("/")[0].replace(/^~/, "") : "";
-  return { id, label: alias ? fit(alias) : fitWords(tokens) || "Model", alias: Boolean(alias), family, slug, provider };
+  const label = tokens.map(token => Object.hasOwn(shortWords, key(token)) ? shortWords[key(token)] : token)
+    .join(" ").replace(/\bCustom Tools\b/gi, "Tools");
+  return { label, family };
+}
+
+function makeLabel({ id, name }: CompactModelInput) {
+  const raw = name?.trim();
+  const trimmedId = id.trim();
+  const [, namespace = "", slug = "", variants = ""] = trimmedId.match(routePattern) ?? [];
+  const provider = namespace.toLowerCase();
+  const display = raw || trimmedId;
+  const hasDisplayName = display !== trimmedId;
+  const wrapped = wrappedCatalogTitle(display, provider, slug);
+  const standalone = isKnownModelName(display);
+  const routeMatchesDisplay = Boolean(slug) &&
+    (catalogKey(display) === catalogKey(slug) || catalogKey(display) === catalogKey(slug + variants));
+  const routeIsName = !hasDisplayName && (Boolean(provider) || isKnownModelName(slug));
+  const title = wrapped || (standalone ? display : routeIsName ? slug : "");
+  if (!title) return { id, provider, custom: hasDisplayName, family: "", label: display };
+  const useRouteDetails = Boolean(wrapped) || routeIsName || routeMatchesDisplay;
+  const normalized = catalogLabel(title, useRouteDetails ? slug : "", useRouteDetails ? variants : "");
+  return { id, provider, custom: false, ...normalized, label: normalized.label || display };
 }
 
 type Entry = ReturnType<typeof makeLabel>;
 
-function withHint(label: string, hint: string): string {
-  const tail = fit(hint, 9);
-  return `${fit(label, LIMIT - columns(tail) - 3)} · ${tail}`;
+function distinctLabel(entry: Entry, used: Set<string>): string {
+  const { label, family, provider, id } = entry;
+  const hints = [
+    family && !key(label).startsWith(`${key(family)} `) ? `${family} ${label}` : "",
+    provider ? `${label} ${provider}` : "",
+    `${label} ${id}`,
+  ];
+  const hint = hints.find(candidate => candidate && !used.has(key(candidate)));
+  if (hint) return hint;
+
+  // Every route hint can already be a title, including IDs that differ only by case.
+  let suffix = 2;
+  while (used.has(key(`${label} ${id} ${suffix}`))) suffix++;
+  return `${label} ${id} ${suffix}`;
 }
 
-/**
- * Derive labels for the complete selector catalog before filtering or sorting.
- * Each distinct ID has a distinct label (case-insensitively); results follow input order.
- */
+/** Derive labels for the complete selector catalog before filtering or sorting. Results follow input order. */
 export function compactModelLabels(models: readonly CompactModelInput[]): string[] {
   const entries = models.map(makeLabel);
   const groups = new Map<string, Entry[]>();
@@ -139,41 +143,19 @@ export function compactModelLabels(models: readonly CompactModelInput[]): string
     if (group) group.push(entry);
     else groups.set(groupKey, [entry]);
   }
+  // Reserve natural titles before generating hints for collisions.
   const used = new Set(groups.keys());
   const labels = new Map<Entry, string>();
-  // Reserve every natural label first so a generated label cannot steal another row's name.
   for (const groupKey of [...groups.keys()].sort()) {
-    const group = groups.get(groupKey) ?? [];
-    if (group.length <= 1) continue;
-    group.sort((a, b) => Number(b.alias) - Number(a.alias) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    const hints = group.map(entry => [...new Set([entry.family, ...words(entry.slug), entry.provider].filter(Boolean))]);
-    const owners = new Map<string, Set<string>>();
-    for (let i = 0; i < group.length; i++) {
-      for (const hint of hints[i]) {
-        const ids = owners.get(key(hint)) ?? new Set<string>();
-        ids.add(group[i].id);
-        owners.set(key(hint), ids);
-      }
-    }
+    const group = groups.get(groupKey);
+    if (!group || group.length < 2) continue;
+    group.sort((a, b) => Number(b.custom) - Number(a.custom) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const resolved = new Map<string, string>();
-    let ordinal = 2;
-    for (let i = 0; i < group.length; i++) {
-      const entry = group[i];
+    for (const entry of group) {
       let label = resolved.get(entry.id);
       if (label === undefined) {
-        label = entry.label;
-        if (resolved.size > 0) {
-          for (const hint of hints[i]) {
-            if (owners.get(key(hint))?.size !== 1 || key(entry.label).includes(key(hint))) continue;
-            const candidate = hint === entry.family ? fitWords([hint, ...entry.label.split(" ")]) : withHint(entry.label, hint);
-            if (!used.has(key(candidate))) {
-              label = candidate;
-              break;
-            }
-          }
-          while (used.has(key(label))) label = withHint(entry.label, `#${ordinal++}`);
-          used.add(key(label));
-        }
+        label = resolved.size === 0 ? entry.label : distinctLabel(entry, used);
+        used.add(key(label));
         resolved.set(entry.id, label);
       }
       labels.set(entry, label);
