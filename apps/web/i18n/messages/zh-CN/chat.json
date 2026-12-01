@@ -391,6 +391,21 @@
     "uploadSignInRequired": "未登录，无法上传文件。",
     "dropTitle": "松开以添加附件",
     "duplicateReused": "检测到文件重复，已复用",
+    "nativeSupport": {
+      "none": "所选模型不支持原生 {types} 输入",
+      "partial": "部分渠道不支持原生 {types} 输入",
+      "mixed": "上传附件的原生支持受限",
+      "mixedNone": "所选模型不支持部分附件的原生输入（{types}）。",
+      "mixedPartial": "另一些附件仅在部分渠道支持原生输入（{types}）。",
+      "parsedFallback": "缺少原生支持时，{types} 需要先由站内解析。",
+      "mediaRequiresSupport": "发送 {types} 需要支持对应格式的渠道。",
+      "types": {
+        "pdf": "PDF",
+        "document": "文档",
+        "audio": "音频",
+        "video": "视频"
+      }
+    },
     "partialUploadFailed": "部分文件上传失败",
     "retryFailedFiles": "请重试失败的文件。",
     "retryLater": "请稍后重试。",

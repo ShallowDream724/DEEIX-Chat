@@ -1,6 +1,6 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useFormatter, useTranslations } from "next-intl";
 import * as React from "react";
 import { toast } from "sonner";
 import type {
@@ -64,6 +64,7 @@ export function useChatAttachments({
   temporary?: boolean;
 }) {
   const t = useTranslations("chat.attachments");
+  const format = useFormatter();
   const resolveErrorMessage = useLocalizedErrorMessage();
   const authSession = useOptionalAuthSession();
   const thumbnailScope = authSession?.user ? thumbnailScopeForUser(authSession.user.id) : undefined;
@@ -76,13 +77,17 @@ export function useChatAttachments({
   const activeUploadKeysRef = React.useRef(new Set<string>());
   const mountedRef = React.useRef(true);
   const currentConversationKeyRef = React.useRef(conversationKey);
+  const nativeUploadScopeKey = model && !temporary ? JSON.stringify([conversationKey, model, authSession?.user?.id]) : "";
+  const nativeUploadScopeRef = React.useRef<{ key: string; batches: string[][] }>({ key: nativeUploadScopeKey, batches: [] });
   const uploadingAttachments = uploadingByKey[conversationKey] ?? [];
   const uploading = uploadingAttachments.length > 0;
   const {
     eligibleFileIDs: nativeEligibleFileIDs,
     badgeFileIDs: nativeBadgeFileIDs,
+    files: nativeReadinessFiles,
     issues: nativeInputIssues,
     pending: nativeReadinessPending,
+    unavailable: nativeReadinessUnavailable,
     maxFilesPerMessage: channelMaxFiles,
   } = useChatNativeReadiness({
     attachments,
@@ -197,6 +202,53 @@ export function useChatAttachments({
     currentConversationKeyRef.current = conversationKey;
   }, [conversationKey]);
 
+  React.useLayoutEffect(() => {
+    if (nativeUploadScopeRef.current.key !== nativeUploadScopeKey) {
+      nativeUploadScopeRef.current = { key: nativeUploadScopeKey, batches: [] };
+    }
+  }, [nativeUploadScopeKey]);
+
+  React.useEffect(() => {
+    const scope = nativeUploadScopeRef.current;
+    if (scope.batches.length === 0) return;
+    const attachedIDs = new Set(attachments.map((item) => item.fileID));
+    const batches = scope.batches.map((batch) => batch.filter((id) => attachedIDs.has(id))).filter((batch) => batch.length > 0);
+    if (!nativeReadinessFiles && !nativeReadinessUnavailable) {
+      scope.batches = batches;
+      return;
+    }
+    scope.batches = [];
+    if (!nativeReadinessFiles) return;
+
+    const filesByID = new Map(nativeReadinessFiles.map((file) => [file.fileID, file]));
+    for (const batch of batches) {
+      const unsupported = new Set<string>();
+      const partiallySupported = new Set<string>();
+      const parsed = new Set<string>();
+      const media = new Set<string>();
+      for (const id of batch) {
+        const file = filesByID.get(id);
+        if (!file?.nativeSupport || !file.nativeFileType) continue;
+        const label = t(`nativeSupport.types.${file.nativeFileType}`);
+        (file.nativeSupport === "none" ? unsupported : partiallySupported).add(label);
+        (file.nativeFileType === "audio" || file.nativeFileType === "video" ? media : parsed).add(label);
+      }
+      const mixed = unsupported.size > 0 && partiallySupported.size > 0;
+      if (unsupported.size === 0 && partiallySupported.size === 0) continue;
+      const title = mixed ? t("nativeSupport.mixed") : unsupported.size > 0
+        ? t("nativeSupport.none", { types: format.list([...unsupported]) })
+        : t("nativeSupport.partial", { types: format.list([...partiallySupported]) });
+      const description = [];
+      if (mixed) {
+        description.push(t("nativeSupport.mixedNone", { types: format.list([...unsupported]) }));
+        description.push(t("nativeSupport.mixedPartial", { types: format.list([...partiallySupported]) }));
+      }
+      if (parsed.size > 0) description.push(t("nativeSupport.parsedFallback", { types: format.list([...parsed]) }));
+      if (media.size > 0) description.push(t("nativeSupport.mediaRequiresSupport", { types: format.list([...media]) }));
+      toast.warning(title, { description: description.join(" ") });
+    }
+  }, [attachments, format, nativeReadinessFiles, nativeReadinessUnavailable, t]);
+
   React.useEffect(() => {
     const previous = previousAttachmentsRef.current;
     const currentPreviewURLs = new Map(attachments.map((item) => [item.fileID, item.previewURL]));
@@ -245,6 +297,7 @@ export function useChatAttachments({
         return [];
       }
       const targetConversationKey = conversationKey;
+      const nativeUploadScope = nativeUploadScopeRef.current;
       activeUploadKeysRef.current.add(targetConversationKey);
       const controller = new AbortController();
       const uploadSessionID = readSessionID();
@@ -375,6 +428,9 @@ export function useChatAttachments({
             existingIDs.add(item.fileID);
             return true;
           });
+          if (nativeUploadScopeKey && nativeUploadScope.key === nativeUploadScopeKey && nativeUploadScopeRef.current === nativeUploadScope && accepted.length > 0) {
+            nativeUploadScope.batches.push(accepted.map((item) => item.fileID));
+          }
           appendAttachmentsForKey(targetConversationKey, accepted);
           if (currentConversationKeyRef.current !== targetConversationKey) {
             releaseAttachments(accepted);
@@ -423,6 +479,7 @@ export function useChatAttachments({
       appendAttachmentsForKey,
       chatFilePolicy,
       conversationKey,
+      nativeUploadScopeKey,
       releaseAttachments,
       resolveErrorMessage,
       t,

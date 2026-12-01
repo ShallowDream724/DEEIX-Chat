@@ -391,6 +391,21 @@
     "uploadSignInRequired": "Sign in before uploading files.",
     "dropTitle": "Drop files to attach",
     "duplicateReused": "Duplicate file detected and reused",
+    "nativeSupport": {
+      "none": "The selected model lacks native support for the uploaded {types}",
+      "partial": "Some channels lack native support for the uploaded {types}",
+      "mixed": "Limited native support for uploaded files",
+      "mixedNone": "The selected model lacks native support for some files ({types}).",
+      "mixedPartial": "Other files have native support on only some channels ({types}).",
+      "parsedFallback": "The app needs to parse {types} when native support is unavailable.",
+      "mediaRequiresSupport": "Sending {types} requires a channel that supports the file format.",
+      "types": {
+        "pdf": "PDF",
+        "document": "documents",
+        "audio": "audio",
+        "video": "video"
+      }
+    },
     "partialUploadFailed": "Some files failed to upload",
     "retryFailedFiles": "Please retry the failed files.",
     "retryLater": "Please try again later.",

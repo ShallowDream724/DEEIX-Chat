@@ -62,7 +62,7 @@ func TestNativeReadinessChecksAllRoutesAndFileOwnership(t *testing.T) {
 	}
 	input := NativeReadinessInput{UserID: 1, Model: "pdf-model", FileIDs: []string{"scan"}}
 	result, err := service.GetNativeReadiness(t.Context(), input)
-	if err != nil || len(result.Files) != 1 || !result.Files[0].Eligible || result.Files[0].Reason != "" {
+	if err != nil || len(result.Files) != 1 || !result.Files[0].Eligible || result.Files[0].Reason != "" || result.Files[0].NativeSupport != "" {
 		t.Fatalf("pending PDF must be natively ready: %#v, %v", result, err)
 	}
 	if routes.input.UserID != 1 || routes.input.Scope != channel.RouteScopeUser || routes.input.PlatformModelName != "pdf-model" {
@@ -70,7 +70,7 @@ func TestNativeReadinessChecksAllRoutesAndFileOwnership(t *testing.T) {
 	}
 	routes.routes = append(routes.routes, &channel.ResolvedRoute{Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://relay.example.com", CatalogInputModalities: []string{"pdf"}})
 	result, err = service.GetNativeReadiness(t.Context(), input)
-	if err != nil || result.Files[0].Eligible {
+	if err != nil || result.Files[0].Eligible || result.Files[0].NativeSupport != "partial" || result.Files[0].NativeFileType != "pdf" {
 		t.Fatalf("heterogeneous routes cannot promise native readiness: %#v, %v", result, err)
 	}
 	input.UserID = 2
@@ -81,6 +81,48 @@ func TestNativeReadinessChecksAllRoutesAndFileOwnership(t *testing.T) {
 	routes.err = channel.ErrModelAccessDenied
 	if _, err = service.GetNativeReadiness(t.Context(), input); !errors.Is(err, ErrModelAccessDenied) {
 		t.Fatalf("model permission denial must propagate, got %v", err)
+	}
+}
+
+func TestNativeReadinessReportsUnsupportedUploadTypes(t *testing.T) {
+	route := &channel.ResolvedRoute{
+		Protocol: llm.AdapterOpenAIResponses, BaseURL: "https://api.openai.com/v1",
+		ModelCapabilitiesJSON: `{"inputModalities":["text"]}`,
+	}
+	files := []struct{ name, category, mime, wantType string }{
+		{"report.pdf", "pdf", "application/pdf", "pdf"},
+		{"report.docx", "word", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "document"},
+		{"slides.pptx", "presentation", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "document"},
+		{"book.epub", "unknown", "application/epub+zip", "document"},
+		{"voice.mp3", "audio", "audio/mpeg", "audio"},
+		{"clip.mp4", "video", "video/mp4", "video"},
+		{"notes.md", "text", "text/markdown", ""},
+		{"archive.zip", "unknown", "application/zip", ""},
+		{"photo.png", "image", "image/png", ""},
+	}
+	repo := nativeReadinessRepo{owner: 1}
+	input := NativeReadinessInput{UserID: 1, Model: "text-model"}
+	for _, file := range files {
+		repo.files = append(repo.files, model.FileObject{
+			FileID: file.name, FileName: file.name, FileCategory: file.category, MimeType: file.mime,
+			SizeBytes: 100, PageCount: 1, StoragePath: "files/" + file.name,
+		})
+		input.FileIDs = append(input.FileIDs, file.name)
+	}
+	service := &Service{cfg: config.NewRuntime(config.Config{}), repo: repo,
+		routeResolver: &nativeReadinessRoutes{routes: []*channel.ResolvedRoute{route, route}}}
+	result, err := service.GetNativeReadiness(t.Context(), input)
+	if err != nil || len(result.Files) != len(files) {
+		t.Fatalf("expected a result for every upload: %#v, %v", result, err)
+	}
+	for i, file := range files {
+		wantSupport := ""
+		if file.wantType != "" {
+			wantSupport = "none"
+		}
+		if got := result.Files[i]; got.FileID != file.name || got.NativeSupport != wantSupport || got.NativeFileType != file.wantType {
+			t.Errorf("%s: got %#v, want native support %q and file type %q", file.name, got, wantSupport, file.wantType)
+		}
 	}
 }
 
@@ -222,7 +264,7 @@ func TestNativeReadinessProbesPDFWithoutWaitingForTextExtraction(t *testing.T) {
 				parser.pages = pages
 				parser.calls = 0
 				got, err := service.GetNativeReadiness(t.Context(), input)
-				if err != nil || got.Files[0].Eligible || parser.calls != 1 {
+				if err != nil || got.Files[0].Eligible || got.Files[0].NativeSupport != "" || parser.calls != 1 {
 					t.Fatalf("page budget must remain enforced with %d pages, without retrying the same probe per route: %#v, %v, probes=%d", pages, got, err, parser.calls)
 				}
 			}

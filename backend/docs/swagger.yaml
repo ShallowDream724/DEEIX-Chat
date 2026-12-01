@@ -6907,6 +6907,20 @@ definitions:
         type: boolean
       fileID:
         type: string
+      nativeFileType:
+        enum:
+        - pdf
+        - document
+        - audio
+        - video
+        type: string
+      nativeSupport:
+        description: NativeSupport describes the fraction of candidate routes that
+          accept the file type, independent of limits.
+        enum:
+        - none
+        - partial
+        type: string
       reason:
         enum:
         - unsupported

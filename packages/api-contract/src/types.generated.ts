@@ -3050,6 +3050,9 @@ export interface ModelVendorResponse {
 export interface NativeFileReadinessResponse {
   eligible: boolean;
   fileID: string;
+  nativeFileType?: "pdf" | "document" | "audio" | "video";
+  /** NativeSupport describes the fraction of candidate routes that accept the file type, independent of limits. */
+  nativeSupport?: "none" | "partial";
   reason?: "unsupported" | "budget_exceeded" | "unavailable";
 }
 

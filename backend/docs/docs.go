@@ -28454,6 +28454,23 @@ const docTemplate = `{
                 "fileID": {
                     "type": "string"
                 },
+                "nativeFileType": {
+                    "type": "string",
+                    "enum": [
+                        "pdf",
+                        "document",
+                        "audio",
+                        "video"
+                    ]
+                },
+                "nativeSupport": {
+                    "description": "NativeSupport describes the fraction of candidate routes that accept the file type, independent of limits.",
+                    "type": "string",
+                    "enum": [
+                        "none",
+                        "partial"
+                    ]
+                },
                 "reason": {
                     "type": "string",
                     "enum": [
