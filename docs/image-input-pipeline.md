@@ -42,6 +42,13 @@
 - 图片准备失败为 HTTP 400 / `file.image_processing_failed`；无法安全读取动画为 400 / `file.animation_unsupported`。HTTP 与 NDJSON 共用错误映射，包含文件名及当前/历史范围。
 - `POST /messages/{id}/revisions`：`{content,fileIDs,expectedUpdatedAt,revisionID}`。`fileIDs` 必须是完整集合，允许 `[]`，不接受缺省/null；返回新消息及 `selectedLeafMessagePublicID`。稳定 UUID `revisionID` 支持响应丢失后的幂等重试；修改同一 ID 的负载会冲突。
 
+## Android 原生客户端
+
+- 通过 Android 文件描述符读取相册、相机和文档选择器的 URI。已识别的图片以 64 KiB 文件流计算原始 SHA-256，读取到的同一份字节用于容器检查和后续准备。原始文件暂存在应用缓存，准备、复用命中或取消后清理。
+- 使用 `/runtime/chat-file-policy` 决定限边和成品限制。普通对话与消息附件编辑在准备前查询同一用户、来源和策略的成品。策略冲突时重新读取一次策略，再按当前版本查询或上传；没有来源契约的后端走兼容路径。临时对话复用本会话的规范成品，结束时释放本地附件。
+- 符合当前策略的 8 位 sRGB JPEG、PNG 保留原始字节。其他可处理的静图经 Android 采样解码、方向校正及 sRGB 绘制，JPEG 以质量 90 编码，PNG 保留透明度。动画 GIF、APNG、动画 WebP 与无法确认 SDR 底图的增益图会在对话提交前报错。
+- Android 通过 Expo 原生请求体从本地 URI 流式发送 multipart，并沿用现有 NDJSON 响应读取、取消和鉴权重试。文件名在 Go multipart 解析后保留 Unicode，临时对话的文件与消息索引保持原有顺序。iOS 仍使用原有附件传输路径。
+
 ## 编辑与分支
 
 编辑草稿独立于主输入框，可保留、添加、移除、替换图片/文件，支持拖放、粘贴和预览。取消仅释放草稿拥有的预览资源；不会撤销原消息附件或删除上传文件。

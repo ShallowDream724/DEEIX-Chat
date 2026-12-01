@@ -10,7 +10,7 @@ DEEIX-Chat/
 ├── apps/                     客户端应用，每个平台一个目录
 │   ├── web/                  Next.js 静态导出（现有）
 │   ├── desktop/              ✅ Tauri 2 壳，加载 apps/web 的构建产物（Rust + keychain + 托盘 + 更新）
-│   └── mobile/               Expo / React Native，面向手机与平板（设计中，尚未实现）
+│   └── mobile/               Expo / React Native，Android 手机与平板
 ├── packages/
 │   ├── api-contract/         后端 Swagger → TypeScript 类型，所有客户端的唯一 API 来源
 │   └── core/                 平台无关的客户端逻辑：鉴权状态机、服务器地址解析、能力声明解析
@@ -41,15 +41,19 @@ apps/*  →  packages/core  →  packages/api-contract  →  backend/docs/swagge
 |---|---|---|---|
 | Web (`apps/web`) | 完整产品 | 全部功能，包括 Admin | — |
 | 桌面 (`apps/desktop`) | Web 的安装版，可**本地独立运行**或连接服务器，**多标签页**同时连多个服务器 | Web 全部功能 + 托盘、自动更新、系统 keychain、OAuth 回环、内置本地服务器（sidecar）、每服务器一个 webview 的标签页 | **不写任何业务 UI 或业务逻辑**。Tauri 工程只包含 Rust 壳、窗口、托盘、更新器、sidecar 进程管理与会话命令 |
-| 移动 (`apps/mobile`，规划) | 面向手机与平板的消费端 | 以 Web 全功能为基线，覆盖聊天、用户设置、管理后台，并接入移动系统能力 | — |
+| 移动 (`apps/mobile`) | 手机与平板 | 原生登录、聊天、相机、语音及系统分享；设置与管理后台复用实例的 Web 页面 | 会话、模型权限、账单、附件归属和服务端配置由现有 Go 服务管理 |
 
 原则：如果发现要在桌面工程里写聊天逻辑，说明 Web 端缺了一个抽象；如果发现移动端和 Web 端各写了一份"什么时候该登出"，说明 `packages/core` 缺了一个模块。
 
-### 手机与平板（App 规划）
+### 手机与平板
 
 聊天、输入和相机等高频或依赖设备的交互采用 React Native。首版直接复用现有已适配移动浏览器的用户设置和管理后台页面，在手机与平板实际使用中逐处修正布局和交互问题。知识库、MCP 与 Skill、完整 Markdown 与 Mermaid、文件、分享和导出都沿用 Web 的功能范围。页面入口继续由当前服务器的能力、功能策略和账号权限决定。
 
-App 连接现有服务端部署，沿用对应实例的账号、权限、模型配置和 API。启动时使用默认服务，域名待定。登录页角落的入口文案为「切换域名」。点开后显示当前地址并允许修改。会话、凭据、缓存和请求按实例隔离。
+App 首次启动连接 `https://deeix.asaiyume.com`。登录页的「切换域名」验证目标实例的版本端点后保存新地址。同一实例的 Web 与 App 使用相同的账号、对话、模型配置和账单。用户仅需安装 APK，实例沿用现有部署。
+
+原生会话宿主管理凭据轮换。设置、文件与管理工作区在单独的同源 WebView 中运行，页面需要续期时向宿主请求短期会话。Android 在页面脚本执行前为当前实例安装桥接。用于公式和图表的本地内容阅读器使用独立 WebView，按需挂载，不能访问工作区会话。跨端共同使用 API 类型、认证恢复、流式事件解码、模型简称和账单明细。构建与设备验证入口见 [Android 客户端](../apps/mobile/README.md)。
+
+Android 的状态栏和导航栏属于各自的窗口。聊天、侧栏与设置按当前表面明暗选择系统图标，图片与相机使用深色观看表面上的浅色图标。关闭弹层后，原窗口重新应用自己的外观。纯色表面直接延伸到安全区。键盘遮挡以实际窗口边界和 IME insets 计算，已由系统缩小的部分从剩余遮挡中扣除。
 
 ### 本地模式（桌面端内置服务器）
 
@@ -93,10 +97,10 @@ App 连接现有服务端部署，沿用对应实例的账号、权限、模型�
 
 聊天长内容采用消息视口窗口与 Markdown 内容预算，保留稳定的消息定位外壳、截图和交互状态边界，详见 [长 Markdown 渲染](long-markdown-rendering.md)。跨渠道流错误分类和首响应分段观测见 [聊天运行时排查](chat-runtime-audit-20261113.md)。
 
-Web、桌面和规划中的 App 共用同一套可部署的 Go 服务与 API 契约。连接目标随宿主配置确定：
+Web、桌面和 App 共用同一套可部署的 Go 服务与 API 契约。连接目标随宿主配置确定：
 
 - **API 地址是运行时配置，不是构建期常量。** 优先级为"运行时覆盖 → 构建期变量 → 页面 origin"，由 `packages/core` 的 `resolveApiBaseUrl` 统一实现。桌面端在首次启动时让用户填写服务器地址，由 Rust 侧持久化；`apps/web/shared/platform/desktop-session.ts` 通过 `registerRuntimeApiBaseURLResolver(readServerOrigin)` 把它注入 API 客户端，Web 侧不在 localStorage 保存服务器地址。
-- **App 实例选择（规划）。** 默认服务作为 App 的配置地址，登录页所选实例作为运行时覆盖。原生宿主按实际连接的实例绑定请求、深链接和会话。
+- **App 实例选择。** 登录页所选实例覆盖默认服务。原生宿主按实际连接的实例绑定请求、深链接和会话。
 - **会话凭据投递。** 原生请求声明 `X-Client-Platform: desktop|mobile`，且来自原生网络或受支持的壳 Origin 时，后端在响应体投递 refresh token，由宿主安全保存。普通网页使用 HttpOnly cookie。两条路径共用轮换与吊销逻辑。App 内复用的页面通过宿主使用当前会话，长期凭据由宿主持有。
 - **服务器识别与版本。** 现有 `GET /api/v1/version` 返回产品名、版本和构建信息。App 切换实例时可先验证目标服务，再进入该实例的登录流程。涉及协议不兼容的变更时需另行约定兼容范围。
 - **后端不为单一客户端开特例。** 桌面与移动端复用同一套：服务器发现 → 登录 → refresh 续期 → 深链接回调。
@@ -142,9 +146,9 @@ Web 与桌面已使用同一套服务器能力声明，App 也将沿用该契约
 3. **Refresh token 的存放按端区分，读取路径互不回退。**
    - Web：HttpOnly cookie（现状），服务端管理生命周期。
    - 桌面：操作系统 keychain（Service `com.deeix.chat.desktop`，Account `refresh-token:<origin>`）。**JS 没有读取入口**：登录时经 `store_session` 一次性交给 Rust，续期由 Rust 侧 `refresh_session` 对固定 origin 发起并只返回 access token。这使桌面端与浏览器 HttpOnly cookie 等价——页面被 XSS 也拿不到长期凭据。服务器地址同样由 Rust 持久化，切换服务器即丢弃旧会话，token 不会被重放到另一家运营方。
-   - 移动（规划）：宿主按实例在系统安全存储中管理 refresh token（Expo `SecureStore`）。
+   - 移动：宿主按实例在系统安全存储中管理 refresh token（Expo `SecureStore`）。
    - 后端结合平台头与 Origin 识别原生请求。原生路径通过请求体读取、响应体下发 refresh token；浏览器路径通过 cookie 读写。
-   - 轮换写回由持有 token 的一方完成（浏览器：服务端 Set-Cookie；桌面：Rust `refresh_session` 内部；规划中的移动端：原生宿主）。`packages/core` 的 `AuthHost.refreshSession` 只拿到 `{accessToken, sessionID}`。
+   - 轮换写回由持有 token 的一方完成（浏览器：服务端 Set-Cookie；桌面：Rust `refresh_session` 内部；移动端：原生宿主）。`packages/core` 的 `AuthHost.refreshSession` 只拿到 `{accessToken, sessionID}`。
 4. **续期与登出的顺序只有一份。** 401 判定、并发续期去重、续期失败后的清理顺序都在 `packages/core` 的状态机里实现，各端只注入存储与网络。
 5. **深链接必须校验。** 自定义 scheme 回调携带的 state/nonce 必须与发起时匹配，防止回调劫持。
 6. **桌面端不暴露 Node/系统能力给页面。** `capabilities/main.json` 只授予 `core:default`、窗口聚焦、deep-link 与 updater；不开放 shell、fs、http 插件。CSP 的 `connect-src` 限定为 `self`、IPC 与本地开发端口，不允许页面被注入的脚本外连任意主机。
@@ -179,4 +183,4 @@ Tag:  上面 + Docker 镜像 + 桌面四目标构建（macOS arm64/x64、Linux�
 2. ✅ 鉴权状态机进 core：`createAuthClient(host)` 承载并发去重、revision 守卫、401→续期→重试→终态清理；Web 端只剩 `apps/web/shared/auth/auth-client.ts` 这一个 host 适配文件。API 地址改为 `resolveApiBaseUrl` 三级解析（运行时覆盖 → 构建期变量 → 页面 origin），`registerRuntimeApiBaseURLResolver()` 是桌面端的接入点。
 3. ✅ 桌面端落地：`apps/desktop`（Tauri 2）加载 `apps/web/out`；后端按 `X-Client-Platform` 经响应体投递 refresh token；`apps/web` 的平台层负责服务器地址持久化、keychain 适配与首次启动的服务器设置页；`AuthHost.onSessionRefreshed` 统一处理轮换写回；`deploy/` 与后端默认值已加入 Tauri webview Origin。
 4. ✅ CI：PR 阶段 `cargo check`，tag 触发桌面四目标构建 + 签名 + updater manifest（`.github/workflows/desktop-release.yml`）。
-5. **规划中。** 按第 2 节的分工接入 App。`X-Client-Platform: mobile` 与 `packages/core` 已为 App 接入预留接口。
+5. **Android 客户端。** `apps/mobile` 通过 `X-Client-Platform: mobile` 和 `packages/core` 接入现有后端。覆盖范围见[平台矩阵](platform-matrix.md)。

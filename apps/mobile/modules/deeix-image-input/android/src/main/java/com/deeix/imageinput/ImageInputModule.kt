@@ -1,0 +1,298 @@
+package com.deeix.imageinput
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.ColorSpace
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.net.Uri
+import android.os.Build
+import expo.modules.kotlin.functions.Coroutine
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+
+private const val SOURCE_LIMIT = 64L * 1024 * 1024
+private const val PIXEL_LIMIT = 64L * 1024 * 1024
+private const val WORKING_LIMIT = 256L * 1024 * 1024
+private const val JPEG_QUALITY = 90
+
+private class SourceNotReady : IOException("图片还未保存，请重新选择。")
+
+private class ImageJob {
+  val cancelled = AtomicBoolean(false)
+  var stagedFile: File? = null
+  var metadata: ImageMetadata? = null
+
+  fun checkpoint() {
+    if (cancelled.get()) throw IllegalStateException("图片准备已取消。")
+  }
+
+  fun release() {
+    stagedFile?.delete()
+    stagedFile = null
+    metadata = null
+  }
+}
+
+class ImageInputModule : Module() {
+  private val jobs = ConcurrentHashMap<String, ImageJob>()
+  // Decode on one worker. The platform supplies the sampled decode and cannot
+  // cancel halfway through one bitmap, so cancellation is checked at stages.
+  private val permit = Semaphore(1)
+  private val context: Context
+    get() = requireNotNull(appContext.reactContext)
+  private val staging: File
+    get() = File(context.cacheDir, "deeix-image-inspection")
+
+  override fun definition() = ModuleDefinition {
+    Name("DeeixImageInput")
+
+    OnCreate { staging.listFiles()?.forEach { it.delete() } }
+
+    OnDestroy {
+      jobs.values.forEach { it.cancelled.set(true) }
+    }
+
+    AsyncFunction("inspect") Coroutine { id: String, source: String, declaredImage: Boolean ->
+      val job = ImageJob()
+      check(jobs.putIfAbsent(id, job) == null)
+      try {
+        withContext(Dispatchers.IO) {
+          permit.withPermit { inspectReadable(job, Uri.parse(source), declaredImage) }
+        }
+      } catch (failure: Exception) {
+        jobs.remove(id, job)
+        job.release()
+        throw failure
+      }
+    }
+
+    AsyncFunction("prepare") Coroutine { id: String, dimension: Int, destination: String ->
+      val job = checkNotNull(jobs[id])
+      withContext(Dispatchers.IO) {
+        permit.withPermit { prepare(job, dimension, Uri.parse(destination)) }
+      }
+    }
+
+    Function("cancel") { id: String -> jobs[id]?.cancelled?.set(true) }
+    Function("release") { id: String -> jobs.remove(id)?.release() }
+  }
+
+  private fun open(uri: Uri): InputStream = when {
+    uri.scheme == "content" -> requireNotNull(context.contentResolver.openInputStream(uri)) { "无法读取选择的文件。" }
+    uri.scheme == "file" && uri.authority.isNullOrEmpty() -> File(requireNotNull(uri.path)).inputStream()
+    else -> throw IllegalArgumentException("无法读取选择的文件。")
+  }
+
+  private suspend fun inspectReadable(job: ImageJob, uri: Uri, declaredImage: Boolean): Map<String, Any>? {
+    val retries = listOf(70L, 160L, 320L)
+    for (wait in retries) {
+      try {
+        return inspect(job, uri, declaredImage)
+      } catch (failure: IOException) {
+        if (!declaredImage) throw failure
+        job.release()
+        delay(wait)
+      }
+    }
+    return inspect(job, uri, declaredImage)
+  }
+
+  private fun inspect(job: ImageJob, uri: Uri, declaredImage: Boolean): Map<String, Any>? {
+    job.checkpoint()
+    return open(uri).buffered(64 * 1024).use { input ->
+      input.mark(32)
+      val header = ByteArray(12)
+      var length = 0
+      while (length < header.size) {
+        val count = input.read(header, length, header.size - length)
+        if (count < 1) break
+        length += count
+      }
+      val format = identifyImage(header.copyOf(length))
+      if (format == null) {
+        if (!declaredImage) return@use null
+        if (length == 0) throw SourceNotReady()
+        throw IllegalArgumentException("此图片格式不受支持，请转换为 SDR PNG 或 JPEG。")
+      }
+
+      input.reset()
+      staging.mkdirs()
+      val staged = File.createTempFile("source-", ".img", staging)
+      job.stagedFile = staged
+      val hash = MessageDigest.getInstance("SHA-256")
+      var size = 0L
+      staged.outputStream().buffered(64 * 1024).use { output ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+          job.checkpoint()
+          val read = input.read(buffer)
+          if (read < 0) break
+          size += read
+          if (size > SOURCE_LIMIT) throw IllegalArgumentException("图片超过可处理的源文件大小。")
+          output.write(buffer, 0, read)
+          hash.update(buffer, 0, read)
+        }
+      }
+      val metadata = inspectContainer(staged, format, job::checkpoint)
+      job.metadata = metadata
+      mapOf(
+        "format" to format.name.lowercase(),
+        "animated" to metadata.animated,
+        "supportedColor" to (metadata.color != ColorEncoding.UNSUPPORTED &&
+          (Build.VERSION.SDK_INT >= 26 || metadata.color == ColorEncoding.SRGB)),
+        "sourceSha256" to hash.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) },
+        "sourceSizeBytes" to size
+      )
+    }
+  }
+
+  private fun prepare(job: ImageJob, dimension: Int, destination: Uri): Map<String, Any> {
+    job.checkpoint()
+    require(dimension in 0..32768)
+    val staged = checkNotNull(job.stagedFile)
+    val meta = checkNotNull(job.metadata)
+    require(!meta.animated) { "当前对话无法读取动画，请选择静态图片。" }
+    require(meta.color != ColorEncoding.UNSUPPORTED && (Build.VERSION.SDK_INT >= 26 || meta.color == ColorEncoding.SRGB)) {
+      "无法安全转换此图片的 HDR 或色彩编码。"
+    }
+    require(destination.scheme == "file" && destination.authority.isNullOrEmpty())
+    val output = File(requireNotNull(destination.path)).canonicalFile
+    require(output.path.startsWith(context.cacheDir.canonicalPath + File.separator))
+    val rotated = meta.orientation >= 5
+    val orientedWidth = if (rotated) meta.height else meta.width
+    val orientedHeight = if (rotated) meta.width else meta.height
+    val edge = maxOf(orientedWidth, orientedHeight)
+    val ratio = if (dimension == 0) 1.0 else minOf(1.0, dimension.toDouble() / edge)
+    val width = maxOf(1, (orientedWidth * ratio).roundToInt())
+    val height = maxOf(1, (orientedHeight * ratio).roundToInt())
+    val jpeg = meta.format == Format.JPEG
+    val keep = ratio == 1.0 && meta.orientation == 1 && meta.color == ColorEncoding.SRGB &&
+      (jpeg || meta.format == Format.PNG) && meta.precision == 8 && meta.primaryEnd == 0L
+
+    try {
+      if (keep) staged.copyTo(output, overwrite = true)
+      else encode(job, staged, meta, output, width, height, if (rotated) height else width, if (rotated) width else height)
+      job.checkpoint()
+      return mapOf("mimeType" to if (jpeg) "image/jpeg" else "image/png", "sizeBytes" to output.length())
+    } catch (failure: Throwable) {
+      output.delete()
+      throw failure
+    }
+  }
+
+  private fun encode(job: ImageJob, staged: File, meta: ImageMetadata, output: File, width: Int, height: Int, decodeWidth: Int, decodeHeight: Int) {
+    var sample = 1
+    while (meta.width / (sample * 2) >= decodeWidth && meta.height / (sample * 2) >= decodeHeight) sample *= 2
+    val sampledPixels = ceil(meta.width.toDouble() / sample).toLong() * ceil(meta.height.toDouble() / sample).toLong()
+    val workingBytes = sampledPixels * (if (meta.precision > 8) 8 else 4) + width.toLong() * height * 4
+    val budget = minOf(WORKING_LIMIT, Runtime.getRuntime().maxMemory() / 2)
+    require(meta.width.toLong() * meta.height <= PIXEL_LIMIT && workingBytes <= budget) { "图片超过设备的安全解码范围。" }
+
+    val primary = if (meta.primaryEnd > 0) standaloneJpeg(job, staged, meta) else staged
+    val options = BitmapFactory.Options().apply {
+      inSampleSize = sample
+      inPreferredConfig = Bitmap.Config.ARGB_8888
+      inScaled = false
+      if (Build.VERSION.SDK_INT >= 26 && meta.color != ColorEncoding.DISPLAY_P3) {
+        inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+      }
+    }
+    try {
+      job.checkpoint()
+      val decoded = requireNotNull(BitmapFactory.decodeFile(primary.absolutePath, options)) { "无法解码图片。" }
+      try {
+        job.checkpoint()
+        if (Build.VERSION.SDK_INT >= 26 && meta.color == ColorEncoding.DISPLAY_P3 && decoded.colorSpace?.isSrgb == true) {
+          // Older PNG decoders ignore cICP. These bytes explicitly describe
+          // full-range Display-P3 SDR and must be converted as that color space.
+          decoded.setColorSpace(ColorSpace.get(ColorSpace.Named.DISPLAY_P3))
+        }
+        val jpeg = meta.format == Format.JPEG
+        val result = if (Build.VERSION.SDK_INT >= 26) {
+          Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888, !jpeg, ColorSpace.get(ColorSpace.Named.SRGB))
+        } else {
+          Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { setHasAlpha(!jpeg) }
+        }
+        try {
+          val matrix = orientationMatrix(meta.orientation, decoded.width, decoded.height, width, height)
+          Canvas(result).drawBitmap(decoded, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
+          job.checkpoint()
+          output.outputStream().buffered(64 * 1024).use { stream ->
+            check(result.compress(if (jpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG, JPEG_QUALITY, stream)) {
+              "无法导出图片。"
+            }
+          }
+        } finally {
+          result.recycle()
+        }
+      } finally {
+        decoded.recycle()
+      }
+    } finally {
+      if (primary !== staged) primary.delete()
+    }
+  }
+
+  private fun standaloneJpeg(job: ImageJob, source: File, meta: ImageMetadata): File {
+    val file = File.createTempFile("primary-", ".jpg", staging)
+    try {
+      source.inputStream().channel.use { from ->
+        file.outputStream().channel.use { to ->
+          var offset = 0L
+          fun writeUntil(end: Long) {
+            while (offset < end) {
+              job.checkpoint()
+              val count = from.transferTo(offset, end - offset, to)
+              check(count > 0)
+              offset += count
+            }
+          }
+          for ((start, end) in meta.stripRanges) {
+            writeUntil(start)
+            offset = end
+          }
+          writeUntil(meta.primaryEnd)
+        }
+      }
+      return file
+    } catch (failure: Throwable) {
+      file.delete()
+      throw failure
+    }
+  }
+}
+
+internal fun orientationMatrix(orientation: Int, sourceWidth: Int, sourceHeight: Int, width: Int, height: Int): Matrix {
+  val matrix = Matrix()
+  when (orientation) {
+    2 -> matrix.setScale(-1f, 1f)
+    3 -> matrix.setRotate(180f)
+    4 -> matrix.setScale(1f, -1f)
+    5 -> { matrix.setRotate(90f); matrix.postScale(-1f, 1f) }
+    6 -> matrix.setRotate(90f)
+    7 -> { matrix.setRotate(90f); matrix.postScale(1f, -1f) }
+    8 -> matrix.setRotate(270f)
+  }
+  val bounds = RectF(0f, 0f, sourceWidth.toFloat(), sourceHeight.toFloat())
+  matrix.mapRect(bounds)
+  matrix.postTranslate(-bounds.left, -bounds.top)
+  matrix.postScale(width / bounds.width(), height / bounds.height())
+  return matrix
+}

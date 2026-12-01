@@ -25,6 +25,9 @@ const targets = {
     syncTauriConfig("apps", "desktop", "src-tauri", "tauri.conf.json");
     syncCargoVersion("apps", "desktop", "src-tauri", "Cargo.toml");
   },
+  mobile: () => {
+    syncPackageVersion("apps", "mobile");
+  },
   backend: () => {
     const mainFile = join(repoRoot, "backend", "cmd", "server", "main.go");
 

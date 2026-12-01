@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "DEEIX Chat",
+    "slug": "deeix-chat",
+    "icon": "../web/public/pwa/icon-512.png",
+    "scheme": "com.deeix.chat",
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "com.deeix.chat.mobile",
+      "adaptiveIcon": {
+        "foregroundImage": "../desktop/src-tauri/icons/mark.png",
+        "backgroundColor": "#ffffff"
+      }
+    },
+    "ios": {
+      "bundleIdentifier": "com.deeix.chat.mobile",
+      "supportsTablet": true
+    },
+    "plugins": [
+      ["expo-build-properties", { "android": { "buildToolsVersion": "36.1.0", "usesCleartextTraffic": true } }],
+      ["expo-audio", { "enableBackgroundPlayback": false, "enableBackgroundRecording": false }],
+      "expo-camera",
+      "expo-image-picker",
+      "expo-secure-store",
+      "expo-speech-recognition",
+      "expo-web-browser",
+      "./plugins/with-android-launch-theme.js"
+    ]
+  }
+}

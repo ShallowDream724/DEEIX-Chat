@@ -1,0 +1,233 @@
+diff --git a/src/winter/fetch/NativeRequest.ts b/src/winter/fetch/NativeRequest.ts
+index 8f348d4..369a1f6 100644
+--- a/src/winter/fetch/NativeRequest.ts
++++ b/src/winter/fetch/NativeRequest.ts
+@@ -2,7 +2,16 @@ import type { SharedObject } from 'expo-modules-core';
+ 
+ export type NativeHeadersType = [string, string][];
+ 
++export type NativeMultipartPart = { name: string; value: string } | {
++  name: string; uri: string; fileName: string; mimeType: string;
++};
++
+ export declare class NativeRequest extends SharedObject {
++  public startMultipart?(
++    url: string,
++    requestInit: NativeRequestInit,
++    fields: NativeMultipartPart[]
++  ): Promise<NativeResponse>;
+   public start(
+     url: string,
+     requestInit: NativeRequestInit,
+diff --git a/src/winter/fetch/fetch.ts b/src/winter/fetch/fetch.ts
+index ac789c0..879f796 100644
+--- a/src/winter/fetch/fetch.ts
++++ b/src/winter/fetch/fetch.ts
+@@ -1,7 +1,7 @@
+ import { ExpoFetchModule } from './ExpoFetchModule';
+ import { FetchError } from './FetchErrors';
+ import { FetchResponse, type AbortSubscriptionCleanupFunction } from './FetchResponse';
+-import type { NativeRequest, NativeRequestInit } from './NativeRequest';
++import type { NativeMultipartPart, NativeRequest, NativeRequestInit } from './NativeRequest';
+ import {
+   normalizeBodyInitAsync,
+   normalizeHeadersInit,
+@@ -31,6 +31,28 @@ const dangerouslyGetBodyFromRequest = (
+   }
+ };
+ 
++// React Native URI parts can be streamed by the Android request body. Keep
++// the normal path for browser-style blobs and hosts without this method.
++function uriMultipartParts(body: BodyInit | null): NativeMultipartPart[] | null {
++  if (!(body instanceof FormData) || typeof body.entries !== 'function') return null;
++  const parts: NativeMultipartPart[] = [];
++  let hasLocalFile = false;
++  for (const [name, entry] of body.entries()) {
++    if (typeof entry === 'string') {
++      parts.push({ name, value: entry });
++    } else if (entry && 'uri' in entry && typeof entry.uri === 'string' &&
++      /^(file|content):\/\//.test(entry.uri)) {
++      const fileName = typeof entry.name === 'string' ? entry.name : 'file';
++      const mimeType = typeof entry.type === 'string' ? entry.type : 'application/octet-stream';
++      parts.push({ name, uri: entry.uri, fileName, mimeType });
++      hasLocalFile = true;
++    } else {
++      return null;
++    }
++  }
++  return hasLocalFile ? parts : null;
++}
++
+ // TODO(@kitten): Do we really want to use our own types for web standards?
+ export async function fetch(
+   input: string | URL | FetchRequestLike,
+@@ -62,7 +84,10 @@ export async function fetch(
+ 
+   const request = new ExpoFetchModule.NativeRequest(response) as NativeRequest;
+ 
+-  const { body: requestBody, overriddenHeaders } = await normalizeBodyInitAsync(body);
++  const multipart = request.startMultipart ? uriMultipartParts(body) : null;
++  const { body: requestBody, overriddenHeaders } = multipart
++    ? { body: null, overriddenHeaders: undefined }
++    : await normalizeBodyInitAsync(body);
+   if (overriddenHeaders) {
+     headers = overrideHeaders(headers, overriddenHeaders);
+   }
+@@ -81,7 +106,11 @@ export async function fetch(
+     request.cancel();
+   });
+   try {
+-    await request.start(`${url}`, nativeRequestInit, requestBody);
++    if (multipart && request.startMultipart) {
++      await request.startMultipart(`${url}`, nativeRequestInit, multipart);
++    } else {
++      await request.start(`${url}`, nativeRequestInit, requestBody);
++    }
+   } catch (e: unknown) {
+     if (e instanceof Error) {
+       throw FetchError.createFromError(e);
+diff --git a/android/src/main/java/expo/modules/fetch/NativeRequest.kt b/android/src/main/java/expo/modules/fetch/NativeRequest.kt
+index 062f19d..38edc1a 100644
+--- a/android/src/main/java/expo/modules/fetch/NativeRequest.kt
++++ b/android/src/main/java/expo/modules/fetch/NativeRequest.kt
+@@ -37,6 +37,11 @@ internal class NativeRequest(appContext: AppContext, internal val response: Nati
+   private var task: Call? = null
+ 
+   fun start(client: OkHttpClient, url: URL, requestInit: NativeRequestInit, requestBody: ByteArray?) {
++    val mediaType = requestInit.headers.toHeaders()["Content-Type"]?.toMediaTypeOrNull()
++    startWithBody(client, url, requestInit, buildRequestBody(requestInit.method, requestBody, mediaType))
++  }
++
++  fun startWithBody(client: OkHttpClient, url: URL, requestInit: NativeRequestInit, requestBody: RequestBody?) {
+     val clientBuilder = client.newBuilder()
+     if (requestInit.credentials != NativeRequestCredentials.INCLUDE) {
+       clientBuilder.cookieJar(CookieJar.NO_COOKIES)
+@@ -50,11 +55,9 @@ internal class NativeRequest(appContext: AppContext, internal val response: Nati
+     response.redirectMode = requestInit.redirect
+ 
+     val headers = requestInit.headers.toHeaders()
+-    val mediaType = headers["Content-Type"]?.toMediaTypeOrNull()
+-    val reqBody = buildRequestBody(requestInit.method, requestBody, mediaType)
+     val request = Request.Builder()
+       .headers(headers)
+-      .method(requestInit.method, reqBody)
++      .method(requestInit.method, requestBody)
+       .url(OkHttpFileUrlInterceptor.handleFileUrl(url))
+       .build()
+     this.requestHolder.request = request
+diff --git a/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt b/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt
+index 7b8e63c..9bafee0 100644
+--- a/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt
++++ b/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt
+@@ -133,18 +133,18 @@ class ExpoFetchModule : Module() {
+           requestBody: ByteArray?,
+           promise: Promise ->
+         request.start(client, url, requestInit, requestBody)
+-        request.response.waitForStates(
+-          listOf(
+-            ResponseState.RESPONSE_RECEIVED,
+-            ResponseState.ERROR_RECEIVED
+-          )
+-        ) { state ->
+-          if (state == ResponseState.RESPONSE_RECEIVED) {
+-            promise.resolve()
+-          } else if (state == ResponseState.ERROR_RECEIVED) {
+-            promise.reject(request.response.error?.toCodedException() ?: FetchUnknownException())
+-          }
+-        }
++        resolveWhenHeadersArrive(request, promise)
++      }
++
++      AsyncFunction("startMultipart") {
++          request: NativeRequest,
++          url: URL,
++          requestInit: NativeRequestInit,
++          fields: List<UriMultipartPart>,
++          promise: Promise ->
++        val body = buildUriMultipartBody(reactContext.contentResolver, fields)
++        request.startWithBody(client, url, requestInit, body)
++        resolveWhenHeadersArrive(request, promise)
+       }
+ 
+       AsyncFunction("cancel") { request: NativeRequest ->
+@@ -153,6 +153,16 @@ class ExpoFetchModule : Module() {
+     }
+   }
+ 
++  private fun resolveWhenHeadersArrive(request: NativeRequest, promise: Promise) {
++    request.response.waitForStates(listOf(ResponseState.RESPONSE_RECEIVED, ResponseState.ERROR_RECEIVED)) { state ->
++      if (state == ResponseState.RESPONSE_RECEIVED) {
++        promise.resolve()
++      } else if (state == ResponseState.ERROR_RECEIVED) {
++        promise.reject(request.response.error?.toCodedException() ?: FetchUnknownException())
++      }
++    }
++  }
++
+   companion object {
+     private val TAG = ExpoFetchModule::class.java.simpleName
+   }
+diff --git a/android/src/main/java/expo/modules/fetch/UriMultipartBody.kt b/android/src/main/java/expo/modules/fetch/UriMultipartBody.kt
+new file mode 100644
+index 0000000..d7b673c
+--- /dev/null
++++ b/android/src/main/java/expo/modules/fetch/UriMultipartBody.kt
+@@ -0,0 +1,58 @@
++package expo.modules.fetch
++
++import android.content.ContentResolver
++import android.net.Uri
++import expo.modules.kotlin.records.Field
++import expo.modules.kotlin.records.Record
++import okhttp3.Headers
++import okhttp3.MediaType
++import okhttp3.MediaType.Companion.toMediaTypeOrNull
++import okhttp3.MultipartBody
++import okhttp3.RequestBody
++import okio.BufferedSink
++import okio.source
++import java.io.File
++import java.net.URLEncoder
++
++internal class UriMultipartPart : Record {
++  @Field val name: String = ""
++  @Field val value: String? = null
++  @Field val uri: String? = null
++  @Field val fileName: String? = null
++  @Field val mimeType: String? = null
++}
++
++internal fun buildUriMultipartBody(resolver: ContentResolver, fields: List<UriMultipartPart>): MultipartBody {
++  val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
++  for (part in fields) {
++    require(part.name.matches(Regex("[A-Za-z0-9_-]+"))) { "Invalid multipart field name" }
++    val uri = part.uri?.let(Uri::parse)
++    if (uri == null) {
++      builder.addFormDataPart(part.name, requireNotNull(part.value))
++      continue
++    }
++    require(uri.scheme == "content" || uri.scheme == "file" && uri.authority.isNullOrEmpty()) {
++      "Multipart files must use a local URI"
++    }
++    val file = if (uri.scheme == "file") File(requireNotNull(uri.path)) else null
++    require(file == null || file.isFile && file.canRead()) { "Multipart file is unavailable" }
++    val type = part.mimeType?.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()
++    val original = (part.fileName ?: "file").map { if (it == '/' || it == '\\' || it.isISOControl()) '_' else it }.joinToString("")
++    val fallback = original.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "file" }
++    val utf8 = URLEncoder.encode(original, "UTF-8").replace("+", "%20").replace("*", "%2A")
++    val disposition = "form-data; name=\"${part.name}\"; filename=\"$fallback\"; filename*=UTF-8''$utf8"
++    val length = file?.length() ?: (resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L)
++    val body = object : RequestBody() {
++      override fun contentType(): MediaType? = type
++
++      override fun contentLength(): Long = length
++
++      override fun writeTo(sink: BufferedSink) {
++        val stream = file?.inputStream() ?: requireNotNull(resolver.openInputStream(uri))
++        stream.source().use { sink.writeAll(it) }
++      }
++    }
++    builder.addPart(Headers.headersOf("Content-Disposition", disposition), body)
++  }
++  return builder.build()
++}

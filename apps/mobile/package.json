@@ -1,0 +1,50 @@
+{
+  "name": "@deeix/mobile",
+  "version": "0.4.6",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "start": "pnpm render:prepare && expo start",
+    "check": "node ../../scripts/sync-version.mjs --check mobile && pnpm render:prepare && tsc --noEmit --pretty false",
+    "android": "pnpm render:prepare && pnpm android:prebuild && expo run:android",
+    "android:prebuild": "node ../../scripts/sync-version.mjs --check mobile && expo prebuild --platform android --no-install --template expo-template-bare-minimum@56.0.38",
+    "android:apk": "pnpm render:prepare && pnpm android:prebuild && node ./scripts/assemble-android.mjs",
+    "render:prepare": "node ./scripts/build-rich-reader.mjs"
+  },
+  "dependencies": {
+    "@deeix/api-contract": "workspace:*",
+    "@deeix/core": "workspace:*",
+    "dompurify": "3.4.16",
+    "expo": "56.0.24",
+    "expo-audio": "~56.0.13",
+    "expo-build-properties": "~56.0.27",
+    "expo-camera": "~56.0.8",
+    "expo-clipboard": "~56.0.4",
+    "expo-crypto": "~56.0.5",
+    "expo-document-picker": "~56.0.4",
+    "expo-file-system": "~56.0.11",
+    "expo-image-picker": "~56.0.25",
+    "expo-secure-store": "~56.0.4",
+    "expo-sharing": "~56.0.27",
+    "expo-speech": "~56.0.3",
+    "expo-speech-recognition": "^56.0.0",
+    "expo-system-ui": "~56.0.5",
+    "expo-web-browser": "~56.0.6",
+    "katex": "^0.18.11",
+    "lucide-react-native": "^1.85.0",
+    "marked": "^18.1.0",
+    "mathjax-full": "3.2.2",
+    "mermaid": "^11.16.1",
+    "react": "19.2.3",
+    "react-native": "0.85.3",
+    "react-native-safe-area-context": "~5.7.0",
+    "react-native-svg": "15.15.4",
+    "react-native-webview": "13.16.1"
+  },
+  "devDependencies": {
+    "@types/react": "~19.2.18",
+    "esbuild": "^0.25.12",
+    "react-dom": "19.2.3",
+    "typescript": "7.0.2"
+  }
+}

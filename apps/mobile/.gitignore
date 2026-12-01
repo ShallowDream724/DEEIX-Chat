@@ -1,0 +1,7 @@
+/.expo/
+/android/
+/ios/
+/modules/**/android/.cxx/
+/modules/**/android/.gradle/
+/modules/**/android/build/
+/src/chat/ui/rich-reader.generated.js
