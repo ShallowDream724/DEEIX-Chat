@@ -113,7 +113,7 @@ export function ChatSidebar({ colors, dark, tablet, open, session, currentID, co
     <View style={[styles.avatar, { backgroundColor: colors.foreground }]}><Text style={{ color: colors.inverse, fontSize: 13, fontWeight: '600' }}>{Array.from(userName)[0]?.toLocaleUpperCase()}</Text></View>
   );
   if (!open) return tablet ? (
-    <View style={[styles.rail, { backgroundColor: colors.surface, borderRightColor: colors.border, paddingBottom: insets.bottom }]}>
+    <View style={[styles.rail, { backgroundColor: colors.surface, borderRightColor: colors.border, paddingTop: insets.top + 6, paddingBottom: insets.bottom }]}>
       <IconButton colors={colors} icon={PanelLeft} label="展开侧边栏" onPress={() => { navigate('home'); onOpen(); }} />
       <View style={styles.railGroup}>
         <IconButton colors={colors} icon={Plus} label="新对话" onPress={onNew} />
@@ -130,7 +130,7 @@ export function ChatSidebar({ colors, dark, tablet, open, session, currentID, co
 
   const title = view === 'search' ? '搜索' : view === 'recent' ? '对话' : project?.name || 'DEEIX';
   const panel = (
-    <View accessibilityViewIsModal={!tablet} style={[styles.panel, { width: tablet ? 274 : Math.min(width - 36, 316), backgroundColor: colors.surface, borderRightColor: colors.border, paddingTop: tablet ? 0 : insets.top, paddingBottom: insets.bottom, paddingLeft: tablet ? 0 : insets.left }]}>
+    <View accessibilityViewIsModal={!tablet} style={[styles.panel, { width: tablet ? 274 : Math.min(width - 36, 316), backgroundColor: colors.surface, borderRightColor: colors.border, paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: tablet ? 0 : insets.left }]}>
       <View style={styles.header}>
         {view !== 'home' && <IconButton icon={ArrowLeft} label="返回" colors={colors} size={38} onPress={() => navigate('home')} />}
         {view === 'home' ? (

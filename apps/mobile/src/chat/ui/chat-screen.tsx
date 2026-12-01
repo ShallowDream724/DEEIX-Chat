@@ -317,12 +317,12 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
     message = streamingMessage?.runID === selection.runID ? streamingMessage : messages.find((item) => item.runID && item.runID === selection.runID) ?? selection;
   }
 
-  return <View style={[styles.root, { backgroundColor: colors.background, paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
+  return <View style={[styles.root, { backgroundColor: colors.background, paddingTop: tablet ? 0 : insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.shell}>
       <ChatSidebar colors={colors} dark={dark} tablet={tablet} open={sidebar} session={session} currentID={conversation?.publicID} conversations={runtime.conversations}
         historyLoading={runtime.historyLoading} hasMore={runtime.hasMoreConversations} onLoadMore={() => void runtime.loadMoreConversations()}
         onOpen={() => setSidebar(true)} onClose={sidebarClose} onNew={() => newChat()} onConversation={selectChat} onStar={(id, starred) => void runtime.setConversationStar(id, starred)} onWorkspace={openWorkspace} onLogout={() => leave(onLogout)} />
-      <View style={styles.main}>
+      <View style={[styles.main, { paddingTop: tablet ? insets.top : 0 }]}>
         <ChatHeader key={scope} colors={colors} title={chatTitle} tablet={tablet} temporary={temporary}
           canRename={Boolean(conversation && !temporary)} canShare={showShare && !temporary} canToggleTemporary={showToggle} readAloud={audio.autoRead}
           onSidebar={() => { Keyboard.dismiss(); setSidebar(true); }} onNew={() => newChat()} onRename={onRename} onShare={() => setPopup({ kind: 'share' })}
