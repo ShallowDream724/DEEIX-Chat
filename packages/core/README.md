@@ -9,6 +9,7 @@ Platform-agnostic client logic shared by `apps/web`, `apps/desktop` and `apps/mo
 | `auth/errors` | `classifyAuthError`, `SESSION_TERMINATING_ERROR_CODES` | Map `{status, errorCode}` to `unauthorized` / `session_terminated` / `other`. Contract with `backend/.../auth/errors.go`. |
 | `auth/refresh` | `createAuthClient(host)` | Refresh state machine: in-flight dedup, optional cross-tab lock, revision guard, 401 → refresh → single retry → clear on terminal error. |
 | `server/url` | `normalizeApiBaseUrl`, `resolveApiBaseUrl` | Strict http(s) base URL validation and runtime → build-time → same-origin resolution. |
+| `models/compact-label` | `compactModelLabels(models)` | Short labels beside model icons. Pass the entire selector catalog as `{ id, name?, alias? }[]` before filtering. Results follow input order and fit an estimated 22 display columns. Keep the full name for details and accessibility, and the original ID for routing. |
 | `ui-block` | `parseBlockSource`, `compileBlock`, `resolveBlock`, `readMessageUIBlocks`, `replaceUIBlockFences`, `formulaToLatex`, `isUIPrimitive`, `UI_BLOCK_FORMAT_VERSION` | Interactive `deeix-ui` blocks without running model code: streaming-tolerant JSON, a whitelisted expression language, `{formula}` templates, computed values, bindings, actions and per-point data. Rendering stays in the host. |
 
 A host implements `AuthHost` (`SessionStore`, `refreshSession`, `classifyError`, optional `lock`).

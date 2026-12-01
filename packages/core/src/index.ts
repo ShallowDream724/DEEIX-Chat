@@ -24,6 +24,8 @@ export {
   resolveCapabilities,
 } from "./capabilities/capabilities.ts";
 export type { CapabilityFlags, Feature } from "./capabilities/capabilities.ts";
+export { compactModelLabels } from "./models/compact-label.ts";
+export type { CompactModelInput } from "./models/compact-label.ts";
 export { normalizeApiBaseUrl, resolveApiBaseUrl } from "./server/url.ts";
 export type { ResolveApiBaseUrlInput } from "./server/url.ts";
 export {
