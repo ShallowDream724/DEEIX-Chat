@@ -31,20 +31,25 @@ var (
 )
 
 type VisionCapabilities struct {
-	Enabled            bool
-	SuggestionsEnabled bool
-	QuestionsEnabled   bool
-	MaxPages           int
-	MaxPageBytes       int
-	MaxTotalBytes      int
+	Enabled             bool
+	SuggestionsEnabled  bool
+	QuestionsEnabled    bool
+	QuestionBankEnabled bool
+	MaxPages            int
+	MaxPageBytes        int
+	MaxTotalBytes       int
 }
 
 func visionCapabilities(cfg config.Config) VisionCapabilities {
 	enabled := cfg.VisionInspectEnabled && strings.TrimSpace(cfg.VisionInspectModel) != "" && (cfg.VisionSuggestionsEnabled || cfg.VisionQuestionsEnabled)
 	return VisionCapabilities{
-		Enabled: enabled, SuggestionsEnabled: enabled && cfg.VisionSuggestionsEnabled,
-		QuestionsEnabled: enabled && cfg.VisionQuestionsEnabled,
-		MaxPages:         VisionMaxPages, MaxPageBytes: VisionMaxPageBytes, MaxTotalBytes: VisionMaxTotalBytes,
+		Enabled:             enabled,
+		SuggestionsEnabled:  enabled && cfg.VisionSuggestionsEnabled,
+		QuestionsEnabled:    enabled && cfg.VisionQuestionsEnabled,
+		QuestionBankEnabled: cfg.VisionQuestionBankEnabled,
+		MaxPages:            VisionMaxPages,
+		MaxPageBytes:        VisionMaxPageBytes,
+		MaxTotalBytes:       VisionMaxTotalBytes,
 	}
 }
 

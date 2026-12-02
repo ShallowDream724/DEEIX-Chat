@@ -16,7 +16,7 @@ export type AnswerReading = { offset?: number; candidate?: number; workingPrompt
 type Vision = ReturnType<typeof useCameraVision>;
 type FollowUp = Omit<CameraFollowUpInput, 'pages'>;
 
-export function CameraQuestionReading({ problem, source, reading, onReading, onExpand, onCollapse, colors, vision, options, onFollowUp, onAdd, onManageBinding }: {
+export function CameraQuestionReading({ problem, source, reading, onReading, onExpand, onCollapse, colors, vision, options, onFollowUp, onAdd, onManageBinding, onSolve }: {
   problem: CameraProblem;
   source: AnswerSource;
   reading: AnswerReading;
@@ -29,6 +29,7 @@ export function CameraQuestionReading({ problem, source, reading, onReading, onE
   onFollowUp?: (input: FollowUp) => boolean;
   onAdd?: () => void;
   onManageBinding?: () => void;
+  onSolve: () => void;
 }) {
   const { dark } = useMobileTheme();
   const [richContent, setRichContent] = useState('');
@@ -115,7 +116,7 @@ export function CameraQuestionReading({ problem, source, reading, onReading, onE
     return <ReadingStatus colors={colors}
       message={result?.model?.kind === 'error' ? result.model.message : `让当前对话模型解答${questionLabel(problem.label)}。`}
       action={result?.model?.kind === 'error' ? '重试解答' : '解答本题'} disabled={vision.busySolving}
-      onAction={() => void vision.solve('selected', problem.id)} />;
+      onAction={onSolve} />;
   };
 
   return <View style={styles.body}>

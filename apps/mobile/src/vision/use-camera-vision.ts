@@ -60,6 +60,7 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
   const [results, setResults] = useState<Record<string, QuestionResults>>({});
   const [busySolving, setBusySolving] = useState(false);
   const [bankBindingRequired, setBankBindingRequired] = useState(false);
+  const [questionBankEnabled, setQuestionBankEnabled] = useState(false);
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const live = useRef(true);
@@ -90,7 +91,11 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
     const controller = new AbortController();
     const result = getCameraVisionCapabilities(config, controller.signal);
     capabilities.current = { controller, result };
-    void result.catch(() => {
+    void result.then((flags) => {
+      if (live.current && !controller.signal.aborted && capabilities.current?.controller === controller) {
+        setQuestionBankEnabled(flags.questionBankEnabled === true);
+      }
+    }).catch(() => {
       if (capabilities.current?.controller === controller) capabilities.current = null;
     });
     return result;
@@ -403,7 +408,7 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
 
   async function lookup(version: string, retry = false) {
     const owner = optionsRef.current?.bankOwner;
-    if (!live.current || bankBindingRequired || !owner || !isQuestionCropAvailable || bankWork.current.has(version)) return;
+    if (!live.current || !questionBankEnabled || bankBindingRequired || !owner || !isQuestionCropAvailable || bankWork.current.has(version)) return;
     const problem = problemsRef.current.find((item) => bankQuestionVersion(item) === version);
     if (!problem || (!retry && resultsRef.current[problem.id]?.bank)) return;
     const lookupStarted = performance.now();
@@ -548,6 +553,6 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
     return selected.map(({ id, attachment }) => ({ id, attachment, uploaded: work.current.get(id)?.upload.ready }));
   }
 
-  return { pages, problems, results, busySolving, bankBindingRequired, addAttachments, removePages, editPage, freezeProblem, wholePage, questionByNumber,
+  return { pages, problems, results, busySolving, questionBankEnabled, bankBindingRequired, addAttachments, removePages, editPage, freezeProblem, wholePage, questionByNumber,
     lookup, cancelLookup, requireBankBinding, resumeBankLookup: () => setBankBindingRequired(false), solve, cancelSolve, submitDetails, followUpPages, stop };
 }

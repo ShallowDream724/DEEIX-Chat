@@ -199,7 +199,7 @@ function ConfigEditor({ session, section, slots, onNavigate, hasImageAttachmentT
     : !savedValue('chat.vision_inspect_model') ? t('待选模型', 'Model required')
       : !modelOptions.some(({ value }) => value === savedValue('chat.vision_inspect_model')) ? t('模型不可用', 'Model unavailable')
         : !['chat.vision_suggestions_enabled', 'chat.vision_questions_enabled'].some((id) => checkedValue(savedValue(id)))
-          ? t('拍照功能已关闭', 'Photo features disabled') : t('已启用', 'Enabled');
+          ? t('无图像理解场景', 'No image understanding features') : t('已启用', 'Enabled');
   const modelRequired = section === 'vision' && checkedValue(liveValue('chat.vision_inspect_enabled')) &&
     !modelOptions.some(({ value }) => value === liveValue('chat.vision_inspect_model'));
   const isLocked = (id: string) => (id.startsWith('desktop.') && !capabilities.desktopDownload) ||
@@ -259,6 +259,8 @@ function ConfigEditor({ session, section, slots, onNavigate, hasImageAttachmentT
     if (id === 'embedding' && visibleChanges.length > 0 && !embeddingConfigured(liveValue)) {
       visibleChanges.push(...dirtyFields.filter((field) => embeddingDependentFields.includes(field.id)));
     }
+    const missingModelForSave = id === 'vision-main' && modelRequired &&
+      visibleChanges.some((field) => field.id !== 'chat.vision_question_bank_enabled');
 
     const renderField = (field: ConfigField) => {
       const service = section === 'files' && serviceFields[field.id as keyof typeof serviceFields];
@@ -317,7 +319,7 @@ function ConfigEditor({ session, section, slots, onNavigate, hasImageAttachmentT
       actions={(id === 'byok' || visibleChanges.length > 0) && <View style={styles.actions}>
         {id === 'byok' && <AdminConfigButton label={t('导入链接', 'Import link')} ghost icon={Link2} onPress={() => setImportLinkOpen(true)} />}
         {visibleChanges.length > 0 && <AdminConfigButton label={saving.busy && saveGroup === id ? t('保存中', 'Saving…') : t('保存', 'Save')}
-          icon={Save} primary disabled={saving.busy || modelRequired || (id === 'input-limits' && limitsInvalid)}
+          icon={Save} primary disabled={saving.busy || missingModelForSave || (id === 'input-limits' && limitsInvalid)}
           onPress={() => { void save(id, visibleChanges); }} />}
       </View>}>
       {id === 'input-limits' ? <AdminInputLimitsEditor session={session} field={currentFields[0]}

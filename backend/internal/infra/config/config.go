@@ -505,6 +505,7 @@ type Config struct {
 	VisionInspectEnabled         bool
 	VisionSuggestionsEnabled     bool
 	VisionQuestionsEnabled       bool
+	VisionQuestionBankEnabled    bool
 	VisionInspectModel           string
 	ConversationTitlePrompt      string
 	ConversationLabelsPrompt     string

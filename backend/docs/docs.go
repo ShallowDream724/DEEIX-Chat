@@ -18801,7 +18801,7 @@ const docTemplate = `{
                 "tags": [
                     "chat"
                 ],
-                "summary": "获取相机图像分析能力和临时分析图大小上限",
+                "summary": "获取相机图像分析能力、临时分析图大小上限和移动端云盘题库开关",
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -36657,6 +36657,7 @@ const docTemplate = `{
                 "maxPageBytes",
                 "maxPages",
                 "maxTotalBytes",
+                "questionBankEnabled",
                 "questionsEnabled",
                 "suggestionsEnabled"
             ],
@@ -36672,6 +36673,10 @@ const docTemplate = `{
                 },
                 "maxTotalBytes": {
                     "type": "integer"
+                },
+                "questionBankEnabled": {
+                    "description": "移动端云盘题库开关，独立于相机图像分析及模型配置。",
+                    "type": "boolean"
                 },
                 "questionsEnabled": {
                     "type": "boolean"

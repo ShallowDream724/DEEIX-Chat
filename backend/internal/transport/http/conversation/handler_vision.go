@@ -52,7 +52,7 @@ func (l *visionRequestLimiter) release(user uint) {
 }
 
 // GetVisionCapabilities godoc
-// @Summary 获取相机图像分析能力和临时分析图大小上限
+// @Summary 获取相机图像分析能力、临时分析图大小上限和移动端云盘题库开关
 // @Tags chat
 // @Produce json
 // @Security BearerAuth

@@ -107,12 +107,13 @@ const groups: Record<string, readonly ConfigGroup[]> = {
   ],
   vision: [
     { id: "vision-main", title: ["图像理解","Image understanding"], fields: [
-      ["chat.vision_inspect_enabled", ["启用图像理解","Enable image understanding"], ["允许移动端已开启的拍照功能调用所选模型。","Allow enabled camera features in the mobile app to use the configured model."]],
+      ["chat.vision_inspect_enabled", ["启用图像理解","Enable image understanding"], ["允许移动端的拍照建议和拍题定位调用所选模型。","Allow photo suggestions and question localization in the mobile app to use the configured model."]],
       ["chat.vision_inspect_model", ["平台模型","Platform model"], ["选择支持图片输入和文字输出的聊天模型。请求使用模型绑定的上游。","Choose a chat model that accepts images and returns text. Requests use its bound upstreams."]],
     ] },
     { id: "vision-scenarios", title: ["拍照功能","Camera features"], fields: [
       ["chat.vision_suggestions_enabled", ["拍照建议","Photo suggestions"], ["根据照片内容推荐可以提问或处理的事项。","Suggest what to ask or do with a photo."]],
       ["chat.vision_questions_enabled", ["拍题定位","Find questions in photos"], ["定位照片中的题目，让用户选择要解答的一题。","Locate questions in a photo so users can select the one they want."]],
+      ["chat.vision_question_bank_enabled", ["移动云盘题库","China Mobile Cloud Drive question bank"], ["允许移动端用户拍题时在移动云盘题库中搜索答案。","Let users search the question bank for answers when photographing questions in the mobile app."]],
     ] },
   ],
   files: [

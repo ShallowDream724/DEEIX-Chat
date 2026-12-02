@@ -1,3 +1,4 @@
+import type { VisionCapabilities } from '@deeix/api-contract';
 import type { ComposerSavedFile } from '../composer/composer-contract';
 import { composerRequest, type AttachmentPreparation } from '../composer/composer-api';
 import type { ChatLocalAttachment } from '../media/attachments';
@@ -44,14 +45,6 @@ export type CameraVisionOptions = {
 
 export type CameraSuggestion = { label: string; prompt: string };
 type VisionMode = 'suggestions' | 'questions';
-type VisionCapabilities = {
-  enabled: boolean;
-  suggestionsEnabled: boolean;
-  questionsEnabled: boolean;
-  maxPages: number;
-  maxPageBytes: number;
-  maxTotalBytes: number;
-};
 export type CameraAnalysis = {
   suggestions: CameraSuggestion[];
   questions: { id: string; label: string; printedLabel?: string; continuesPrevious?: boolean; text?: string; regions: { pageId: string; kind: FrameKind; box: readonly [number, number, number, number] }[] }[];

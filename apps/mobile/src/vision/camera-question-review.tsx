@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Animated, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { QuestionBankBinding } from '../question-bank';
+import { isQuestionCropAvailable } from '../question-crop';
 import type { ChatTheme } from '../theme/mobile-theme';
 import { detectedProblemId, questionVersion, type CameraProblem, type QuestionRegion } from './camera-problems';
 import { CameraQuestionCanvas } from './camera-question-canvas';
@@ -79,8 +80,8 @@ export function CameraQuestionReview(props: Props) {
   }, [frameIndex, page.id]);
   const activeProblem = activeFrame && vision.problems.find((problem) => problem.id === activeFrame.id);
   const frameChanged = activeProblem && editing && activeFrame && questionVersion(activeFrame) !== questionVersion(onlyOnPage([activeProblem], page.id)[0] ?? activeProblem);
-  const source = activeFrame ? sources[activeFrame.id] ?? 'bank' : 'bank';
-  const bankOwner = options?.bankOwner;
+  const bankOwner = vision.questionBankEnabled && isQuestionCropAvailable ? options?.bankOwner : undefined;
+  const source = bankOwner ? (activeFrame && sources[activeFrame.id]) ?? 'bank' : 'model';
   const showBinding = source === 'bank' && (managingBinding || vision.bankBindingRequired);
   const activeReading = activeProblem ? readingKey(activeProblem, source) : '';
   const currentRegion = activeFrame?.regions.find(({ id }) => id === edit?.active) ?? activeFrame?.regions[0];
@@ -273,10 +274,10 @@ export function CameraQuestionReview(props: Props) {
       <ReviewButton colors={colors} label="重拍本页" onPress={() => { setMenu(false); props.onRetake(); }} />
       <ReviewButton colors={colors} label="移除本页" onPress={() => { setMenu(false); props.onRemove(); }} />
       <ReviewButton colors={colors} label="发送原图" onPress={props.onSendOriginal} />
-      <ReviewButton colors={colors} label="用整页查题" onPress={() => { setMenu(false); useWholePage(); }} />
+      <ReviewButton colors={colors} label={bankOwner ? '用整页查题' : '使用整页'} onPress={() => { setMenu(false); useWholePage(); }} />
       {options?.onSolve && finalized.length > 0 ? <ReviewButton colors={colors} label="整页 AI 解答" disabled={vision.busySolving} onPress={() => { setMenu(false); solvePage(); }} /> : null}
       {options?.onSolve ? <ReviewButton colors={colors} label="按题号解答" onPress={() => { setMenu(false); setNumberEntry(''); }} /> : null}
-      {activeProblem && vision.results[activeProblem.id]?.bank?.timing ? <ReviewButton colors={colors} label="查题用时" onPress={() => setTimes(true)} /> : null}
+      {bankOwner && activeProblem && vision.results[activeProblem.id]?.bank?.timing ? <ReviewButton colors={colors} label="查题用时" onPress={() => setTimes(true)} /> : null}
     </>}
     </View> : null;
   return <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -324,7 +325,7 @@ export function CameraQuestionReview(props: Props) {
             onPress={() => sheet.snap(sheet.position === 'overview' ? 'split' : 'overview')}>
             <View style={[styles.grab, { backgroundColor: colors.border }]} /></Pressable></View> : null}
         {!wide && vision.pages.length > 1 ? <ReviewPager colors={colors} index={index} count={vision.pages.length} onPage={moveToPage} /> : null}
-        {activeProblem && !editingPanel ? (
+        {bankOwner && activeProblem && !editingPanel ? (
           <View style={[styles.sourceTabs, { backgroundColor: colors.bubble }]}>
             <SourceTab selected={source === 'bank'} label="搜题库" colors={colors} onPress={() => { wantedSolve.current = undefined; setSources((current) => ({ ...current, [activeProblem.id]: 'bank' })); }} />
             <SourceTab selected={source === 'model'} label="AI 答" colors={colors} onPress={() => {
@@ -336,7 +337,7 @@ export function CameraQuestionReview(props: Props) {
           </View>
         ) : null}
         {editingPanel ? null : showBinding && bankOwner ? <ScrollView contentContainerStyle={styles.bindingPanel}>
-          <QuestionBankBinding owner={bankOwner} onUnbound={vision.requireBankBinding} onBound={() => {
+          <QuestionBankBinding owner={bankOwner} openWhenRequired={vision.bankBindingRequired && !managingBinding} onUnbound={vision.requireBankBinding} onBound={() => {
             setManagingBinding(false);
             vision.resumeBankLookup();
           }} />
@@ -346,6 +347,10 @@ export function CameraQuestionReview(props: Props) {
             reading={{ ...reading[activeReading], offset: workspace.current.offsets[activeReading] }} onReading={updateReading}
             onExpand={() => sheet.snap('overview')} onCollapse={() => { if (sheet.position !== 'reading') sheet.snap('reading'); }}
             colors={colors} vision={vision} options={options} onFollowUp={props.onFollowUp} onAdd={addPage}
+            onSolve={() => {
+              setSources((current) => ({ ...current, [activeProblem.id]: 'model' }));
+              void vision.solve('selected', activeProblem.id);
+            }}
             onManageBinding={bankOwner && (() => setManagingBinding(true))} /> : <View style={styles.empty}>
           <ReadingStatus colors={colors} loading={page.inspection === 'loading'} message={inspectText ?? '选一个题框查看答案。'} />
           <ReviewButton colors={colors} label="使用整页" kind="outline" onPress={() => useWholePage()} />

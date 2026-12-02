@@ -17,6 +17,7 @@ const DEFAULTS = {
   vision_inspect_model: "",
   vision_suggestions_enabled: "true",
   vision_questions_enabled: "true",
+  vision_question_bank_enabled: "false",
 };
 
 export type VisionSettingKey = keyof typeof DEFAULTS;
@@ -54,6 +55,7 @@ export function useAdminVisionSettings() {
   const [state, setState] = React.useState<LoadedSettings | null>(null);
   const [loadError, setLoadError] = React.useState("");
   const [saving, setSaving] = React.useState(false);
+  const changedKeys = state ? SETTING_KEYS.filter((key) => state.draft[key] !== state.saved[key]) : [];
 
   const load = React.useCallback(async () => {
     setLoadError("");
@@ -86,7 +88,7 @@ export function useAdminVisionSettings() {
 
   async function save() {
     if (!state || saving) return;
-    const items = SETTING_KEYS.filter((key) => state.draft[key] !== state.saved[key]).map((key) => ({
+    const items = changedKeys.map((key) => ({
       namespace: NAMESPACE,
       key,
       value: state.draft[key],
@@ -110,5 +112,5 @@ export function useAdminVisionSettings() {
     }
   }
 
-  return { state, load, loadError, setValue, save, saving };
+  return { state, load, loadError, setValue, save, saving, changedKeys };
 }

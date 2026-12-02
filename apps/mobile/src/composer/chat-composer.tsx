@@ -261,17 +261,19 @@ export function ChatComposer({
   const canSend = value.trim().length > 0 || attachments.length > 0;
   const followUpFromCamera = useRef(continueCameraQuestion);
   followUpFromCamera.current = continueCameraQuestion;
+  const bankUserId = session?.user.publicID;
+  const bankOwner = useMemo(() => bankUserId ? { origin, userId: bankUserId } : undefined, [origin, bankUserId, sessionID]);
   const cameraOptions = useMemo<CameraVisionOptions>(() => ({
     origin,
     request,
     preparation: { preparationScope, current: () => currentExtras.current.scopeKey === scopeKey, temporary, policy: filePolicy },
-    bankOwner: session ? { origin: session.origin, userId: session.user.publicID } : undefined,
+    bankOwner,
     onSolve: session ? (capture, signal) => solveCameraQuestions(capture, {
       session, request, modelID: activeID || modelId || "", model, policy: filePolicy,
       controls: selections, options: Object.keys(options).length ? options : undefined,
     }, signal) : undefined,
     onFollowUp: (input) => followUpFromCamera.current(input),
-  }), [activeID, filePolicy, model, modelId, options, origin, preparationScope, request, scopeKey, selections, session, temporary]);
+  }), [activeID, bankOwner, filePolicy, model, modelId, options, origin, preparationScope, request, scopeKey, selections, session, temporary]);
 
   useEffect(() => {
     lifecycle.current++;

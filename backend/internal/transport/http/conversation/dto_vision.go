@@ -6,9 +6,11 @@ type VisionCapabilities struct {
 	Enabled            bool `json:"enabled"`
 	SuggestionsEnabled bool `json:"suggestionsEnabled"`
 	QuestionsEnabled   bool `json:"questionsEnabled"`
-	MaxPages           int  `json:"maxPages"`
-	MaxPageBytes       int  `json:"maxPageBytes"`
-	MaxTotalBytes      int  `json:"maxTotalBytes"`
+	// 移动端云盘题库开关，独立于相机图像分析及模型配置。
+	QuestionBankEnabled bool `json:"questionBankEnabled"`
+	MaxPages            int  `json:"maxPages"`
+	MaxPageBytes        int  `json:"maxPageBytes"`
+	MaxTotalBytes       int  `json:"maxTotalBytes"`
 }
 
 type VisionSuggestion struct {

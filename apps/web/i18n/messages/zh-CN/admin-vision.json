@@ -5,13 +5,13 @@
     "disabled": "已关闭",
     "unconfigured": "待选模型",
     "unavailable": "模型不可用",
-    "noScenarios": "拍照功能已关闭",
+    "noScenarios": "无图像理解场景",
     "ready": "已启用"
   },
   "fields": {
     "enabled": {
       "label": "启用图像理解",
-      "description": "允许移动端已开启的拍照功能调用所选模型。"
+      "description": "允许移动端的拍照建议和拍题定位调用所选模型。"
     },
     "suggestions": {
       "label": "拍照建议",
@@ -20,6 +20,10 @@
     "questions": {
       "label": "拍题定位",
       "description": "定位照片中的题目，让用户选择要解答的一题。"
+    },
+    "questionBank": {
+      "label": "移动云盘题库",
+      "description": "允许移动端用户拍题时在移动云盘题库中搜索答案。"
     }
   },
   "model": {

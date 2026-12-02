@@ -5674,6 +5674,8 @@ export interface VisionCapabilities {
   maxPageBytes: number;
   maxPages: number;
   maxTotalBytes: number;
+  /** 移动端云盘题库开关，独立于相机图像分析及模型配置。 */
+  questionBankEnabled: boolean;
   questionsEnabled: boolean;
   suggestionsEnabled: boolean;
 }
@@ -12523,7 +12525,7 @@ export namespace Vision {
    * No description
    * @tags chat
    * @name CapabilitiesList
-   * @summary 获取相机图像分析能力和临时分析图大小上限
+   * @summary 获取相机图像分析能力、临时分析图大小上限和移动端云盘题库开关
    * @request GET:/vision/capabilities
    * @secure
    */

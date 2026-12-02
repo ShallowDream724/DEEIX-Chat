@@ -22,13 +22,14 @@ const TOGGLE_KEYS = {
   enabled: "vision_inspect_enabled",
   suggestions: "vision_suggestions_enabled",
   questions: "vision_questions_enabled",
+  questionBank: "vision_question_bank_enabled",
 } as const;
 
 export function AdminVisionPage() {
   const t = useTranslations("adminVision");
   const tActions = useTranslations("common.actions");
   const tStates = useTranslations("common.states");
-  const { state, load, loadError, setValue, save, saving } = useAdminVisionSettings();
+  const { state, load, loadError, setValue, save, saving, changedKeys } = useAdminVisionSettings();
 
   if (!state || loadError) {
     return (
@@ -56,7 +57,7 @@ export function AdminVisionPage() {
   const hasDraftModel = Boolean(model) && options.some((option) => option.value === model);
   const hasSavedModel = Boolean(savedModel) && options.some((option) => option.value === savedModel);
   const missingModel = draft.vision_inspect_enabled === "true" && !hasDraftModel;
-  const dirty = Object.values(TOGGLE_KEYS).some((key) => draft[key] !== saved[key]) || model !== savedModel;
+  const missingModelForSave = missingModel && changedKeys.some((key) => key !== TOGGLE_KEYS.questionBank);
 
   let status = "ready";
   if (saved.vision_inspect_enabled !== "true") status = "disabled";
@@ -108,8 +109,8 @@ export function AdminVisionPage() {
           </span>
         }
         headerClassName="h-auto min-h-9 md:h-auto md:min-h-10"
-        actions={dirty ? (
-          <Button type="button" size="sm" disabled={saving || missingModel} onClick={() => void save()}>
+        actions={changedKeys.length > 0 ? (
+          <Button type="button" size="sm" disabled={saving || missingModelForSave} onClick={() => void save()}>
             <Save className="size-3.5" />
             {saving ? tActions("saving") : tActions("save")}
           </Button>
@@ -153,6 +154,7 @@ export function AdminVisionPage() {
         <SettingsFieldList>
           {renderToggle("suggestions")}
           {renderToggle("questions", 1)}
+          {renderToggle("questionBank", 2)}
         </SettingsFieldList>
       </SettingsSection>
     </SettingsPage>

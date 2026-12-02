@@ -5,13 +5,13 @@
     "disabled": "Off",
     "unconfigured": "Model required",
     "unavailable": "Model unavailable",
-    "noScenarios": "Camera features off",
+    "noScenarios": "No image understanding features",
     "ready": "Enabled"
   },
   "fields": {
     "enabled": {
       "label": "Enable image understanding",
-      "description": "Allow enabled camera features in the mobile app to use the configured model."
+      "description": "Allow photo suggestions and question localization in the mobile app to use the configured model."
     },
     "suggestions": {
       "label": "Photo suggestions",
@@ -20,6 +20,10 @@
     "questions": {
       "label": "Find questions in photos",
       "description": "Locate questions in a photo so users can select the one they want."
+    },
+    "questionBank": {
+      "label": "China Mobile Cloud Drive question bank",
+      "description": "Let users search the question bank for answers when photographing questions in the mobile app."
     }
   },
   "model": {

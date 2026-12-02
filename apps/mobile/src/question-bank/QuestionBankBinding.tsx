@@ -1,17 +1,21 @@
 import { getStringAsync } from 'expo-clipboard';
-import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, StyleSheet, Text, View } from 'react-native';
 import { TextButton } from '../chat/ui/controls';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { clearQuestionBankBinding, hasQuestionBankBinding, importQuestionBankBinding, importQuestionBankConfig, openQuestionBankLogin, QuestionBankImportError, type BankOwner } from './binding';
 
-type Props = { owner: BankOwner; onBound?: () => void; onUnbound?: () => void };
+type Props = { owner: BankOwner; openWhenRequired?: boolean; onBound?: () => void; onUnbound?: () => void };
+// The composer supplies one owner object per signed-in session. Cancelling the
+// browser should leave the worksheet usable until the user chooses to try again.
+const promptedOwners = new WeakSet<BankOwner>();
 
 export function QuestionBankBinding(props: Props) {
   return <BindingSettings key={JSON.stringify([props.owner.origin, props.owner.userId])} {...props} />;
 }
 
-function BindingSettings({ owner: { origin, userId }, onBound, onUnbound }: Props) {
+function BindingSettings({ owner, openWhenRequired = false, onBound, onUnbound }: Props) {
+  const { origin, userId } = owner;
   const { colors } = useMobileTheme();
   const [bound, setBound] = useState<boolean>();
   const [working, setWorking] = useState(false);
@@ -29,7 +33,7 @@ function BindingSettings({ owner: { origin, userId }, onBound, onUnbound }: Prop
     return () => { active.current = false; };
   }, [origin, userId]);
 
-  const perform = async (action: () => Promise<void>, message: string) => {
+  const perform = useCallback(async (action: () => Promise<void>, message: string) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setWorking(true);
@@ -40,16 +44,28 @@ function BindingSettings({ owner: { origin, userId }, onBound, onUnbound }: Prop
       inFlight.current = false;
       if (active.current) setWorking(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!openWhenRequired || bound !== false || error || promptedOwners.has(owner)) return;
+    const open = () => {
+      if (AppState.currentState !== 'active' || inFlight.current || promptedOwners.has(owner)) return;
+      promptedOwners.add(owner);
+      void perform(openQuestionBankLogin, '无法打开移动云盘登录页，请重试。');
+    };
+    open();
+    const listener = AppState.addEventListener('change', open);
+    return () => listener.remove();
+  }, [openWhenRequired, bound, error, owner, perform]);
 
   async function bind(source: 'file' | 'paste') {
-    const owner = { origin, userId };
     if (source === 'paste') {
       const config = await getStringAsync();
       if (!active.current) return;
       await importQuestionBankConfig(owner, config);
     } else if (!await importQuestionBankBinding(owner)) return;
     if (!active.current) return;
+    promptedOwners.delete(owner);
     setBound(true);
     onBound?.();
   }
@@ -70,8 +86,9 @@ function BindingSettings({ owner: { origin, userId }, onBound, onUnbound }: Prop
         onPress={() => void perform(() => bind('file'), '无法导入配置文件。')} />
       {bound ? <TextButton label="解除绑定" colors={colors} danger disabled={working}
         onPress={() => void perform(async () => {
-          await clearQuestionBankBinding({ origin, userId });
+          await clearQuestionBankBinding(owner);
           if (!active.current) return;
+          promptedOwners.add(owner);
           setBound(false);
           onUnbound?.();
         }, '无法解除绑定，请重试。')} /> : null}
