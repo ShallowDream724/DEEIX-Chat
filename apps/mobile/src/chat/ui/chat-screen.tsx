@@ -11,6 +11,7 @@ import { PictureViewer, type PictureSource } from '../../pictures/PictureViewer'
 import type { MobileSession } from '../../session/types';
 import { useMobileCapabilities } from '../../session/use-mobile-capabilities';
 import { useNativeUserSettings } from '../../settings/api';
+import { resolveChatSendShortcut } from '../../settings/chat-send-shortcut';
 import { notifyChatCompletion, useNativeCompletionNotifications } from '../../settings/completion-notifications';
 import { resolveChatDisplay } from '../../settings/display';
 import { useChatRuntime, type ChatRuntime } from '../runtime/use-chat-runtime';
@@ -545,7 +546,7 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
                 preserveDrafts={preserveDrafts}
                 reuseModelOptions={reuseModelOptions} billingEnabled={billingGating}
                 restoreDraftOnFailure={settings['chat.restore_draft_on_failure'] !== 'false'}
-                submitWithEnter={settings['chat.send_on_enter'] === 'enter'}
+                sendShortcut={resolveChatSendShortcut(settings['chat.send_on_enter'])}
                 heightPreference={settings['chat.input_height']}
                 voiceEnabled={active && !selectingScreenshots}
                 savedDraftFiles={!temporary && draftsReady && preserveDrafts ? storedDraft?.files ?? emptySavedFiles : undefined}

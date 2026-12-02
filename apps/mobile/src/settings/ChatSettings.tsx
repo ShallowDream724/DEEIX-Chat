@@ -1,17 +1,18 @@
-import type { BillingConfigDataResponse, FeaturePolicyResponse, PublicModelResponse, SpeechCapabilities, UserMemoryResponse, Voice } from '@deeix/api-contract';
-import { parseKindsJSON } from '@deeix/core';
-import { Pencil, Plus, Save, Trash2 } from 'lucide-react-native';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import type { BillingConfigDataResponse, FeaturePolicyResponse, PublicModelResponse, UserMemoryResponse } from '@deeix/api-contract';
+import { parseChatContentWidth, parseKindsJSON } from '@deeix/core';
+import { Pencil, Plus, Sparkles, Trash2 } from 'lucide-react-native';
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { resolveModelPresentationGroup } from '../../../web/entities/model/lib/model-presentation';
+import { modelDisplayName } from '../composer/composer-model';
 import type { SessionHost } from '../session/host';
 import { useMobileCapabilities } from '../session/use-mobile-capabilities';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { parseObject, patchAppearance, settingRequest, useNativeUserSettings, useSettingsResource } from './api';
-import {
-  ActionState, ResourceState, SettingDialog, SettingNote,
-  useSettingAction, useSettingsText,
-} from './controls';
 import { ChatDisplayAppearance } from './ChatDisplayAppearance';
+import { ChatSpeechSettings } from './ChatSpeechSettings';
+import { platformModifierShortcut, resolveChatSendShortcut } from './chat-send-shortcut';
+import { ResourceState, SettingDialog, SettingNote, useSettingAction, useSettingsText, useSettingsToast } from './controls';
 import { useSettingsMessages } from './messages';
 import { SettingsModelIcon } from './SettingsModelIcon';
 import {
@@ -20,8 +21,11 @@ import {
 } from './settings-layout';
 
 const MEMORY_PATH = '/memories/profile';
+const MAX_PREFERENCES = 20;
+type Preference = Pick<UserMemoryResponse, 'memoryKey' | 'value'>;
+
 function MemoryEditor({ session, complete, close }: {
-  session: SessionHost; complete: () => void; close: () => void;
+  session: SessionHost; complete: (preference: Preference) => void; close: () => void;
 }) {
   const t = useSettingsMessages().chatPage.memory;
   const action = useSettingAction();
@@ -31,203 +35,132 @@ function MemoryEditor({ session, complete, close }: {
     onClose={() => { if (!action.busy) close(); }}>
     <SettingsFields>
       <SettingsField compact label={t.name}>
-        <SettingsTextInput accessibilityLabel={t.name} placeholder={t.namePlaceholder} value={key} onChangeText={setKey} editable={!action.busy} maxLength={128} />
+        <SettingsTextInput autoFocus accessibilityLabel={t.name} placeholder={t.namePlaceholder} value={key} onChangeText={setKey} editable={!action.busy} maxLength={128} />
       </SettingsField>
       <SettingsField compact label={t.content}>
         <SettingsTextInput accessibilityLabel={t.content} placeholder={t.contentPlaceholder} value={value} onChangeText={setValue} maxLength={4096} multiline editable={!action.busy} />
       </SettingsField>
     </SettingsFields>
-    <ActionState state={action} />
+    {action.error && <SettingNote error>{action.error}</SettingNote>}
     <View style={styles.dialogFooter}>
-      <SettingsButton label={t.cancel} variant="ghost" disabled={action.busy} onPress={close} />
-      <SettingsButton label={action.busy ? t.adding : t.add} variant="primary" disabled={action.busy || !key.trim() || !value.trim()}
+      <SettingsButton label={t.cancel} small variant="ghost" disabled={action.busy} onPress={close} />
+      <SettingsButton label={action.busy ? t.adding : t.add} small variant="primary" disabled={action.busy || !key.trim() || !value.trim()}
         onPress={() => void action.run(async () => {
-          await settingRequest(session, MEMORY_PATH, 'PUT', { memoryKey: key.trim(), value: value.trim(), scope: 'preference' });
-          complete();
+          const preference = { memoryKey: key.trim(), value: value.trim() };
+          await settingRequest(session, MEMORY_PATH, 'PUT', { ...preference, scope: 'preference' });
+          complete(preference);
         })} />
     </View>
   </SettingDialog>;
 }
 
-function PreferenceRow({ session, item, refresh }: { session: SessionHost; item: UserMemoryResponse; refresh: () => void }) {
+function PreferenceRow({ session, item, onSave, onDelete }: {
+  session: SessionHost; item: Preference; onSave: (preference: Preference) => void; onDelete: (key: string) => void;
+}) {
   const t = useSettingsMessages().chatPage.memory;
   const { colors } = useMobileTheme();
   const action = useSettingAction();
   const [editing, setEditing] = useState<string>();
   const [confirming, setConfirming] = useState(false);
   if (editing !== undefined) return (
-    <View style={[styles.memoryEdit, { borderColor: colorOpacity(colors.border, .6) }]}>
+    <View style={[styles.memoryEdit, { borderColor: colorOpacity(colors.border, .6), backgroundColor: colors.background }]}>
       <View style={styles.memoryEditField}>
-        <Text numberOfLines={1} style={[styles.memoryLabel, { color: colors.foreground }]}>{item.memoryKey}</Text>
+        <Text numberOfLines={1} style={[styles.memoryLabel, { color: colorOpacity(colors.foreground, .8), fontWeight: '500' }]}>{item.memoryKey}</Text>
         <SettingsTextInput autoFocus multiline maxLength={4096} value={editing} accessibilityLabel={t.content}
           onChangeText={setEditing} editable={!action.busy} style={styles.memoryEditInput} />
         {action.error && <SettingNote error>{action.error}</SettingNote>}
       </View>
       <View style={styles.memoryEditActions}>
-        <SettingsButton label={t.save} small variant="primary" disabled={action.busy || !editing.trim()} onPress={() => void action.run(async () => {
+        <SettingsButton label={t.save} extraSmall variant="primary" disabled={action.busy || !editing.trim()} onPress={() => void action.run(async () => {
           const value = editing.trim();
           if (value !== item.value) {
-            await settingRequest(session, MEMORY_PATH, 'PUT', { memoryKey: item.memoryKey, value, scope: 'preference' });
-            refresh();
+            const preference = { memoryKey: item.memoryKey, value };
+            await settingRequest(session, MEMORY_PATH, 'PUT', { ...preference, scope: 'preference' });
+            onSave(preference);
           }
           setEditing(undefined);
         })} />
-        <SettingsButton label={t.cancel} small variant="ghost" disabled={action.busy} onPress={() => setEditing(undefined)} />
+        <SettingsButton label={t.cancel} extraSmall variant="ghost" disabled={action.busy} onPress={() => setEditing(undefined)} />
       </View>
     </View>
   );
   if (confirming) return (
-    <View style={[styles.memoryRow, { backgroundColor: colorOpacity(colors.danger, .08) }]}>
+    <View style={[styles.memoryConfirm, { backgroundColor: colorOpacity(colors.danger, .08) }]}>
       <View style={styles.memoryCopy}>
-        <Text numberOfLines={1} style={[styles.memoryLabel, { color: colors.foreground }]}>{item.memoryKey}</Text>
+        <Text numberOfLines={1} style={[styles.memoryText, { color: colors.foreground, fontWeight: '500' }]}>{item.memoryKey}</Text>
         <Text style={[styles.memoryLabel, { color: colors.danger }]}>{action.error || t.confirmDelete}</Text>
       </View>
-      <SettingsButton label={t.cancel} small variant="ghost" disabled={action.busy} onPress={() => setConfirming(false)} />
-      <SettingsButton label={t.delete} small variant="danger" disabled={action.busy} onPress={() => void action.run(async () => {
-        await settingRequest(session, MEMORY_PATH + '/' + encodeURIComponent(item.memoryKey), 'DELETE');
-        refresh();
-        setConfirming(false);
-      })} />
+      <View style={styles.memoryConfirmActions}>
+        <SettingsButton label={t.cancel} extraSmall variant="ghost" disabled={action.busy} onPress={() => setConfirming(false)} />
+        <SettingsButton label={t.delete} extraSmall variant="danger" disabled={action.busy} onPress={() => void action.run(async () => {
+          await settingRequest(session, MEMORY_PATH + '/' + encodeURIComponent(item.memoryKey), 'DELETE');
+          onDelete(item.memoryKey);
+        })} />
+      </View>
     </View>
   );
   return (
     <View style={styles.memoryRow}>
       <Text numberOfLines={1} style={[styles.memoryCopy, styles.memoryText, { color: colors.muted }]}>
-        <Text style={{ color: colors.foreground, fontWeight: '500' }}>{item.memoryKey}</Text>{t.separator}{item.value}
+        <Text style={{ color: colorOpacity(colors.foreground, .8), fontWeight: '500' }}>{item.memoryKey}</Text>{t.separator}{item.value}
       </Text>
-      <SettingsButton label={t.edit} icon={Pencil} iconOnly small variant="ghost" onPress={() => setEditing(item.value)} />
-      <SettingsButton label={t.delete} icon={Trash2} iconOnly small variant="ghost" onPress={() => setConfirming(true)} />
+      <View style={styles.memoryRowActions}>
+        <SettingsButton label={t.edit} icon={Pencil} iconOnly extraSmall variant="ghost" onPress={() => setEditing(item.value)} />
+        <SettingsButton label={t.delete} icon={Trash2} iconOnly extraSmall variant="ghost" onPress={() => setConfirming(true)} />
+      </View>
     </View>
   );
 }
 
 function PreferenceMemory({ session }: { session: SessionHost }) {
   const t = useSettingsMessages().chatPage.memory;
-  const { colors } = useMobileTheme();
+  const { colors, controlAccent, mutedSurface } = useMobileTheme();
+  const toast = useSettingsToast();
   const list = useSettingsResource(useCallback((signal: AbortSignal) =>
     settingRequest<UserMemoryResponse[]>(session, MEMORY_PATH, 'GET', undefined, signal), [session]));
   const [adding, setAdding] = useState(false);
-  const items = list.value?.filter((item) => item.scope === 'preference') ?? [];
+  const [localItems, setLocalItems] = useState<Preference[]>();
+  const items = localItems ?? list.value?.filter((item) => item.scope === 'preference') ?? [];
+  const atLimit = items.length >= MAX_PREFERENCES;
+  const upsert = (preference: Preference) => setLocalItems((current = items) => current.some((item) => item.memoryKey === preference.memoryKey)
+    ? current.map((item) => item.memoryKey === preference.memoryKey ? preference : item) : [preference, ...current]);
   return <SettingsSection title={t.sectionTitle}>
-    <View style={styles.memoryList}>
+    <View style={styles.memoryBody}>
       <View style={styles.memoryHeader}>
-        <Text style={[styles.memoryLabel, { color: colors.muted }]}>{list.value ? items.length : '--'} / 20</Text>
-        <SettingsButton label={items.length >= 20 ? t.full : t.addPreference} icon={Plus} small variant="ghost"
-          disabled={!list.value || items.length >= 20} onPress={() => setAdding(true)} />
+        <Text style={[styles.memoryLabel, { color: colors.muted }]}>{list.value ? items.length : '--'} / {MAX_PREFERENCES}</Text>
+        <SettingsButton label={atLimit ? t.full : t.addPreference} icon={Plus} small variant="ghost"
+          style={styles.memoryAdd} disabled={!list.value || atLimit} onPress={() => setAdding(true)} />
       </View>
-      {!list.value ? <ResourceState error={list.error} retry={list.retry} /> : !items.length ? (
-        <View style={[styles.memoryRow, { backgroundColor: colorOpacity(colors.bubble, .3) }]}>
+      {list.error ? <ResourceState error={list.error} retry={list.retry} /> : !list.value ? (
+        <View style={styles.memoryList}>
+          <View style={[styles.memorySkeleton, { backgroundColor: controlAccent }]} />
+          <View style={[styles.memorySkeleton, { width: '80%', backgroundColor: controlAccent }]} />
+        </View>
+      ) : !items.length ? (
+        <View style={[styles.memoryEmpty, { backgroundColor: colorOpacity(mutedSurface, .3) }]}>
           <Text style={[styles.memoryText, { color: colors.muted }]}>{t.empty}</Text>
         </View>
-      ) : items.map((item) => <PreferenceRow key={item.memoryKey} session={session} item={item} refresh={list.retry} />)}
-    </View>
-    {adding && <MemoryEditor session={session} close={() => setAdding(false)} complete={() => { setAdding(false); list.retry(); }} />}
-  </SettingsSection>;
-}
-
-function SpeechSettings({ session }: { session: SessionHost }) {
-  const t = useSettingsText();
-  const text = useSettingsMessages().chatPage.speech;
-  const { colors } = useMobileTheme();
-  const action = useSettingAction();
-  const preferences = useNativeUserSettings(session);
-  const [query, setQuery] = useState<string>();
-  const [searchTerm, setSearchTerm] = useState('');
-  const [styleDraft, setStyleDraft] = useState<{ provider: string; value: string }>();
-  const speech = useSettingsResource(useCallback((signal: AbortSignal) =>
-    settingRequest<SpeechCapabilities>(session, '/speech/capabilities', 'GET', undefined, signal), [session]));
-  const capability = speech.value?.selected_tts_provider
-    ? speech.value.tts?.find((item) => item.id === speech.value?.selected_tts_provider) : speech.value?.tts?.[0];
-  const provider = capability?.id ?? '';
-  const pastedID = query && /^[a-f\d]{32}$/i.test(query.trim()) ? query.trim().toLowerCase() : undefined;
-  const catalog = useSettingsResource(useCallback((signal: AbortSignal) =>
-    settingRequest<{ voices: Voice[] }>(session, '/speech/tts/voices?' + new URLSearchParams({ provider, ...(searchTerm ? { q: searchTerm } : {}) }).toString(), 'GET', undefined, signal),
-  [session, provider, searchTerm]), Boolean(capability?.supports_voice_search && query !== undefined && !pastedID));
-  useEffect(() => {
-    const text = query?.trim() ?? '';
-    const timeout = setTimeout(() => setSearchTerm(text), text ? 200 : 0);
-    return () => clearTimeout(timeout);
-  }, [query]);
-  if (!speech.value) return <SettingsSection title={text.sectionTitle}><ResourceState error={speech.error} retry={speech.retry} /></SettingsSection>;
-  const autoRead = preferences.settings['chat.auto_read_replies'];
-  const readPreference = (value?: string) => {
-    const data = parseObject(value);
-    const preference = data[provider];
-    return preference && typeof preference === 'object' ? preference as Record<string, unknown> : {};
-  };
-  const selected = readPreference(preferences.settings['chat.speech_preferences']);
-  const voice = String(selected.voice ?? (provider === 'deepseek' && preferences.settings['chat.speech_voice'] || ''));
-  const savedStyle = String(selected.style ?? capability?.default_style ?? '');
-  const style = styleDraft?.provider === provider ? styleDraft.value : savedStyle;
-  const dirty = style !== savedStyle;
-  const speed = String(selected.speed ?? '');
-  const update = (change: Record<string, string | undefined>) => preferences.update((current) => {
-    const data = parseObject(current['chat.speech_preferences']);
-    const next = { ...readPreference(current['chat.speech_preferences']), ...change };
-    if ('voice' in change && !change.voice) delete next.voice_name;
-    data[provider] = next;
-    return {
-      'chat.speech_preferences': JSON.stringify(data),
-      ...(provider === 'deepseek' && 'voice' in change && !change.voice ? { 'chat.speech_voice': '' } : {}),
-    };
-  });
-  const defaultLabel = (value?: string) => ({ value: '', label: value ? text.siteDefaultValue.replace('{value}', value) : text.siteDefault });
-  const labelVoice = ({ id, name }: Voice) => provider === 'deepseek' && (id === 'stella' || id === 'tide') ? text[id] : name;
-  const voiceCatalog = new Map<string, Voice>();
-  for (const option of [...(capability?.voices ?? []), ...(catalog.value?.voices ?? [])]) voiceCatalog.set(option.id, option);
-  const voices = [...voiceCatalog.values()].map((item) => ({ value: item.id, label: labelVoice(item) }));
-  if (voice && !voiceCatalog.has(voice)) voices.push({ value: voice, label: String(selected.voice_name || voice) });
-  if (pastedID && !voiceCatalog.has(pastedID) && voice !== pastedID) voices.push({ value: pastedID, label: text.voiceUseID.replace('{id}', pastedID) });
-  const speeds = capability?.speeds?.map((item) => ({ value: item.id, label: item.id === 'slow' || item.id === 'normal' || item.id === 'fast'
-    ? text.speeds[item.id] : item.name })) ?? [];
-  const disabled = !preferences.loaded || action.busy;
-  const saveStyle = (value?: string) => void action.run(async () => {
-    await update({ style: value });
-    setStyleDraft(undefined);
-  });
-  return <SettingsSection title={text.sectionTitle} actions={capability?.supports_style && dirty ? (
-    <SettingsButton label={t('保存', 'Save')} variant="primary" small icon={Save} onPress={() => saveStyle(style.trim() || undefined)} disabled={disabled} />
-  ) : undefined}>
-    <SettingsFields style={styles.speechFields}>
-      <SettingsFieldRow label={text.autoReadTitle} detail={capability ? text.autoReadDescription : text.unavailable}>
-        <SettingsSelect label={text.autoReadTitle} value={autoRead === 'true' || autoRead === 'false' ? autoRead : 'inherit'}
-          options={[
-            { value: 'inherit', label: text.siteDefaultValue.replace('{value}', speech.value.auto_read_replies_default ? text.autoReadOn : text.autoReadOff) },
-            { value: 'true', label: text.autoReadOn }, { value: 'false', label: text.autoReadOff },
-          ]} disabled={disabled || !capability} onChange={(value) => void action.run(() => preferences.update({ 'chat.auto_read_replies': value }))} />
-      </SettingsFieldRow>
-      {(voices.length > 0 || capability?.supports_voice_search) && (
-        <SettingsFieldRow label={text.voiceTitle} detail={text.voiceDescription}>
-          <SettingsSelect label={text.voiceTitle} value={voice}
-            options={[defaultLabel(voices.find(({ value }) => value === capability?.default_voice)?.label), ...voices]}
-            search={capability?.supports_voice_search} searchPlaceholder={text.voiceSearch} onSearch={capability?.supports_voice_search ? setQuery : undefined}
-            whenEmpty={catalog.error ? <View style={{ padding: 8 }}><ResourceState error={text.voiceSearchFailed} retry={catalog.retry} /></View> : (
-              <Text style={{ color: colors.muted, fontSize: 12, padding: 8 }}>{catalog.value ? text.voiceSearchEmpty : text.voiceSearchLoading}</Text>
-            )}
-            disabled={disabled}
-            onChange={(value) => void action.run(() => update({ voice: value || undefined, voice_name: voiceCatalog.get(value)?.name }))} />
-        </SettingsFieldRow>
-      )}
-      {speeds.length > 0 && <SettingsFieldRow label={text.speedTitle}>
-        <SettingsSelect label={text.speedTitle} value={speed} options={[defaultLabel(speeds.find(({ value }) => value === capability?.default_speed)?.label), ...speeds]}
-          disabled={disabled} onChange={(value) => void action.run(() => update({ speed: value || undefined }))} />
-      </SettingsFieldRow>}
-      {capability?.supports_style && <View style={styles.styleField}>
-        <View style={styles.memoryHeader}>
-          <Text style={[styles.styleLabel, { color: colors.foreground }]}>{text.styleTitle}</Text>
-          <SettingsButton label={text.restoreDefault} small variant="ghost" disabled={disabled || !dirty && selected.style === undefined} onPress={() => saveStyle()} />
-        </View>
-        <SettingsTextInput accessibilityLabel={text.styleTitle} multiline value={style} editable={!disabled}
-          onChangeText={(value) => setStyleDraft({ provider, value: Array.from(value).slice(0, capability.max_style_characters ?? 500).join('') })}
-          style={styles.styleInput} />
+      ) : <View style={styles.memoryList}>
+        {items.map((item) => <PreferenceRow key={item.memoryKey} session={session} item={item}
+          onSave={(preference) => { upsert(preference); toast.show(t.updated); }}
+          onDelete={(key) => {
+            setLocalItems((current = items) => current.filter((entry) => entry.memoryKey !== key));
+            toast.show(t.deleted);
+          }} />)}
       </View>}
-    </SettingsFields>
-    {action.error && <SettingNote error>{action.error}</SettingNote>}
+    </View>
+    {adding && <MemoryEditor session={session} close={() => setAdding(false)} complete={(preference) => {
+      upsert(preference);
+      setAdding(false);
+      toast.show(t.added);
+    }} />}
   </SettingsSection>;
 }
 
 export function ChatSettings({ session }: { session: SessionHost }) {
   useSyncExternalStore(session.subscribe, session.snapshot);
+  const t = useSettingsText();
+  const { colors, controlAccent } = useMobileTheme();
   const { defaultModel, input, display, context: contextText, file } = useSettingsMessages().chatPage;
   const flags = useMobileCapabilities(session);
   const preferences = useNativeUserSettings(session);
@@ -243,7 +176,9 @@ export function ChatSettings({ session }: { session: SessionHost }) {
     settingRequest<FeaturePolicyResponse>(session, '/settings/feature-policy', 'GET', undefined, signal), [session]));
   const { settings } = preferences;
   const appearance = parseObject(session.user.appearancePreferences);
-  const disabled = !preferences.loaded || action.busy;
+  const loading = !preferences.loaded || !models.value && !models.error || !context.value && !context.error ||
+    flags.billingGating && !billing.value && !billing.error;
+  const disabled = loading || action.busy;
   const apply = (key: string, value: string) => { void action.run(() => preferences.update({ [key]: value })); };
   const toggle = (key: string, label: string, detail: string, defaultValue = true, unavailable = false) => (
     <SettingsSwitch key={key} label={label} detail={detail} disabled={disabled || unavailable}
@@ -251,27 +186,45 @@ export function ChatSettings({ session }: { session: SessionHost }) {
       onChange={(value) => apply(key, String(value))} />
   );
   const changeAppearance = (key: string, value: string) => void appearanceAction.run(() => patchAppearance(session, { [key]: value }));
-  const modelOptions = (models.value ?? []).flatMap((model) => {
-    if (!model.platformModelName?.trim() || !parseKindsJSON(model.kindsJSON).includes('chat')) return [];
-    return [{ value: model.platformModelName, label: model.platformModelName }];
-  });
-  const modelIcons = new Map(models.value?.map((model) => [model.platformModelName, model.icon || model.vendor]));
-  const sendShortcut = settings['chat.send_on_enter'] || 'enter';
+  const modelOptions = useMemo(() => {
+    const groups = new Map<string, PublicModelResponse[]>();
+    for (const model of models.value ?? []) {
+      const { key } = resolveModelPresentationGroup(model);
+      const group = groups.get(key);
+      if (group) group.push(model);
+      else groups.set(key, [model]);
+    }
+    return [...groups.values()].flatMap((group) => group.flatMap((model) => {
+      const value = model.platformModelName?.trim();
+      if (!value || !parseKindsJSON(model.kindsJSON).includes('chat')) return [];
+      return [{ value, label: modelDisplayName(model), icon: model.icon || model.vendor }];
+    }));
+  }, [models.value]);
+  const modelIcons = useMemo(() => new Map(modelOptions.map(({ value, icon }) => [value, icon])), [modelOptions]);
+  const selectedModel = settings['chat.default_model']?.trim();
+  const sendShortcut = resolveChatSendShortcut(settings['chat.send_on_enter']);
   const shortcutOptions = [
-    { value: 'enter', label: 'Enter' }, { value: 'ctrl_enter', label: 'Ctrl+Enter' }, { value: 'meta_enter', label: 'Command+Enter' },
+    { value: 'enter', label: 'Enter' }, { value: platformModifierShortcut, label: platformModifierShortcut === 'meta_enter' ? 'Command+Enter' : 'Ctrl+Enter' },
   ];
-  const fileMode = settings['chat.file_mode'] || 'auto';
+  const inputHeight = settings['chat.input_height'];
+  const fileSetting = settings['chat.file_mode'];
+  const fileMode = fileSetting === 'full_context' || fileSetting === 'rag' ? fileSetting : 'auto';
   const billingUnavailable = !flags.billingGating || !billing.value || billing.value.config.mode === 'self';
   return <>
-    {!preferences.loaded && <ResourceState error={preferences.error} retry={() => void preferences.retry()} />}
+    {!preferences.loaded && preferences.error && <ResourceState error={preferences.error} retry={() => void preferences.retry()} />}
     {action.error && <SettingNote error>{action.error}</SettingNote>}
     <SettingsSection title={defaultModel.sectionTitle}>
       <SettingsFields style={styles.chatFields}>
         <SettingsFieldRow label={defaultModel.title} detail={defaultModel.description}>
-          <SettingsSelect search label={defaultModel.title} value={settings['chat.default_model'] || ''}
-            options={[{ value: '', label: defaultModel.systemRecommended }, ...modelOptions]}
-            renderOption={({ value }) => value ? <SettingsModelIcon origin={session.origin} icon={modelIcons.get(value)} /> : null}
-            disabled={disabled || !models.value} onChange={(value) => apply('chat.default_model', value)} />
+          {loading ? <View accessibilityLabel={t('正在加载模型', 'Loading models')} style={[styles.modelSkeleton, { backgroundColor: controlAccent }]} />
+            : <SettingsSelect search searchPlaceholder={t('搜索模型', 'Search models')} minMenuWidth={320} valueAlign="responsive-end"
+              label={defaultModel.title} value={selectedModel && modelIcons.has(selectedModel) ? selectedModel : ''}
+              options={[{ value: '', label: defaultModel.systemRecommended }, ...modelOptions]}
+              whenEmpty={<Text style={[styles.emptyOption, { color: colors.muted }]}>{t('没有匹配的模型', 'No matching models')}</Text>}
+              renderOption={({ value }) => value
+                ? <SettingsModelIcon origin={session.origin} size={14} icon={modelIcons.get(value)} allowExternal />
+                : <Sparkles size={14} color={colors.muted} strokeWidth={1} />}
+              disabled={disabled} onChange={(value) => apply('chat.default_model', value)} />}
         </SettingsFieldRow>
         {models.error && <ResourceState error={models.error} retry={models.retry} />}
         {toggle('chat.auto_generate_title', defaultModel.autoTitle, defaultModel.autoTitleDescription)}
@@ -282,11 +235,11 @@ export function ChatSettings({ session }: { session: SessionHost }) {
     <SettingsSection title={input.sectionTitle}>
       <SettingsFields style={styles.chatFields}>
         <SettingsFieldRow label={input.shortcutTitle} detail={input.shortcutDescription.replace('{shortcut}', shortcutOptions.find(({ value }) => value === sendShortcut)?.label ?? 'Enter')}>
-          <SettingsSelect label={input.shortcutTitle} value={sendShortcut} options={shortcutOptions}
+          <SettingsSelect label={input.shortcutTitle} value={sendShortcut} options={shortcutOptions} valueAlign="responsive-end"
             disabled={disabled} onChange={(value) => apply('chat.send_on_enter', value)} />
         </SettingsFieldRow>
         <SettingsFieldRow label={input.heightTitle} detail={input.heightDescription}>
-          <SettingsSelect label={input.heightTitle} value={settings['chat.input_height'] || 'standard'}
+          <SettingsSelect label={input.heightTitle} value={inputHeight === 'compact' || inputHeight === 'loose' ? inputHeight : 'standard'} valueAlign="responsive-end"
             options={Object.entries(input.height).map(([value, label]) => ({ value, label }))}
             disabled={disabled} onChange={(value) => apply('chat.input_height', value)} />
         </SettingsFieldRow>
@@ -297,7 +250,7 @@ export function ChatSettings({ session }: { session: SessionHost }) {
       </SettingsFields>
     </SettingsSection>
     <SettingsSeparator />
-    <SpeechSettings session={session} />
+    <ChatSpeechSettings session={session} loading={loading} />
     <SettingsSeparator />
     <SettingsSection title={display.sectionTitle}>
       <SettingsFields style={styles.chatFields}>
@@ -309,7 +262,7 @@ export function ChatSettings({ session }: { session: SessionHost }) {
         {toggle('chat.show_token_usage', display.tokenTitle, display.tokenDescription)}
         {toggle('chat.show_latency', display.latencyTitle, display.latencyDescription)}
         {toggle('chat.show_billing_cost', display.costTitle, display.costDescription, true, billingUnavailable)}
-        <ChatDisplayAppearance width={settings['chat.content_width'] || 'compact'} disabled={disabled} appearanceBusy={appearanceAction.busy}
+        <ChatDisplayAppearance width={parseChatContentWidth(settings['chat.content_width'])} disabled={disabled} appearanceBusy={appearanceAction.busy}
           font={typeof appearance.chatFont === 'string' ? appearance.chatFont : 'default'}
           weight={typeof appearance.chatFontWeight === 'string' ? appearance.chatFontWeight : 'regular'}
           onWidth={(value) => apply('chat.content_width', value)}
@@ -329,7 +282,7 @@ export function ChatSettings({ session }: { session: SessionHost }) {
     <SettingsSection title={file.sectionTitle}>
       <SettingsFieldRow label={file.modeTitle}
         detail={file.modeDescription[fileMode === 'full_context' ? 'fullContext' : fileMode === 'rag' ? 'rag' : 'auto']}>
-        <SettingsSelect label={file.modeTitle} value={fileMode}
+        <SettingsSelect label={file.modeTitle} value={fileMode} valueAlign="responsive-end"
           options={[
             { value: 'auto', label: file.mode.auto }, { value: 'full_context', label: file.mode.fullContext }, { value: 'rag', label: file.mode.rag },
           ]} disabled={disabled} onChange={(value) => apply('chat.file_mode', value)} />
@@ -342,19 +295,24 @@ export function ChatSettings({ session }: { session: SessionHost }) {
 
 const styles = StyleSheet.create({
   chatFields: { gap: 16 },
-  speechFields: { gap: 16 },
+  modelSkeleton: { width: '100%', height: 32, borderRadius: 6 },
+  emptyOption: { paddingHorizontal: 8, paddingVertical: 10, fontSize: 12 },
   dialogFooter: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
+  memoryBody: { gap: 8 },
   memoryList: { gap: 4 },
-  memoryHeader: { minHeight: 32, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  memoryRow: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 3, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 2 },
+  memoryHeader: { height: 32, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  memoryAdd: { paddingHorizontal: 8 },
+  memorySkeleton: { width: '100%', height: 36, borderRadius: 6 },
+  memoryEmpty: { height: 36, justifyContent: 'center', borderRadius: 6, paddingHorizontal: 10 },
+  memoryRow: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 6 },
+  memoryRowActions: { flexDirection: 'row', gap: 2 },
   memoryCopy: { flex: 1, minWidth: 0 },
   memoryText: { fontSize: 12, lineHeight: 20 },
-  memoryLabel: { fontSize: 11, lineHeight: 16, fontWeight: '500', fontVariant: ['tabular-nums'] },
+  memoryLabel: { fontSize: 11, lineHeight: 16, fontVariant: ['tabular-nums'] },
   memoryEdit: { flexDirection: 'row', gap: 8, borderWidth: 1, borderRadius: 6, paddingHorizontal: 10, paddingVertical: 8 },
   memoryEditField: { flex: 1, minWidth: 0, gap: 4 },
-  memoryEditInput: { height: 64, fontSize: 12 },
+  memoryEditInput: { height: 56, fontSize: 12, lineHeight: 19, paddingHorizontal: 10, paddingVertical: 6 },
   memoryEditActions: { paddingTop: 20, gap: 4 },
-  styleField: { gap: 5 },
-  styleLabel: { fontSize: 12, fontWeight: '500' },
-  styleInput: { height: 80, fontSize: 12 },
+  memoryConfirm: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 6, paddingHorizontal: 10, paddingVertical: 8 },
+  memoryConfirmActions: { flexDirection: 'row', gap: 4 },
 });

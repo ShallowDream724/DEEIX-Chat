@@ -129,8 +129,8 @@ export function SettingSwitch({ label, detail, value, onChange, disabled }: {
   </SettingItem>;
 }
 
-export function SettingDialog({ title, children, onClose, maxWidth, workspace, description }: {
-  title: string; children: ReactNode; onClose: () => void; maxWidth?: number; workspace?: boolean; description?: string;
+export function SettingDialog({ title, children, onClose, maxWidth, workspace, description, footer }: {
+  title: string; children: ReactNode; onClose: () => void; maxWidth?: number; workspace?: boolean; description?: string; footer?: ReactNode;
 }) {
   const t = useSettingsText();
   const { colors, dark } = useMobileTheme();
@@ -142,7 +142,7 @@ export function SettingDialog({ title, children, onClose, maxWidth, workspace, d
         <View accessibilityViewIsModal style={[styles.modal, workspace && styles.workspaceModal,
           { backgroundColor: colors.background, borderColor: workspace ? colors.border + '99' : colors.border }, maxWidth !== undefined && { maxWidth }]}>
           {workspace ? (
-            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.workspaceModalContent}>
+            <ScrollView style={styles.modalScroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.workspaceModalContent}>
               <View style={styles.workspaceModalHeader}>
                 <Text accessibilityRole="header" style={[styles.workspaceModalTitle, { color: colors.foreground }]}>{title}</Text>
                 {description && <Text style={[styles.workspaceModalDescription, { color: colors.muted }]}>{description}</Text>}
@@ -157,9 +157,10 @@ export function SettingDialog({ title, children, onClose, maxWidth, workspace, d
                   <X size={21} color={colors.subtle} />
                 </Pressable>
               </View>
-              <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.modalContent}>{children}</ScrollView>
+              <ScrollView style={styles.modalScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.modalContent}>{children}</ScrollView>
             </>
           )}
+          {footer && <View style={styles.dialogFooter}>{footer}</View>}
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -250,11 +251,14 @@ const styles = StyleSheet.create({
   modal: { width: '100%', maxWidth: 560, maxHeight: '100%', borderWidth: 1, borderRadius: 13, overflow: 'hidden' },
   modalHeader: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 15, paddingBottom: 8, gap: 8 },
   modalContent: { padding: 16, paddingTop: 4, gap: 10 },
+  modalScroll: { flexShrink: 1, minHeight: 0 },
   workspaceModal: { borderRadius: 8 },
   workspaceModalContent: { padding: 20, gap: 16 },
   workspaceModalHeader: { gap: 6 },
   workspaceModalTitle: { fontSize: 14, lineHeight: 20, fontWeight: '600' },
   workspaceModalDescription: { fontSize: 12, lineHeight: 20 },
+  dialogFooter: { flexShrink: 0, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center',
+    paddingHorizontal: 20, paddingBottom: 16, paddingTop: 4, gap: 8 },
   toastPosition: { position: 'absolute', maxWidth: '94%' },
   toast: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 10,
     borderRadius: 8, borderWidth: 1, elevation: 2 },

@@ -2,6 +2,7 @@ import type { PublicModelResponse } from "@deeix/api-contract";
 import type { Ref } from "react";
 import type { ChatLocalAttachment, ChatMessageAttachment } from "../chat/runtime/types";
 import type { MobileSession } from "../session/types";
+import type { ChatSendShortcut } from "../settings/chat-send-shortcut";
 
 export type ComposerAttachment = ChatLocalAttachment;
 export type ComposerModel = PublicModelResponse;
@@ -70,7 +71,7 @@ export interface ChatComposerProps {
   preserveDrafts?: boolean;
   restoreDraftOnFailure?: boolean;
   reuseModelOptions?: boolean;
-  submitWithEnter?: boolean;
+  sendShortcut?: ChatSendShortcut;
   heightPreference?: string;
   voiceEnabled?: boolean;
   savedDraftFiles?: readonly ComposerSavedFile[];

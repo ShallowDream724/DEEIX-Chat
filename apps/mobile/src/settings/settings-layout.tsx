@@ -38,7 +38,7 @@ export function SettingsSectionHeader({ title, actions, style }: { title: string
 export function SettingsSeparator() {
   const { colors } = useMobileTheme();
   const { width } = useWindowDimensions();
-  return <View style={{ backgroundColor: colors.border, height: 1, marginHorizontal: 2, marginVertical: width >= 1280 ? 40 : width >= 768 ? 32 : 28 }} />;
+  return <View style={{ backgroundColor: colors.border, height: StyleSheet.hairlineWidth, marginHorizontal: width >= 1280 ? 4 : 2, marginVertical: width >= 1280 ? 40 : width >= 768 ? 32 : 28 }} />;
 }
 
 export function SettingsFields({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
@@ -57,17 +57,18 @@ export function SettingsField({ label, detail, compact, children }: { label: str
   );
 }
 
-export function SettingsFieldRow({ label, detail, children }: { label: string; detail?: string; children: ReactNode }) {
+export function SettingsFieldRow({ label, detail, children, inlineControl }: { label: string; detail?: string; children: ReactNode; inlineControl?: boolean }) {
   const { colors } = useMobileTheme();
   const { width } = useWindowDimensions();
   const tablet = width >= 768;
   return (
-    <View style={[styles.fieldRow, tablet && { flexDirection: "row", gap: width >= 1280 ? 24 : 16 }]}>
-      <View style={[styles.fieldCopy, tablet && { flex: 1 }]}>
+    <View style={[styles.fieldRow, (tablet || inlineControl) && { flexDirection: "row", gap: tablet ? width >= 1280 ? 24 : 16 : 8 },
+      inlineControl && { alignItems: "center", justifyContent: "space-between" }]}>
+      <View style={[styles.fieldCopy, (tablet || inlineControl) && { flex: 1 }]}>
         <Text style={[styles.label, { color: colorOpacity(colors.foreground, .8) }]}>{label}</Text>
         {detail ? <Text style={[styles.detail, { color: colors.muted }]}>{detail}</Text> : null}
       </View>
-      <View style={tablet ? { width: width >= 1280 ? 208 : 176, alignItems: "flex-end" } : styles.fieldControl}>{children}</View>
+      <View style={tablet && !inlineControl ? { width: width >= 1280 ? 208 : 176, alignItems: "flex-end" } : styles.fieldControl}>{children}</View>
     </View>
   );
 }
@@ -88,39 +89,42 @@ export function SettingsTextInput({ accessibilityLabel, style, onFocus, onBlur, 
   );
 }
 
-export function SettingsSwitch({ label, detail, value, onChange, disabled }: {
-  label: string; detail?: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean;
+export function SettingsSwitch({ label, detail, value, onChange, disabled, accessibilityLabel }: {
+  label: string; detail?: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean; accessibilityLabel?: string;
 }) {
   return (
-    <SettingsFieldRow label={label} detail={detail}>
-      <MobileSwitch label={label} value={value} onChange={onChange} disabled={disabled} />
+    <SettingsFieldRow label={label} detail={detail} inlineControl>
+      <MobileSwitch label={accessibilityLabel ?? label} value={value} onChange={onChange} disabled={disabled} />
     </SettingsFieldRow>
   );
 }
 
-export function SettingsButton({ label, icon: Icon, onPress, disabled, variant = "outline", small, iconOnly }: {
+export function SettingsButton({ label, icon: Icon, onPress, disabled, variant = "outline", small, extraSmall, iconOnly, style }: {
   label: string;
   icon?: LucideIcon;
   onPress: () => void;
   disabled?: boolean;
   variant?: "outline" | "primary" | "secondary" | "ghost" | "danger";
   small?: boolean;
+  extraSmall?: boolean;
   iconOnly?: boolean;
+  style?: StyleProp<ViewStyle>;
 }) {
-  const { colors, dark, input, primaryForeground, dangerForeground, controlAccent } = useMobileTheme();
+  const { colors, dark, input, primaryForeground, secondaryForeground, dangerForeground, controlAccent } = useMobileTheme();
   const background = variant === "primary" ? colors.accent : variant === "secondary" ? colors.bubble : variant === "danger" ? dark ? colorOpacity(colors.danger, .6) : colors.danger :
     variant === "outline" && dark ? colorOpacity(input, .3) : "transparent";
-  const foreground = variant === "primary" ? primaryForeground : variant === "danger" ? dangerForeground : variant === "ghost" ? colors.muted : colors.foreground;
+  const foreground = variant === "primary" ? primaryForeground : variant === "secondary" ? secondaryForeground
+    : variant === "danger" ? dangerForeground : variant === "ghost" && iconOnly ? colors.muted : colors.foreground;
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} onPress={onPress} disabled={disabled} hitSlop={6}
       style={({ pressed }) => [styles.button, Icon && styles.buttonWithIcon, small && styles.smallButton, iconOnly && styles.iconButton,
-        iconOnly && small && styles.smallIconButton, {
+        extraSmall && styles.extraSmallButton, iconOnly && (small || extraSmall) && styles.smallIconButton, {
         backgroundColor: pressed && (variant === "ghost" || variant === "outline") ? controlAccent : background,
         borderColor: variant === "outline" ? colorOpacity(input, .4) : "transparent",
         opacity: disabled ? .5 : pressed && (variant === "primary" || variant === "danger") ? .9 : 1,
-      }]}>
+      }, style]}>
       {Icon ? <Icon size={14} strokeWidth={1.5} color={foreground} /> : null}
-      {!iconOnly && <Text numberOfLines={1} style={{ color: foreground, fontSize: 12, fontWeight: "500" }}>{label}</Text>}
+      {!iconOnly && <Text numberOfLines={1} style={{ flexShrink: 1, color: foreground, fontSize: extraSmall ? 11 : 12, fontWeight: "500" }}>{label}</Text>}
     </Pressable>
   );
 }
@@ -155,23 +159,23 @@ export function SettingsPopover({ anchor, minWidth, preferredHeight, align = "st
   );
 }
 
-export function SettingsDropdown({ label, icon, iconOnly, options, disabled }: {
-  label: string; icon?: LucideIcon; iconOnly?: boolean; disabled?: boolean;
-  options: { label: string; action: () => void; danger?: boolean; disabled?: boolean; icon?: LucideIcon }[];
+export function SettingsDropdown({ label, icon, iconOnly, options, disabled, variant }: {
+  label: string; icon?: LucideIcon; iconOnly?: boolean; disabled?: boolean; variant?: "outline" | "ghost";
+  options: { label: string; action: () => void; danger?: boolean; disabled?: boolean; icon?: LucideIcon; leading?: ReactNode }[];
 }) {
   const { colors } = useMobileTheme();
   const ref = useRef<View>(null);
   const [anchor, setAnchor] = useState<LayoutRectangle>();
   return (
     <View ref={ref} collapsable={false}>
-      <SettingsButton label={label} icon={icon} iconOnly={iconOnly} variant={iconOnly ? "ghost" : "outline"} disabled={disabled}
+      <SettingsButton label={label} icon={icon} iconOnly={iconOnly} variant={variant ?? (iconOnly ? "ghost" : "outline")} disabled={disabled}
         onPress={() => ref.current?.measureInWindow((x, y, width, height) => setAnchor({ x, y, width, height }))} />
-      {anchor && <SettingsPopover anchor={anchor} minWidth={160} onClose={() => setAnchor(undefined)}>
+      {anchor && <SettingsPopover anchor={anchor} align="end" minWidth={160} onClose={() => setAnchor(undefined)}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.popoverOptions}>
-          {options.map(({ label, action, danger, disabled, icon: Icon }) => (
+          {options.map(({ label, action, danger, disabled, icon: Icon, leading }) => (
             <Pressable key={label} accessibilityRole="menuitem" disabled={disabled} onPress={() => { setAnchor(undefined); action(); }}
               style={({ pressed }) => [styles.option, pressed && { backgroundColor: colors.bubble }, disabled && styles.disabled]}>
-              {Icon && <Icon size={14} strokeWidth={1.5} color={danger ? colors.danger : colors.muted} />}
+              {leading ?? (Icon && <Icon size={14} strokeWidth={1.5} color={danger ? colors.danger : colors.muted} />)}
               <Text style={[styles.optionLabel, { color: danger ? colors.danger : colors.foreground }]}>{label}</Text>
             </Pressable>
           ))}
@@ -182,7 +186,7 @@ export function SettingsDropdown({ label, icon, iconOnly, options, disabled }: {
 }
 
 export function SettingsSelect<T extends string>({ label, value, options, onChange, disabled, search, renderOption, searchPlaceholder,
-  onSearch, whenEmpty }: {
+  onSearch, whenEmpty, valueAlign, minMenuWidth, popoverAlign }: {
   label: string;
   value: T;
   options: readonly SettingOption<T>[];
@@ -192,10 +196,14 @@ export function SettingsSelect<T extends string>({ label, value, options, onChan
   searchPlaceholder?: string;
   onSearch?: (query: string | undefined) => void;
   whenEmpty?: ReactNode;
+  valueAlign?: 'start' | 'responsive-end';
+  minMenuWidth?: number;
+  popoverAlign?: 'start' | 'end';
   renderOption?: (option: SettingOption<T>) => ReactNode;
 }) {
   const t = useSettingsText();
   const { colors, input, dark } = useMobileTheme();
+  const { width: viewport } = useWindowDimensions();
   const ref = useRef<View>(null);
   const [anchor, setAnchor] = useState<LayoutRectangle>();
   const [query, setQuery] = useState("");
@@ -214,11 +222,15 @@ export function SettingsSelect<T extends string>({ label, value, options, onChan
           ref.current?.measureInWindow((x, y, width, height) => setAnchor({ x, y, width, height }));
         }}
         style={[styles.select, { borderColor: colorOpacity(input, .4), backgroundColor: dark ? colorOpacity(input, .3) : "transparent" }, disabled && styles.disabled]}>
-        {current && renderOption && renderOption(current)}
-        <Text numberOfLines={1} style={[styles.optionLabel, { color: current ? colors.foreground : colors.muted }]}>{current?.label ?? (value || "—")}</Text>
+        <View style={[styles.selectedValue, valueAlign === "responsive-end" && viewport >= 768 && { justifyContent: "flex-end" }]}>
+          {current && renderOption?.(current)}
+          <Text numberOfLines={1} style={[styles.selectedLabel, { color: current ? colors.foreground : colors.muted }]}>
+            {current?.label ?? (value || "—")}
+          </Text>
+        </View>
         <ChevronDown color={colors.muted} size={12} opacity={.5} />
       </Pressable>
-      {anchor && <SettingsPopover anchor={anchor} minWidth={search ? 296 : undefined} onClose={close}>
+      {anchor && <SettingsPopover anchor={anchor} align={popoverAlign} minWidth={minMenuWidth ?? (search ? 320 : undefined)} onClose={close}>
         {search && <SettingsTextInput accessibilityLabel={searchPlaceholder ?? t("搜索", "Search")} placeholder={searchPlaceholder ?? t("搜索", "Search")} value={query}
           onChangeText={(next) => { setQuery(next); setLimit(60); onSearch?.(next); }} autoCapitalize="none" autoCorrect={false} />}
         <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.popoverOptions}>
@@ -248,7 +260,7 @@ export function SettingsPreviewGrid({ children, toast }: { children: ReactNode; 
   const gap = width >= 1280 ? 16 : width >= 768 ? 12 : 8;
   const items = Children.toArray(children);
   return (
-    <View style={{ gap, width: toast && width >= 640 ? "75%" : "100%" }}>
+    <View style={{ gap, width: toast && width >= 640 ? "75%" : "100%", paddingRight: toast && width >= 640 ? gap / 4 : 0 }}>
       {Array.from({ length: Math.ceil(items.length / count) }, (_, row) => (
         <View key={row} style={[styles.gridRow, { gap }]}>
           {Array.from({ length: count }, (_, column) => (
@@ -277,10 +289,10 @@ export function SettingsPreview({ label, selected, disabled, onPress, style, chi
 
 const styles = StyleSheet.create({
   section: { paddingHorizontal: 2 },
-  sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, height: 36 },
-  sectionHeaderTablet: { height: 40, gap: 12 },
+  sectionHeader: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, minHeight: 36 },
+  sectionHeaderTablet: { minHeight: 40, gap: 12 },
   sectionTitle: { flexShrink: 1, fontSize: 14, fontWeight: "600", lineHeight: 20 },
-  actions: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 8 },
+  actions: { flexDirection: "row", flexWrap: "wrap", maxWidth: "100%", alignItems: "center", justifyContent: "flex-end", marginStart: "auto", gap: 8 },
   field: { gap: 12 },
   compactField: { gap: 4 },
   fieldRow: { gap: 8, alignItems: "stretch" },
@@ -294,9 +306,12 @@ const styles = StyleSheet.create({
   button: { height: 32, paddingHorizontal: 16, borderWidth: 1, borderRadius: 6, gap: 8, flexDirection: "row", alignItems: "center", justifyContent: "center" },
   buttonWithIcon: { paddingHorizontal: 12 },
   smallButton: { height: 28, paddingHorizontal: 10, gap: 6 },
+  extraSmallButton: { height: 24, paddingHorizontal: 8, gap: 4 },
   iconButton: { width: 32, height: 32, paddingHorizontal: 0 },
   smallIconButton: { width: 24, height: 24 },
   selectContainer: { width: "100%", minWidth: 0 },
+  selectedValue: { minWidth: 0, flex: 1, flexDirection: "row", gap: 8, alignItems: "center" },
+  selectedLabel: { flexShrink: 1, fontSize: 12, lineHeight: 18 },
   select: { flexDirection: "row", alignItems: "center", gap: 8, height: 32, paddingHorizontal: 12, borderWidth: 1, borderRadius: 6 },
   popoverLayer: { flex: 1 },
   popover: { position: "absolute", borderWidth: StyleSheet.hairlineWidth, borderRadius: 6, padding: 4, elevation: 4 },

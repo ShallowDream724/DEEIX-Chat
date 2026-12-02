@@ -56,7 +56,7 @@ function mix(base: string, tint: string, weight: number) {
 
 function resolvePalette(preset: ThemePreset, dark: boolean) {
   const {
-    input, mutedSurface, primaryForeground, dangerForeground, controlAccent, focusRing, chart1, chart2,
+    input, mutedSurface, pure, pureForeground, primaryForeground, secondaryForeground, dangerForeground, controlAccent, focusRing, chart1, chart2,
     sidebarForeground, sidebarAccent, sidebarAccentForeground, ...source
   } = webPalette[preset][dark ? "dark" : "light"];
   const colors: ChatTheme = {
@@ -67,7 +67,7 @@ function resolvePalette(preset: ThemePreset, dark: boolean) {
     inverse: source.surface,
   };
   return {
-    colors, input, mutedSurface, primaryForeground, dangerForeground, controlAccent, focusRing, chart1, chart2,
+    colors, input, mutedSurface, pure, pureForeground, primaryForeground, secondaryForeground, dangerForeground, controlAccent, focusRing, chart1, chart2,
     sidebar: {
       foreground: sidebarForeground,
       accentForeground: sidebarAccentForeground,

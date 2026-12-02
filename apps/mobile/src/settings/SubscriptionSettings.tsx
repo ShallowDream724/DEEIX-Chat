@@ -16,7 +16,7 @@ import { useMobileCheckout } from './mobile-checkout';
 import { useSettingsMessages } from './messages';
 import { colorOpacity, SettingsButton, SettingsSectionHeader, SettingsTextInput } from './settings-layout';
 import { SubscriptionActivity } from './subscription-activity';
-import { defaultPrice, formatPlanCredit, isFreePlan, PaymentSelection, paymentTitle, planRank, PlanSelection, priceLabel,
+import { defaultPrice, formatPlanCredit, isFreePlan, PaymentSelection, paymentDescription, paymentTitle, planRank, PlanSelection, priceLabel,
   type PlanPayment } from './subscription-plans';
 import { BillingDivider, BillingMetricTiles, BillingText } from './subscription-ui';
 import { UsageTrend } from './subscription-trend';
@@ -94,14 +94,14 @@ function SubscriptionSummary({ mode, summary, current, display, locale, canPay, 
   const { currentSubscription, entitlements: entitlementLabels, periodUsage, periodOverage, usageBilling, selfMode, redemption } = messages;
   const sectionGap = width >= 1280 ? 32 : width >= 768 ? 28 : 24;
   const compact = width < 640;
-  const stackPlan = width / fontScale < 240;
+  const stackPlan = width / fontScale < 340;
   const cardColor = colorOpacity(mutedSurface, .35);
   const balance = formatBillingDisplayBalanceFromUSD(summary.account?.balanceUSD ?? 0, display);
   const redeem = <SettingsButton icon={Ticket} label={redemption.open} onPress={() => openDialog('redeem')} />;
   const topUp = paymentAvailable && <SettingsButton icon={Banknote} label={usageBilling.topUp} disabled={!canPay}
     onPress={() => openDialog('topup')} />;
   if (mode === 'usage') return <View style={{ gap: width >= 768 ? 20 : 16 }}>
-    <View style={[styles.row, compact && styles.compactRow]}>
+    <View style={[styles.row, !compact && styles.wideHeader, compact && styles.compactRow]}>
       <BillingText strong>{usageBilling.title}</BillingText>
       <View style={styles.actions}>{redeem}{topUp}</View>
     </View>
@@ -130,7 +130,7 @@ function SubscriptionSummary({ mode, summary, current, display, locale, canPay, 
   const allowance = formatPlanCredit(credit, display);
   const amountUsed = formatPlanCredit(used, display);
   return <View style={{ gap: sectionGap }}>
-    <View style={[styles.subscriptionHeader, stackPlan && styles.compactRow]}>
+    <View style={[styles.subscriptionHeader, width >= 768 && styles.wideHeader, stackPlan && styles.compactRow]}>
       <View style={[styles.currentPlan, stackPlan && styles.stackedPlan]}>
         <BillingText strong>{currentSubscription.title}</BillingText>
         <Text numberOfLines={1} style={[styles.planName, { color: colors.foreground }]}>{current?.name || currentSubscription.none}</Text>
@@ -152,7 +152,7 @@ function SubscriptionSummary({ mode, summary, current, display, locale, canPay, 
         const dateRange = entitlementLabels.range.replace('{start}', start).replace('{end}', end);
         const creditLabel = entitlementLabels.credit.replace('{credit}', itemCredit);
         return <View key={item.id} style={styles.entitlement}>
-          <BillingText muted>/</BillingText>
+          <Text style={[styles.entitlementSeparator, { color: colorOpacity(colors.muted, .5) }]}>/</Text>
           <BillingText strong={item.isCurrent} muted={!item.isCurrent}>{item.plan.name || item.plan.code}</BillingText>
           <BillingText muted>{dateRange} · {creditLabel}</BillingText>
         </View>;
@@ -160,7 +160,7 @@ function SubscriptionSummary({ mode, summary, current, display, locale, canPay, 
     </View>}
     <BillingDivider />
     <View style={[styles.periodCard, { backgroundColor: cardColor, gap: width >= 768 ? 16 : 12 }]}>
-      <View style={[styles.row, styles.periodHeader]}>
+      <View style={[styles.row, width >= 768 && styles.wideHeader, styles.periodHeader]}>
         <View style={styles.periodDescription}>
           <BillingText strong>{periodUsage.title}</BillingText>
           <BillingText muted>{summary.periodStartAt && summary.periodEndAt
@@ -170,7 +170,7 @@ function SubscriptionSummary({ mode, summary, current, display, locale, canPay, 
         <BillingText strong muted>{Math.round(progress)}%</BillingText>
       </View>
       <View style={styles.periodCounts}>
-        <View style={styles.row}>
+        <View style={[styles.row, styles.wideHeader]}>
           <BillingText muted>{periodUsage.used.replace('{value}', amountUsed)}</BillingText>
           <BillingText muted>{periodUsage.total.replace('{value}', allowance)}</BillingText>
         </View>
@@ -180,7 +180,7 @@ function SubscriptionSummary({ mode, summary, current, display, locale, canPay, 
         </View>
       </View>
     </View>
-    <View style={[styles.row, compact && styles.compactRow]}>
+    <View style={[styles.row, !compact && styles.wideHeader, compact && styles.compactRow]}>
       <View style={styles.inlineLabels}>
         <BillingText strong>{periodOverage.title}</BillingText>
         <BillingText muted>{periodOverage.balance.replace('{value}', balance)}</BillingText>
@@ -233,24 +233,31 @@ export function SubscriptionSettings({ session, openPlans = false }: { session: 
   };
   const title = dialog === 'plans' ? messages.plans.title
     : dialog === 'redeem' ? messages.redemption.title
-    : dialog ? paymentTitle(dialog, t) : '';
+    : dialog ? paymentTitle(dialog, messages) : '';
+  const description = dialog === 'redeem' ? messages.redemption.description
+    : dialog && dialog !== 'plans' ? paymentDescription(dialog, display, messages, t) : undefined;
   const wide = width >= 768;
   const extraWide = width >= 1280;
-  return <View style={{ paddingHorizontal: extraWide ? 4 : 2, gap: extraWide ? 32 : wide ? 28 : 24 }}>
-    <SettingsSectionHeader title={messages.title} style={!extraWide && styles.headerInset} />
-    {!settings ? <ResourceState error={config.error} retry={config.retry} />
-      : !summary ? <ResourceState error={overview.error} retry={overview.retry} />
-      : <SubscriptionSummary mode={settings.mode} summary={summary} current={current} display={display} locale={session.user.locale || undefined}
-        paymentAvailable={paymentAvailable} canPay={canPay} canChoosePlan={!!activePlans?.length || !!plans.error} openDialog={setDialog} />}
-    <CheckoutStatus payment={checkout} />
-    <BillingDivider />
-    <SubscriptionActivity session={session} wide={wide} />
-    <BillingDivider />
-    <UsageTrend session={session} display={display} wide={wide} />
-    <BillingDivider />
-    <UsageLog session={session} display={display} />
-    {dialog && <SettingDialog workspace title={title} onClose={closeDialog}
-      description={dialog === 'redeem' ? messages.redemption.description : undefined}
+  const sectionInset = { paddingHorizontal: extraWide ? 4 : 2 };
+  const sectionGap = { gap: extraWide ? 32 : wide ? 28 : 24 };
+  return <View style={sectionGap}>
+    <SettingsSectionHeader title={messages.title} style={styles.headerInset} />
+    <View style={[sectionInset, sectionGap]}>
+      {!settings ? <ResourceState error={config.error} retry={config.retry} />
+        : !summary ? <ResourceState error={overview.error} retry={overview.retry} />
+        : <SubscriptionSummary mode={settings.mode} summary={summary} current={current} display={display} locale={session.user.locale || undefined}
+          paymentAvailable={paymentAvailable} canPay={canPay} canChoosePlan={!!activePlans?.length || !!plans.error} openDialog={setDialog} />}
+      <CheckoutStatus payment={checkout} />
+    </View>
+    <View style={[sectionInset, sectionGap]}>
+      <BillingDivider />
+      <SubscriptionActivity session={session} wide={wide} />
+      <BillingDivider />
+      <UsageTrend session={session} display={display} wide={wide} />
+      <BillingDivider />
+      <UsageLog session={session} display={display} />
+    </View>
+    {dialog && <SettingDialog workspace title={title} description={description} onClose={closeDialog}
       maxWidth={dialog === 'plans' ? extraWide ? 1040 : 560 : 420}>
       {dialog === 'plans' ? !settings ? <ResourceState error={config.error} retry={config.retry} />
         : !summary ? <ResourceState error={overview.error} retry={overview.retry} />
@@ -276,8 +283,9 @@ export function SubscriptionSettings({ session, openPlans = false }: { session: 
 }
 
 const styles = StyleSheet.create({
-  headerInset: { paddingHorizontal: 2 },
+  headerInset: { paddingHorizontal: 4 },
   subscriptionHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 },
+  wideHeader: { gap: 16 },
   currentPlan: { gap: 4, flex: 1, minWidth: 0 },
   stackedPlan: { width: '100%', flex: 0 },
   planName: { fontSize: 14, fontWeight: '600', lineHeight: 20 },
@@ -293,6 +301,7 @@ const styles = StyleSheet.create({
   mode: { borderRadius: 7, paddingVertical: 4, paddingHorizontal: 8 },
   entitlements: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', paddingHorizontal: 4, columnGap: 8, rowGap: 4 },
   entitlement: { flexDirection: 'row', flexShrink: 1, flexWrap: 'wrap', columnGap: 8, rowGap: 4, alignItems: 'center' },
+  entitlementSeparator: { fontSize: 12, lineHeight: 16, includeFontPadding: false },
   dialogField: { gap: 4 },
   redemptionInput: { fontFamily: 'monospace' },
   dialogActions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8 },

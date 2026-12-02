@@ -1,0 +1,12 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+android {
+  namespace 'com.deeix.chat.composer'
+}
+
+expoModule {
+  canBePublished = false
+}

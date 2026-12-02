@@ -1,7 +1,7 @@
 import { Moon, Sun } from "lucide-react-native";
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
-import Svg, { ClipPath, Defs, G, Line, Polygon, Rect, Text as SvgText } from "react-native-svg";
+import Svg, { ClipPath, Defs, G, Line, LinearGradient, Polygon, Rect, Stop, Text as SvgText } from "react-native-svg";
 import { useMobileTheme } from "../theme/mobile-theme";
 import { webPreviewPalette } from "../theme/web-preview-palette";
 import { toastPositions } from "./controls";
@@ -87,7 +87,18 @@ export function GeneralAppearance({ fontSize, toastPosition, busy, onPreset, onF
                 <SettingsPreview key={preset} label={label} selected={preferences.preset === preset} disabled={busy}
                   onPress={() => onPreset(preset)} style={{ backgroundColor: sample.background }}>
                   <View style={[styles.tone, { backgroundColor: sample.surface }]}>
-                    <Text style={{ color: sample.textStrong, fontSize: 10, fontWeight: "500" }}>{tone[preset]}</Text>
+                    <Text style={[styles.toneText, { color: sample.textStrong }]}>{tone[preset]}</Text>
+                  </View>
+                  <View pointerEvents="none" style={styles.presetFade}>
+                    <Svg width="100%" height="100%">
+                      <Defs>
+                        <LinearGradient id="preset-fade" x1="0%" y1="100%" x2="0%" y2="0%">
+                          <Stop offset="42%" stopColor={sample.background} />
+                          <Stop offset="100%" stopColor={sample.background} stopOpacity={0} />
+                        </LinearGradient>
+                      </Defs>
+                      <Rect width="100%" height="100%" fill="url(#preset-fade)" />
+                    </Svg>
                   </View>
                   <View style={styles.swatches}>
                     {[sample.accent, sample.textStrong, sample.sidebar, sample.surface, sample.background].map((backgroundColor, index) => (
@@ -123,7 +134,7 @@ export function GeneralAppearance({ fontSize, toastPosition, busy, onPreset, onF
           <SettingsPreviewGrid>
             {fontSizes.map(({ value, scale }) => (
               <SettingsPreview key={value} label={text.fontSizeOption[value]} selected={fontSize === value} disabled={busy} onPress={() => onFontSize(value)}>
-                <Text numberOfLines={1} style={[styles.option, { color: colors.foreground, fontSize: 16 * scale }]}>{text.fontSizeOption[value]} Aa</Text>
+                <Text numberOfLines={1} style={[styles.option, { color: colorOpacity(colors.foreground, .9), fontSize: 16 * scale }]}>{text.fontSizeOption[value]} Aa</Text>
               </SettingsPreview>
             ))}
           </SettingsPreviewGrid>
@@ -137,7 +148,7 @@ export function GeneralAppearance({ fontSize, toastPosition, busy, onPreset, onF
                 <SettingsPreview key={value} label={text.toastPositionOption[value]} selected={selected} disabled={busy} onPress={() => onToastPosition(value)}>
                   <View style={[styles.toastIndicator, edge, value.startsWith("top") ? { top: 10 } : { bottom: 10 },
                     { backgroundColor: colorOpacity(selected ? colors.accent : colors.foreground, selected ? .7 : .25) }]} />
-                  <Text numberOfLines={1} style={[styles.option, { color: colors.foreground }]}>{text.toastPositionOption[value]}</Text>
+                  <Text numberOfLines={1} style={[styles.option, { color: colorOpacity(colors.foreground, .9) }]}>{text.toastPositionOption[value]}</Text>
                 </SettingsPreview>
               );
             })}
@@ -150,11 +161,13 @@ export function GeneralAppearance({ fontSize, toastPosition, busy, onPreset, onF
 }
 
 const styles = StyleSheet.create({
-  tone: { position: "absolute", top: 10, left: 10, borderRadius: 9, paddingHorizontal: 8, paddingVertical: 1 },
+  tone: { position: "absolute", top: 10, left: 10, borderRadius: 9, paddingHorizontal: 8, paddingVertical: 2 },
+  toneText: { fontSize: 10, lineHeight: 10, fontWeight: "500", includeFontPadding: false },
   swatches: { position: "absolute", top: 10, right: 10, flexDirection: "row", gap: 6 },
   swatch: { height: 36, width: 10, borderWidth: StyleSheet.hairlineWidth, borderRadius: 5 },
-  preset: { position: "absolute", bottom: 12, left: 12, right: 12, fontSize: 18, fontWeight: "600", lineHeight: 20 },
-  mode: { flexDirection: "row", alignItems: "center", gap: 8, maxWidth: "100%" },
+  presetFade: { position: "absolute", bottom: 0, left: 0, right: 0, height: 56 },
+  preset: { position: "absolute", bottom: 12, left: 12, right: 12, fontSize: 18, fontWeight: "600", lineHeight: 18, includeFontPadding: false },
+  mode: { flexDirection: "row", alignItems: "center", gap: 8, maxWidth: "100%", marginHorizontal: 8 },
   option: { flexShrink: 1, fontSize: 14, fontWeight: "500", textAlign: "center" },
   hiddenLabel: { position: "absolute", opacity: 0 },
   toastIndicator: { position: "absolute", width: 36, height: 10, borderRadius: 3 },

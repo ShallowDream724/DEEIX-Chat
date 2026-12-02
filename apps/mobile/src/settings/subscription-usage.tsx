@@ -19,7 +19,7 @@ import { useMobileTheme } from '../theme/mobile-theme';
 import { settingRequest, useSettingsResource } from './api';
 import { ResourceState, SettingDialog, SettingItem, useSettingsText } from './controls';
 import { useSettingsMessages } from './messages';
-import { colorOpacity, SettingsButton, SettingsDropdown, SettingsPopover, SettingsSectionHeader, SettingsTextInput } from './settings-layout';
+import { colorOpacity, SettingsButton, SettingsDropdown, SettingsPopover, SettingsTextInput } from './settings-layout';
 import { latencyLabel } from './subscription-trend';
 import { BillingDivider, BillingHeading, BillingText } from './subscription-ui';
 
@@ -206,8 +206,10 @@ export function UsageLog({ session, display }: { session: SessionHost; display: 
   const headerLabels = [columns.time, columns.model, columns.baseBilling, columns.serviceBilling, columns.balanceAfter, columns.latency];
   const total = list.value?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / Number(size)));
+  const loading = !list.value && !list.error;
   const toolbarIconsOnly = width < 640;
   const inlineSearch = width >= 768;
+  const searchLabel = t('搜索', 'Search');
   const submitSearch = () => { setPage(1); setTerm(query.trim()); };
   const setFilter = (value: string) => { setPage(1); setStatus(value); };
   const setOrder = (value: string) => { setPage(1); setSort(value); };
@@ -233,25 +235,27 @@ export function UsageLog({ session, display }: { session: SessionHost; display: 
   </View>;
 
   return <View style={styles.section}>
-    <SettingsSectionHeader title={messages.title} />
-    <View style={styles.toolbar}>
+    <View style={styles.heading}><BillingHeading>{messages.title}</BillingHeading></View>
+    <View style={[styles.toolbar, inlineSearch && styles.wideToolbar]}>
       {inlineSearch ? <View style={styles.wideSearch}>{searchInput(false)}</View> : (
         <View ref={searchTrigger} collapsable={false}>
-          <SettingsButton icon={Search} label={messages.searchModel} iconOnly={toolbarIconsOnly} onPress={() =>
+          <SettingsButton icon={Search} label={searchLabel} variant="ghost" iconOnly={toolbarIconsOnly}
+            style={!toolbarIconsOnly && styles.searchButton} onPress={() =>
             searchTrigger.current?.measureInWindow((x, y, width, height) => setSearchAnchor({ x, y, width, height }))} />
         </View>
       )}
-      <SettingsDropdown icon={Funnel} label={t('筛选', 'Filter')} iconOnly={toolbarIconsOnly}
+      <SettingsDropdown icon={Funnel} label={t('筛选', 'Filter')} iconOnly={toolbarIconsOnly} variant="ghost" disabled={loading}
         options={filterOptions.map(({ value, label }) => ({ label, icon: value === status ? Check : undefined, action: () => setFilter(value) }))} />
-      <SettingsDropdown icon={ArrowDownUp} label={t('排序', 'Sort')} iconOnly={toolbarIconsOnly}
+      <SettingsDropdown icon={ArrowDownUp} label={t('排序', 'Sort')} iconOnly={toolbarIconsOnly} variant="ghost" disabled={loading}
         options={sortOptions.map(({ value, label }) => ({ label, icon: value === sort ? Check : undefined, action: () => setOrder(value) }))} />
       <View style={styles.refresh}>
-        <SettingsButton icon={RefreshCw} label={t('刷新', 'Refresh')} iconOnly disabled={!list.value && !list.error} onPress={list.retry} />
+        <SettingsButton icon={RefreshCw} label={t('刷新', 'Refresh')} variant="ghost" iconOnly disabled={loading} onPress={list.retry} />
       </View>
     </View>
-    {searchAnchor && !inlineSearch && <SettingsPopover anchor={searchAnchor} minWidth={280} onClose={() => setSearchAnchor(undefined)} style={styles.searchPopover}>
+    {searchAnchor && !inlineSearch && <SettingsPopover anchor={searchAnchor} minWidth={Math.min(320, width - 32)} onClose={() => setSearchAnchor(undefined)} style={styles.searchPopover}>
+      <BillingText muted>{searchLabel}</BillingText>
       {searchInput(true)}
-      {!!query.trim() && <View style={styles.clearSearch}>
+      {!!query.trim() && <View style={[styles.clearSearch, { borderColor: colorOpacity(colors.border, .6) }]}>
         <SettingsButton label={t('清空搜索', 'Clear search')} variant="ghost" small onPress={() => { setQuery(''); setPage(1); setTerm(''); }} />
       </View>}
     </SettingsPopover>}
@@ -284,7 +288,7 @@ export function UsageLog({ session, display }: { session: SessionHost; display: 
       <BillingText muted>{t(`共 ${total} 条，第 ${Math.min(page, pageCount)} / ${pageCount} 页`, `${total} total · Page ${Math.min(page, pageCount)} / ${pageCount}`)}</BillingText>
       <View style={styles.pageControls}>
         <SettingsButton icon={ChevronLeft} label={t('上一页', 'Previous page')} variant="ghost" iconOnly small disabled={page <= 1} onPress={() => setPage(page - 1)} />
-        <SettingsDropdown label={t(`${size} 条 / 页`, `${size} per page`)}
+        <SettingsDropdown label={t(`${size} 条 / 页`, `${size} per page`)} variant="ghost"
           options={['10', '25', '50', '100'].map((value) => ({ label: value, icon: value === size ? Check : undefined, action: () => { setPage(1); setSize(value); } }))} />
         <SettingsButton icon={ChevronRight} label={t('下一页', 'Next page')} variant="ghost" iconOnly small disabled={page >= pageCount} onPress={() => setPage(page + 1)} />
       </View>
@@ -295,17 +299,20 @@ export function UsageLog({ session, display }: { session: SessionHost; display: 
 
 const styles = StyleSheet.create({
   section: { gap: 12 },
-  toolbar: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40 },
-  wideSearch: { flex: 1, maxWidth: 320, minWidth: 190 },
+  heading: { minHeight: 36, justifyContent: 'center' },
+  toolbar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, minHeight: 40, paddingHorizontal: 2, paddingVertical: 4 },
+  wideToolbar: { columnGap: 12 },
+  wideSearch: { flex: 1, maxWidth: 320, minWidth: 220 },
+  searchButton: { paddingHorizontal: 10, gap: 6 },
   searchInput: { paddingLeft: 32 },
   searchIcon: { position: 'absolute', left: 12, top: 0, bottom: 0, justifyContent: 'center' },
   searchPopover: { padding: 12, gap: 8 },
-  clearSearch: { alignItems: 'flex-end' },
+  clearSearch: { alignItems: 'flex-end', borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 8 },
   refresh: { marginLeft: 'auto' },
   tableRow: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, minHeight: 40 },
   tableState: { minHeight: 72, alignItems: 'center', justifyContent: 'center', padding: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   cell: { minWidth: 0, paddingHorizontal: 8, paddingVertical: 6 },
   latencyCell: { alignItems: 'flex-end' },
-  pagination: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 },
+  pagination: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, paddingHorizontal: 2 },
   pageControls: { flexDirection: 'row', alignItems: 'center', gap: 8 },
 });

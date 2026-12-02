@@ -21,6 +21,7 @@ export function ChatDisplayAppearance({ width, font, weight, disabled, appearanc
 }) {
   const { colors } = useMobileTheme();
   const text = useSettingsMessages().chatPage.display;
+  const sampleColor = colorOpacity(colors.foreground, .9);
   return (
     <SettingsFields>
       <SettingsField label={text.widthTitle}>
@@ -28,9 +29,9 @@ export function ChatDisplayAppearance({ width, font, weight, disabled, appearanc
           {CHAT_CONTENT_WIDTH_OPTIONS.map((item) => {
             const label = text.width[item.value] + " - " + item.width + "px";
             return (
-              <SettingsPreview key={item.value} label={label} selected={width === item.value} disabled={disabled} onPress={() => onWidth(item.value)}>
+              <SettingsPreview key={item.value} label={label} selected={width === item.value} disabled={disabled} onPress={() => onWidth(item.value)} style={styles.widthCard}>
                 <View style={[styles.widthSample, { width: widthScale[item.value], backgroundColor: colorOpacity(colors.foreground, .75) }]} />
-                <Text numberOfLines={1} style={[styles.text, { color: colors.foreground, fontSize: 14, fontWeight: "500" }]}>{label}</Text>
+                <Text numberOfLines={1} style={[styles.text, styles.widthLabel, { color: sampleColor }]}>{label}</Text>
               </SettingsPreview>
             );
           })}
@@ -40,7 +41,7 @@ export function ChatDisplayAppearance({ width, font, weight, disabled, appearanc
         <SettingsPreviewGrid>
           {fonts.map((entry) => (
             <SettingsPreview key={entry} label={text.font[entry]} selected={font === entry} disabled={appearanceBusy} onPress={() => onFont(entry)}>
-              <Text numberOfLines={1} style={[styles.text, { color: colors.foreground,
+              <Text numberOfLines={1} style={[styles.text, { color: sampleColor,
                 fontFamily: resolveChatDisplay(JSON.stringify({ chatFont: entry }), {}).fontFamily }]}>{text.font[entry]} Aa</Text>
             </SettingsPreview>
           ))}
@@ -52,7 +53,7 @@ export function ChatDisplayAppearance({ width, font, weight, disabled, appearanc
             const { fontFamily, fontWeight } = resolveChatDisplay(JSON.stringify({ chatFont: font, chatFontWeight: entry }), {});
             return (
               <SettingsPreview key={entry} label={text.fontWeight[entry]} selected={weight === entry} disabled={appearanceBusy} onPress={() => onWeight(entry)}>
-                <Text numberOfLines={1} style={[styles.text, { color: colors.foreground, fontFamily, fontWeight }]}>{text.fontWeight[entry]} Aa</Text>
+                <Text numberOfLines={1} style={[styles.text, { color: sampleColor, fontFamily, fontWeight }]}>{text.fontWeight[entry]} Aa</Text>
               </SettingsPreview>
             );
           })}
@@ -63,6 +64,8 @@ export function ChatDisplayAppearance({ width, font, weight, disabled, appearanc
 }
 
 const styles = StyleSheet.create({
-  widthSample: { height: 8, borderRadius: 4, marginBottom: 8 },
-  text: { fontSize: 16, textAlign: "center", width: "100%" },
+  widthCard: { paddingHorizontal: 8, gap: 8 },
+  widthSample: { height: 8, borderRadius: 4 },
+  text: { fontSize: 16, textAlign: "center", width: "100%", includeFontPadding: false },
+  widthLabel: { fontSize: 14, fontWeight: "500" },
 });

@@ -19,6 +19,7 @@ import { InputGlyph } from "./input-glyph";
 import { composerAttachmentScope, composerRequest, prepareComposerAttachment, uploadComposerAttachment, type AttachmentPreparation } from "./composer-api";
 import { useComposerCommands, type CommandTab, type ComposerCommand } from "./composer-commands";
 import type { ChatComposerProps, ComposerAttachment, ComposerGenerationSettings, ComposerModel, ComposerPictureFollowUp, ComposerSavedFile, ComposerSendInput, ControlSelections, ControlValue } from "./composer-contract";
+import { ComposerKeyboardScope, hasNativeComposerKeyboard } from "./composer-keyboard";
 import { modelNativeTools, selectedControls, toggleTool, type ComposerTool } from "./composer-model";
 import { useComposerPalette, type ComposerPalette as Palette } from "./composer-theme";
 import { followDraftEdit, replaceDraftRange, resolveComposerTrigger, type DraftSelection } from "./draft-selection";
@@ -176,7 +177,7 @@ function selectionLabel(key: string) {
 export function ChatComposer({
   ref, value, onChangeText, onSend, disabled = false, busy = false, onStop, models = emptyModels, modelId, onModelChange,
   params, onParamsChange, origin, fetcher, temporary = false, conversationKey = "", accountKey = "", sessionID = "", session,
-  preserveDrafts = true, restoreDraftOnFailure = true, reuseModelOptions = true, submitWithEnter, heightPreference, billingEnabled = true,
+  preserveDrafts = true, restoreDraftOnFailure = true, reuseModelOptions = true, sendShortcut = "enter", heightPreference, billingEnabled = true,
   savedDraftFiles, onSavedDraftFilesChange, voiceEnabled = true,
 }: ChatComposerProps) {
   const palette = useComposerPalette();
@@ -227,6 +228,7 @@ export function ChatComposer({
   const pendingPinWrites = useRef(Promise.resolve());
   const pinsRef = useRef(preferences.pins);
   const scopeKey = JSON.stringify([origin, accountKey, sessionID, conversationKey, temporary]);
+  const submitWithEnter = sendShortcut === "enter";
   const preparationScope = composerAttachmentScope(sessionID, conversationKey, temporary);
   const savedDrafts = useRef(new Map<string, DraftExtras>());
   const currentExtras = useRef({ scopeKey, attachments, commands: selectionChips });
@@ -887,14 +889,17 @@ export function ChatComposer({
           <ComposerIcon label="相机" disabled={disabled || submitting || voiceActive} onPress={() => openCamera("camera")}>
             <InputGlyph kind="camera" color={palette.ink} />
           </ComposerIcon>
-          <View style={styles.draftField}>
+          <ComposerKeyboardScope key={scopeKey} style={styles.draftField} submitWithEnter={submitWithEnter}
+            onKeyboardSubmit={({ nativeEvent }) => {
+              if (!voiceMode && currentExtras.current.scopeKey === scopeKey) void send(nativeEvent.text.trim());
+            }}>
             {!voiceMode ? (
-              <TextInput key={scopeKey} ref={input} editable={!disabled} multiline value={value}
+              <TextInput ref={input} editable={!disabled} multiline value={value}
                 placeholder={showVoiceLabel ? undefined : voiceDisabled ? "发消息" : placeholder} placeholderTextColor={palette.muted}
                 accessibilityLabel="发消息" accessibilityElementsHidden={showVoiceLabel}
                 importantForAccessibility={showVoiceLabel ? "no" : "auto"} autoCapitalize="none" underlineColorAndroid="transparent"
                 submitBehavior={submitWithEnter ? "submit" : "newline"} returnKeyType={submitWithEnter ? "send" : "default"}
-                onSubmitEditing={submitWithEnter ? () => void send() : undefined}
+                onSubmitEditing={submitWithEnter && !hasNativeComposerKeyboard ? () => void send() : undefined}
                 selection={forcedSelection} onChangeText={onDraftChange}
                 onKeyPress={(event) => { if (event.nativeEvent.key === "Escape") closeCommands(); }}
                 onFocus={() => { setEditing(true); setModelPanel(null); setAttachmentTray(false); }}
@@ -908,11 +913,11 @@ export function ChatComposer({
                 onContentSizeChange={(event) => setInputHeight(Math.min(156, Math.max(24, event.nativeEvent.contentSize.height)))}
                 style={[styles.textInput, { color: palette.ink, height: displayedHeight }]} />
             ) : null}
-            <VoiceSurface key={scopeKey} label={voiceLabel} held={voiceHeld} handlesTouch={showVoiceSurface} accessible={showVoiceLabel}
+            <VoiceSurface label={voiceLabel} held={voiceHeld} handlesTouch={showVoiceSurface} accessible={showVoiceLabel}
               centerInset={voiceMode ? inputIconWidth + inputRowGap : undefined} disabled={voiceDisabled}
               color={voiceActive ? voice.status === "recording" ? "transparent" : voiceTint : voiceMode ? palette.ink : palette.muted}
               onTap={voiceMode ? undefined : focusInput} onStart={startVoice} onEnd={endVoice} onCancelChange={setVoiceCancel} />
-          </View>
+          </ComposerKeyboardScope>
           {busy && onStop ? (
             <ComposerIcon label="停止生成" onPress={onStop} primary={palette}><Square size={14} fill={palette.inverse} color={palette.inverse} /></ComposerIcon>
           ) : shouldShowActivity(submitting, voice.status) ? (

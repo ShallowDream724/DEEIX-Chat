@@ -19,7 +19,7 @@ const icons: Record<string, ImageSourcePropType> = {
 
 type Provider = { name: string; slug: string; logoURL?: string };
 
-function ProviderIcon({ provider, origin, color }: { provider: Provider; origin: string; color: string }) {
+export function ProviderIcon({ provider, origin, color }: { provider: Provider; origin: string; color: string }) {
   const { name, slug } = provider;
   const path = resolveSafeIdentityProviderIconURL(provider.logoURL, URL);
   const uri = path.startsWith("/") ? origin + path : path;
