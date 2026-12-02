@@ -2,26 +2,28 @@ import { setStringAsync } from 'expo-clipboard';
 import { randomUUID } from 'expo-crypto';
 import { Directory, File, Paths } from 'expo-file-system';
 import { isAvailableAsync, shareAsync } from 'expo-sharing';
-import { StyleSheet, View } from 'react-native';
+import { ArrowRight, ListChecks, Trash2 } from 'lucide-react-native';
+import { useState } from 'react';
 import { clearCacheFile } from '../chat/ui/cache-file';
 import type { SessionHost } from '../session/host';
 import {
   ActionState, confirmSetting, SettingActions, SettingButton, SettingDialog, SettingItem, SettingNote,
   useSettingAction, useSettingsText,
 } from '../settings/controls';
+import { AdminAction, AdminPopoverAction } from './AdminPageControls';
 import { AdminResourceForm, adminRequest } from './AdminResourceForm';
 import { asRows, isRow } from './admin-resource-data';
 import type { AdminRow, BatchSpec, Resource } from './admin-types';
-import { useState } from 'react';
 
 const blank: AdminRow = {};
 
-export function AdminBatchOperations({ session, resource, rows, parent, onClose, onChanged }: {
+export function AdminBatchOperations({ session, resource, rows, parent, compact, disabled, onChanged }: {
   session: SessionHost; resource: Resource; rows: AdminRow[]; parent?: string;
-  onClose: () => void; onChanged: () => void;
+  compact: boolean; disabled?: boolean; onChanged: () => void;
 }) {
   const t = useSettingsText();
   const active = useSettingAction();
+  const [running, setRunning] = useState(false);
   const [edit, setEdit] = useState<BatchSpec>();
   const [summary, setSummary] = useState<{ succeeded: number; failed: string[] }>();
   const nameFor = (row: AdminRow) => String(row[resource.title ?? 'name'] ?? row[resource.key ?? 'id'] ?? '');
@@ -72,31 +74,38 @@ export function AdminBatchOperations({ session, resource, rows, parent, onClose,
       setEdit(spec);
       return;
     }
-    const run = () => void active.run(async () => publish(await submit(spec, blank)));
+    const run = () => {
+      setRunning(true);
+      void active.run(async () => publish(await submit(spec, blank)));
+    };
     if (spec.confirm) {
       confirmSetting(t(...spec.label), title, { cancel: t('取消', 'Cancel'), confirm: t('确认', 'Confirm') }, run);
     } else run();
   }
 
-  if (edit) return <AdminResourceForm session={session} form={{
-    path: '', method: 'POST', fields: edit.fields ?? [], relations: edit.relations, defaults: edit.defaults,
-  }} row={blank} path="" title={t(...edit.label)} existing={false} confirm={edit.confirm}
-    onSubmit={(body) => submit(edit, body)} onSaved={publish} onClose={() => setEdit(undefined)} />;
-
-  return <SettingDialog title={title} onClose={onClose}>
-    {summary ? <>
-      <SettingItem title={t('已完成', 'Completed')} detail={String(summary.succeeded)} />
-      <SettingItem title={t('未完成', 'Incomplete')} detail={String(summary.failed.length)} />
-      {summary.failed.map((failure, index) => <SettingNote key={index} error>{failure}</SettingNote>)}
-      <SettingActions><SettingButton label={t('完成', 'Done')} primary onPress={onClose} /></SettingActions>
-    </> : <>
-      <View style={styles.actions}>
-        {resource.batch?.map((spec) => <SettingButton key={spec.label[1]} label={t(...spec.label)} danger={spec.confirm}
-          disabled={active.busy} onPress={() => open(spec)} />)}
-      </View>
-      <ActionState state={active} />
-    </>}
-  </SettingDialog>;
+  const closeResult = () => { setRunning(false); setSummary(undefined); };
+  return <>
+    <AdminPopoverAction label={t('批量操作', 'Batch actions')} icon={ListChecks} iconOnly={compact}
+      variant="toolbar" minWidth={240} disabled={disabled || !rows.length || active.busy}>
+      {(close) => <>
+        <SettingNote>{title}</SettingNote>
+        {resource.batch?.map((spec) => <AdminAction key={spec.label[1]} label={t(...spec.label)} icon={spec.destructive ? Trash2 : ArrowRight}
+          danger={spec.destructive} menuItem onPress={() => { close(); open(spec); }} />)}
+      </>}
+    </AdminPopoverAction>
+    {edit && <AdminResourceForm session={session} form={{
+      path: '', method: 'POST', fields: edit.fields ?? [], relations: edit.relations, defaults: edit.defaults,
+    }} row={blank} path="" title={t(...edit.label)} existing={false} confirm={edit.confirm}
+      onSubmit={(body) => submit(edit, body)} onSaved={publish} onClose={() => setEdit(undefined)} />}
+    {(running || summary) && <SettingDialog title={t('批量操作', 'Batch actions')} onClose={() => { if (!active.busy) closeResult(); }}>
+      {summary ? <>
+        <SettingItem title={t('已完成', 'Completed')} detail={String(summary.succeeded)} />
+        <SettingItem title={t('未完成', 'Incomplete')} detail={String(summary.failed.length)} />
+        {summary.failed.map((failure, index) => <SettingNote key={index} error>{failure}</SettingNote>)}
+      </> : <ActionState state={active} />}
+      {!active.busy && <SettingActions><SettingButton label={t('完成', 'Done')} primary onPress={closeResult} /></SettingActions>}
+    </SettingDialog>}
+  </>;
 }
 
 async function shareCodes(rows: AdminRow[], unavailable: string) {
@@ -112,5 +121,3 @@ async function shareCodes(rows: AdminRow[], unavailable: string) {
     try { folder.delete(); } catch { /* Cache eviction can finish cleanup. */ }
   }
 }
-
-const styles = StyleSheet.create({ actions: { gap: 8 } });

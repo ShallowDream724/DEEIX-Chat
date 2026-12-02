@@ -1,21 +1,32 @@
-import type { FieldShape } from './admin-types';
+import type { FieldShape, LocalLabel } from './admin-types';
 
 type Rows = readonly (string | readonly string[])[];
-type FormPresentation = { rows?: Rows; sheet?: number; dialog?: number };
+type FormSection = { label: LocalLabel; rows: Rows };
+type FormPresentation = { rows?: Rows; sections?: readonly FormSection[]; sheet?: number; dialog?: number };
 
 const users: Rows = [
   ['username', 'displayName'], 'password', 'email', 'phone', ['role', 'status'],
   ['locale', 'timezone'], ['subscriptionTier', 'subscriptionExpiresAt'], 'avatarURL', 'reason', 'profilePreferences',
 ];
-const upstreams: Rows = [
-  'name', 'baseURL', ['compatible', 'status'], 'apiKeys', 'deleteAPIKeyIDs', 'addAPIKeys',
-  ['connectTimeoutMS', 'readTimeoutMS', 'streamIdleTimeoutMS'], 'headersJSON', 'protocolDefaultsJSON',
-  ['cbFailureThreshold', 'cbWindowMin'], ['cbDurationMin', 'cbModelThreshold'], 'cbThresholdLogic',
-];
-const models: Rows = [
-  'platformModelName', 'vendor', ['displayGroupID', 'icon'], ['status', 'accessScope'], 'kindsJSON', 'description', 'systemPrompt',
-  'capabilitiesJSON', 'cbPolicyMode', ['cbFailureThreshold', 'cbWindowMin'], 'cbDurationMin',
-];
+const upstreams: FormPresentation = {
+  sheet: 460,
+  rows: ['name', 'baseURL', 'apiKeys', 'addAPIKeys', 'deleteAPIKeyIDs', 'compatible', 'status'],
+  sections: [
+    { label: ['协议默认参数', 'Protocol defaults'], rows: ['protocolDefaultsJSON'] },
+    { label: ['超时设置', 'Timeouts'], rows: ['connectTimeoutMS', 'readTimeoutMS', 'streamIdleTimeoutMS'] },
+    { label: ['熔断设置', 'Circuit breaker'], rows: ['cbFailureThreshold', 'cbModelThreshold', 'cbThresholdLogic', 'cbDurationMin', 'cbWindowMin'] },
+    { label: ['请求头', 'Headers'], rows: ['headersJSON'] },
+  ],
+};
+const models: FormPresentation = {
+  sheet: 460,
+  rows: ['platformModelName', 'vendor', 'displayGroupID', 'status', 'kindsJSON', 'icon'],
+  sections: [
+    { label: ['模型能力', 'Capabilities'], rows: ['capabilitiesJSON'] },
+    { label: ['熔断设置', 'Circuit breaker'], rows: ['cbPolicyMode', 'cbFailureThreshold', 'cbDurationMin', 'cbWindowMin'] },
+    { label: ['其他信息', 'Other information'], rows: ['accessScope', 'description', 'systemPrompt'] },
+  ],
+};
 const announcement: Rows = [
   'title', ['type', 'status'], ['startsAt', 'expiresAt'], ['pinned', 'priority'], 'contentMarkdown',
 ];
@@ -30,10 +41,10 @@ const presentations: Record<string, FormPresentation> = {
   '/admin/users/:id': { rows: users, sheet: 520 },
   '/admin/permission-groups': { rows: ['name', 'description', 'rateMultiplierPercent'], dialog: 560 },
   '/admin/permission-groups/:id': { rows: ['name', 'description', 'rateMultiplierPercent'], sheet: 384 },
-  '/admin/llm/upstreams': { rows: upstreams, sheet: 460 },
-  '/admin/llm/upstreams/:id': { rows: upstreams, sheet: 460 },
-  '/admin/llm/models': { rows: models, sheet: 460 },
-  '/admin/llm/models/:id': { rows: models, sheet: 460 },
+  '/admin/llm/upstreams': upstreams,
+  '/admin/llm/upstreams/:id': upstreams,
+  '/admin/llm/models': models,
+  '/admin/llm/models/:id': models,
   '/admin/announcements': { rows: announcement, dialog: 640 },
   '/admin/announcements/:id': { rows: announcement, dialog: 640 },
   '/admin/auth/providers': { rows: identity, dialog: 640 },
@@ -58,7 +69,7 @@ const presentations: Record<string, FormPresentation> = {
 export function formPresentation(path: string, fields: readonly FieldShape[]) {
   const presentation = presentations[path];
   const remaining = new Map(fields.map((field) => [field.name, field]));
-  const rows = (presentation?.rows ?? []).flatMap((row) => {
+  const collect = (rows: Rows) => rows.flatMap((row) => {
     const names = typeof row === 'string' ? [row] : row;
     const fields: FieldShape[] = [];
     for (const name of names) {
@@ -69,5 +80,8 @@ export function formPresentation(path: string, fields: readonly FieldShape[]) {
     }
     return fields.length ? [fields] : [];
   });
-  return { sheetWidth: presentation?.sheet, dialogWidth: presentation?.dialog, rows: [...rows, ...Array.from(remaining.values(), (field) => [field])] };
+  const rows = collect(presentation?.rows ?? []);
+  const sections = presentation?.sections?.map(({ label, rows }) => ({ label, rows: collect(rows) })).filter(({ rows }) => rows.length);
+  return { sheetWidth: presentation?.sheet, dialogWidth: presentation?.dialog, sections,
+    rows: [...rows, ...Array.from(remaining.values(), (field) => [field])] };
 }

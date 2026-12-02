@@ -14,21 +14,26 @@ export function AdminHeading({ title, actions }: { title: string; actions?: Reac
 }
 
 type AdminActionProps = {
-  label: string; icon?: LucideIcon; onPress: () => void; disabled?: boolean;
+  label: string; accessibilityLabel?: string; icon?: LucideIcon; onPress: () => void; disabled?: boolean;
   primary?: boolean; active?: boolean; danger?: boolean; iconOnly?: boolean; outline?: boolean; badge?: number; menuItem?: boolean;
+  variant?: 'toolbar' | 'pagination' | 'select';
 };
 
-export function AdminAction({ label, icon: Icon, onPress, disabled, primary, active, danger, iconOnly, outline, badge, menuItem }: AdminActionProps) {
+export function AdminAction({ label, accessibilityLabel, icon: Icon, onPress, disabled, primary, active, danger, iconOnly, outline, badge, menuItem, variant }: AdminActionProps) {
   const { colors, primaryForeground, mutedSurface } = useMobileTheme();
-  const color = danger ? colors.danger : primary ? primaryForeground : active ? colors.foreground : colors.subtle;
-  return <Pressable accessibilityRole={menuItem ? 'menuitem' : 'button'} accessibilityLabel={label} accessibilityState={{ disabled, selected: active }}
-    onPress={onPress} disabled={disabled} style={({ pressed }) => [
+  const color = danger ? colors.danger : primary ? primaryForeground : active || variant === 'select' ? colors.foreground : colors.subtle;
+  return <Pressable accessibilityRole={menuItem ? 'menuitem' : variant === 'select' ? 'combobox' : 'button'} accessibilityLabel={accessibilityLabel ?? label}
+    accessibilityValue={variant === 'select' ? { text: label } : undefined} accessibilityState={{ disabled, selected: active }}
+    onPress={onPress} disabled={disabled} hitSlop={variant === 'pagination' ? 4 : undefined} style={({ pressed }) => [
       styles.action, iconOnly && !badge && styles.iconOnly, menuItem && styles.menuAction, outline && { borderWidth: 1, borderColor: colors.border },
+      variant === 'toolbar' && styles.toolbarAction, variant === 'pagination' && (iconOnly ? styles.paginationIcon : styles.paginationAction),
+      variant === 'select' && styles.selectAction,
       { backgroundColor: primary ? colors.accent : active || pressed ? mutedSurface : 'transparent',
         opacity: disabled ? .45 : primary && pressed ? .8 : 1 },
     ]}>
-    {Icon && <Icon accessible={false} color={color} strokeWidth={1.5} size={14} />}
+    {Icon && variant !== 'select' && <Icon accessible={false} color={color} strokeWidth={1.25} size={variant === 'pagination' ? 16 : 14} />}
     {!iconOnly && <Text numberOfLines={1} style={[styles.label, { color }]}>{label}</Text>}
+    {Icon && variant === 'select' && <Icon accessible={false} color={colors.subtle} strokeWidth={1.25} size={12} />}
     {!!badge && <Text style={[styles.badge, { color }]}>{badge}</Text>}
   </Pressable>;
 }
@@ -112,8 +117,18 @@ export const adminPageStyles = StyleSheet.create({
   page: { minWidth: 0, gap: 12, paddingBottom: 40 },
   toolbar: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 8, rowGap: 6, paddingHorizontal: 4 },
   tools: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 4, rowGap: 4, minWidth: 0 },
-  footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', columnGap: 8, rowGap: 4, flexWrap: 'wrap', paddingHorizontal: 4 },
+  footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap', paddingHorizontal: 2 },
 });
+
+export function AdminTableToolbar({ tools, actions, wrap }: { tools: ReactNode; actions: ReactNode; wrap?: boolean }) {
+  const controls = <>
+    <View style={[styles.toolbarGroup, wrap && styles.toolbarWrap]}>{tools}</View>
+    <View style={[styles.toolbarActions, wrap && styles.toolbarWrap]}>{actions}</View>
+  </>;
+  if (wrap) return <View style={[styles.tableToolbar, styles.toolbarWrap]}>{controls}</View>;
+  return <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false}
+    style={styles.tabs} contentContainerStyle={styles.tableToolbar}>{controls}</ScrollView>;
+}
 
 const styles = StyleSheet.create({
   heading: { minHeight: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4, paddingHorizontal: 4 },
@@ -121,6 +136,10 @@ const styles = StyleSheet.create({
   actions: { marginStart: 'auto', flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 },
   action: { minHeight: 28, borderRadius: 6, paddingHorizontal: 8, gap: 6, alignItems: 'center', justifyContent: 'center', flexDirection: 'row' },
   iconOnly: { width: 28, minHeight: 28, paddingHorizontal: 0 },
+  toolbarAction: { minHeight: 32 },
+  paginationAction: { minHeight: 20, paddingHorizontal: 6 },
+  paginationIcon: { minHeight: 20, width: 20 },
+  selectAction: { justifyContent: 'space-between', paddingHorizontal: 8 },
   label: { fontSize: 12, lineHeight: 16, flexShrink: 1 },
   badge: { fontSize: 10, lineHeight: 14, fontVariant: ['tabular-nums'] },
   menu: { gap: 5 },
@@ -128,6 +147,10 @@ const styles = StyleSheet.create({
   menuOption: { minHeight: 32, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 8, borderRadius: 6 },
   search: { height: 32, width: 220, maxWidth: '100%', flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, borderWidth: 1, borderRadius: 6 },
   searchInput: { flex: 1, minWidth: 0, fontSize: 12, padding: 0 },
+  tableToolbar: { flexGrow: 1, flexDirection: 'row', alignItems: 'center', minHeight: 40, paddingHorizontal: 2, paddingVertical: 4, gap: 6 },
+  toolbarWrap: { flexWrap: 'wrap', maxWidth: '100%' },
+  toolbarGroup: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  toolbarActions: { marginStart: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4 },
   tabs: { flexGrow: 0, maxWidth: '100%' },
   lineTabs: { flexDirection: 'row', gap: 4 },
   lineTab: { alignItems: 'center', justifyContent: 'center', height: 34, paddingHorizontal: 10, borderBottomWidth: 2 },

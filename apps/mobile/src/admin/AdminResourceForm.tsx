@@ -1,6 +1,6 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { Check, ChevronRight } from 'lucide-react-native';
+import { Check, ChevronDown, ChevronRight } from 'lucide-react-native';
 import { readData, type SessionHost } from '../session/host';
 import { useSettingsResource } from '../settings/api';
 import {
@@ -8,7 +8,7 @@ import {
   SettingItem, SettingNote, SettingPicker, SettingSwitch, useSettingAction, useSettingsText,
 } from '../settings/controls';
 import { useMobileTheme } from '../theme/mobile-theme';
-import { SettingsField, SettingsTextInput } from '../settings/settings-layout';
+import { colorOpacity, SettingsField, SettingsTextInput } from '../settings/settings-layout';
 import { AdminAction } from './AdminPageControls';
 import { AdminEditorOverlay } from './AdminEditorOverlay';
 import { AdminUserAvatar } from './AdminUserAvatar';
@@ -29,25 +29,31 @@ export async function adminRequest(session: SessionHost, path: string, method = 
   return path === '/version' && response.ok ? response.json() as Promise<unknown> : readData<unknown>(response);
 }
 
-export function AdminResourceForm({ session, form, row, path, prefill, title, existing, confirm, onSubmit, onSaved, onClose }: {
+type AdditionalFormSection = { id: string; title: string; content: ReactNode; initiallyOpen?: boolean };
+type AdminResourceFormProps = {
   session: SessionHost; form: FormSpec; row: AdminRow; path: string; prefill?: string; title: string;
   existing: boolean; confirm?: boolean; onSubmit?: (body: AdminRow) => Promise<unknown>; onSaved: (result: unknown) => void; onClose: () => void;
-}) {
+  additionalSections?: readonly AdditionalFormSection[];
+  submitLabel?: string;
+  onRelationLabel?: (field: string, title?: string) => void;
+};
+
+export function AdminResourceForm(props: AdminResourceFormProps) {
+  const { session, row, prefill, title, onClose } = props;
   const load = useCallback((signal: AbortSignal) => prefill ? adminRequest(session, prefill, 'GET', undefined, signal) : Promise.resolve(row),
     [prefill, row, session]);
   const details = useSettingsResource(load, Boolean(prefill));
   const completeRow = prefill ? details.value : row;
   return isRow(completeRow)
-    ? <FormFields {...{ session, form, row: completeRow, path, existing, confirm, title, onSubmit, onSaved, onClose }} />
+    ? <FormFields {...props} row={completeRow} />
     : <AdminEditorOverlay title={title} onClose={onClose}><ResourceState error={details.error} retry={details.retry} /></AdminEditorOverlay>;
 }
 
-function FormFields({ session, form, row, path, existing, confirm, title, onSubmit, onSaved, onClose }: {
-  session: SessionHost; form: FormSpec; row: AdminRow; path: string; existing: boolean;
-  confirm?: boolean; title: string; onSubmit?: (body: AdminRow) => Promise<unknown>; onSaved: (result: unknown) => void; onClose: () => void;
-}) {
+function FormFields({ session, form, row, path, existing, confirm, title, onSubmit, onSaved, onClose, additionalSections,
+  submitLabel, onRelationLabel }: AdminResourceFormProps) {
   const t = useSettingsText();
   const { width } = useWindowDimensions();
+  const { colors, mutedSurface } = useMobileTheme();
   const [original] = useState(() => createDraft(form, row));
   const [draft, setDraft] = useState<AdminDraft>(original);
   const state = useSettingAction();
@@ -79,17 +85,23 @@ function FormFields({ session, form, row, path, existing, confirm, title, onSubm
     return true;
   }).map((field) => field.name === 'pricingMode' && row.supportsVideoGeneration === false && priceMode !== 'duration'
     ? { ...field, choices: field.choices?.filter((value) => value !== 'duration') } : field);
-  const { rows, sheetWidth, dialogWidth } = formPresentation(form.path, fields);
+  const { rows, sections, sheetWidth, dialogWidth } = formPresentation(form.path, fields);
+  const [expanded, setExpanded] = useState(() => new Set([
+    ...(form.path.startsWith('/admin/llm/models') ? ['Capabilities'] : []),
+    ...(additionalSections?.filter((section) => section.initiallyOpen).map((section) => section.id) ?? []),
+  ]));
+  const border = colorOpacity(colors.border, .6);
   const footer = <>
-      <AdminAction label={t('取消', 'Cancel')} disabled={state.busy} onPress={onClose} />
-      <AdminAction label={existing ? t('保存', 'Save') : t('提交', 'Submit')} primary disabled={!canSave}
+      <AdminAction label={t('取消', 'Cancel')} outline={Boolean(sections)} disabled={state.busy} onPress={onClose} />
+      <AdminAction label={submitLabel ?? (existing || form.path.startsWith('/admin/llm/models') ? t('保存', 'Save')
+        : sections ? t('创建', 'Create') : t('提交', 'Submit'))} primary disabled={!canSave}
         onPress={() => confirm ? confirmSetting(title, t('提交本次操作？', 'Submit this action?'), {
           cancel: t('取消', 'Cancel'), confirm: t('确认', 'Confirm'),
         }, save) : save()} />
   </>;
-  return <AdminEditorOverlay title={title} onClose={onClose} disabled={state.busy} side={Boolean(sheetWidth)} width={sheetWidth ?? dialogWidth} footer={footer}>
-    {rows.map((fields, index) => {
-      const avatar = userAvatar && index === 0;
+  function renderRows(rows: readonly FieldShape[][], showAvatar = false) {
+    return rows.map((fields, index) => {
+      const avatar = showAvatar && userAvatar && index === 0;
       const rowLayout = avatar || fields.length > 1 && width >= 390;
       return <View key={fields[0].name} style={rowLayout ? styles.fieldRow : styles.stackedFields}>
         {avatar && <AdminUserAvatar origin={session.origin} publicID={typeof row.publicID === 'string' ? row.publicID : undefined}
@@ -98,15 +110,47 @@ function FormFields({ session, form, row, path, existing, confirm, title, onSubm
         {fields.map((field) => <View key={field.name} style={rowLayout ? styles.fieldColumn : undefined}>
         <FieldInput field={field} value={draft[field.name]} session={session}
           relation={form.relations?.[field.name]} row={row} draft={draft} disabled={state.busy}
-          onChange={(value) => setDraft((previous) => ({
-            ...previous, [field.name]: value,
-            ...(field.name === 'upstreamID' && previous.upstreamID !== value ? { upstreamModelID: '' } : {}),
-            ...(field.name === 'clearAPIKey' && value ? { apiKey: '' } : {}),
-            ...(field.name === 'apiKey' && value ? { clearAPIKey: false } : {}),
-          }))} />
+          onChange={(value, selectedTitle) => {
+            if (form.relations?.[field.name]) onRelationLabel?.(field.name, selectedTitle);
+            if (field.name === 'upstreamID' && draft.upstreamID !== value) onRelationLabel?.('upstreamModelID', undefined);
+            setDraft((previous) => ({
+              ...previous, [field.name]: value,
+              ...(field.name === 'upstreamID' && previous.upstreamID !== value ? { upstreamModelID: '' } : {}),
+              ...(field.name === 'clearAPIKey' && value ? { apiKey: '' } : {}),
+              ...(field.name === 'apiKey' && value ? { clearAPIKey: false } : {}),
+            }));
+          }} />
         </View>)}
       </View>;
-    })}
+    });
+  }
+
+  const visibleSections = [
+    ...(sections ?? []).map(({ label, rows }) => ({ id: label[1], title: t(...label), content: () => renderRows(rows) })),
+    ...(additionalSections ?? []).map(({ id, title, content }) => ({ id, title, content: () => content })),
+  ];
+  return <AdminEditorOverlay title={title} onClose={onClose} disabled={state.busy} side={Boolean(sheetWidth)} width={sheetWidth ?? dialogWidth} footer={footer}>
+    {renderRows(rows, true)}
+    {!!visibleSections.length && <View style={[styles.sections, { borderColor: border }]}>
+      {visibleSections.map(({ id: key, title, content }, index) => {
+        const visible = expanded.has(key);
+        return <View key={key} style={index > 0 && [styles.sectionLine, { borderColor: border }]}>
+          <Pressable accessibilityRole="button" accessibilityState={{ expanded: visible }} onPress={() => setExpanded((previous) => {
+            const next = new Set(previous);
+            if (next.has(key)) next.delete(key);
+            else next.add(key);
+            return next;
+          })} style={({ pressed }) => [styles.sectionTrigger, pressed && { backgroundColor: mutedSurface }]}>
+            <Text style={[styles.sectionTitle, { color: visible ? colors.foreground : colors.subtle }, visible && styles.activeSection]}>
+              {title}
+            </Text>
+            {visible ? <ChevronDown size={16} strokeWidth={1.5} color={colors.subtle} />
+              : <ChevronRight size={16} strokeWidth={1.5} color={colors.subtle} />}
+          </Pressable>
+          {visible && <View pointerEvents={state.busy ? 'none' : 'auto'} style={styles.sectionContent}>{content()}</View>}
+        </View>;
+      })}
+    </View>}
     <ActionState state={state} />
   </AdminEditorOverlay>;
 }
@@ -114,7 +158,7 @@ function FormFields({ session, form, row, path, existing, confirm, title, onSubm
 function FieldInput({ field, row, draft, value, session, relation, disabled, onChange }: {
   row: AdminRow;
   field: FieldShape; draft: AdminDraft; value: DraftValue; session: SessionHost;
-  relation?: Relation; disabled?: boolean; onChange: (value: DraftValue) => void;
+  relation?: Relation; disabled?: boolean; onChange: (value: DraftValue, selectedTitle?: string) => void;
 }) {
   const t = useSettingsText();
   const label = t(...fieldLabel(field.name));
@@ -202,7 +246,7 @@ function ChoiceList({ label, choices, selected, max, disabled, onChange }: {
 
 export function RelationInput({ session, label, relation, draft, value, disabled, required, multiple, numeric, onChange }: {
   session: SessionHost; label: string; relation: Relation; draft: AdminRow; value: DraftValue;
-  disabled?: boolean; required?: boolean; multiple?: boolean; numeric?: boolean; onChange: (value: DraftValue) => void;
+  disabled?: boolean; required?: boolean; multiple?: boolean; numeric?: boolean; onChange: (value: DraftValue, selectedTitle?: string) => void;
 }) {
   const t = useSettingsText();
   const [open, setOpen] = useState(false);
@@ -220,7 +264,7 @@ export function RelationInput({ session, label, relation, draft, value, disabled
       onClose={() => setOpen(false)}
       onSelect={(keys, title) => {
         if (title) setSelectedLabel({ value: keys[0], label: title });
-        onChange(multiple ? keys.map((key) => numeric ? Number(key) : key) : keys[0] ?? '');
+        onChange(multiple ? keys.map((key) => numeric ? Number(key) : key) : keys[0] ?? '', title);
         if (!multiple) setOpen(false);
       }} />}
   </>;
@@ -288,6 +332,12 @@ const styles = StyleSheet.create({
   fieldRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   fieldColumn: { flex: 1, minWidth: 0 },
   stackedFields: { gap: 12 },
+  sections: { borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth },
+  sectionLine: { borderTopWidth: StyleSheet.hairlineWidth },
+  sectionTrigger: { minHeight: 44, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  sectionTitle: { fontSize: 12, lineHeight: 16, flexShrink: 1 },
+  activeSection: { fontWeight: '500' },
+  sectionContent: { gap: 12, paddingBottom: 16 },
   option: { paddingVertical: 8, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   optionText: { flex: 1, minWidth: 0, gap: 3 },
 });

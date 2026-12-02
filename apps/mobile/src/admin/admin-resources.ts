@@ -76,7 +76,7 @@ function each(label: LocalLabel, path: string, method: 'PATCH' | 'DELETE' | 'GET
   body?: (row: AdminRow, input: AdminRow) => AdminRow; include?: (row: AdminRow) => boolean; output?: BatchSpec['output'];
 } = {}): BatchSpec {
   return {
-    label, fields: options.fields, relations: options.relation, confirm: options.confirm, output: options.output,
+    label, fields: options.fields, relations: options.relation, confirm: options.confirm, destructive: method === 'DELETE', output: options.output,
     requests: (rows, body, parent) => rows.filter((row) => options.include?.(row) ?? true).map((row) => ({
       method, path: targetPath(path, row, parent, options.key), body: method === 'PATCH' ? options.body?.(row, body) ?? body : undefined, row,
     })),
@@ -85,7 +85,7 @@ function each(label: LocalLabel, path: string, method: 'PATCH' | 'DELETE' | 'GET
 function grouped(label: LocalLabel, path: string, idProperty = 'id', bodyProperty = 'ids', constants: AdminRow = {}, method: 'POST' | 'PATCH' = 'POST',
   include?: (row: AdminRow) => boolean, confirm = true): BatchSpec {
   return {
-    label, confirm,
+    label, confirm, destructive: path.endsWith('/batch-delete'),
     requests: (rows, _body, parent) => {
       const ids = [...new Set(rows.filter((row) => include?.(row) ?? true).map((row) => row[idProperty]))].filter(Boolean);
       const calls = [];
@@ -113,7 +113,7 @@ const userBalance = form('PATCH', '/admin/billing/accounts/:id/balance', 'Update
 const users: Resource = {
   label: labels('用户账户', 'Accounts'), path: usersPath, title: 'username',
   summary: ['displayName', 'role', 'status', 'subscriptionStatus'], paged: true, size: 25, search: 'q',
-  searchPlaceholder: labels('搜索用户名、昵称或邮箱', 'Search usernames, names or email addresses'),
+  searchPlaceholder: labels('搜索用户名、昵称、邮箱、Public ID', 'Search username, display name, email, or public ID'),
   sort: [...sortByID, ['last_login_desc', labels('最近活跃', 'Recently active')], newestUpdate, ['display_name_asc', labels('按昵称排序', 'Display name A–Z')]],
   filters: [
     filter('role', '角色', 'Role', ['user', 'admin', 'superadmin'].map((role) => [role, labels(role, role)])),
@@ -227,7 +227,7 @@ const modelBatches: BatchSpec[] = [
 const models: Resource = {
   label: labels('平台模型', 'Platform models'), path: modelsPath, title: 'platformModelName',
   summary: ['vendorName', 'status', 'displayGroupName', 'sourceCount', 'activeSourceCount'], paged: true, size: 25, search: 'q',
-  searchPlaceholder: labels('搜索平台模型', 'Search platform models'),
+  searchPlaceholder: labels('搜索模型、厂商、分组或描述', 'Search models, vendors, groups, or descriptions'),
   filters: [statusFilter, filter('protocol', '协议', 'Protocol', Object.keys(kindsByProtocol).map((item) => [item, labels(item, item)])),
     filter('vendor', '厂商', 'Vendor', undefined, vendorRelation)],
   sort: [['sortOrder_asc', labels('展示顺序', 'Display order')], newestUpdate, sortByID[0],
@@ -343,9 +343,15 @@ const routes: Resource = {
 };
 const upstreams: Resource = {
   label: labels('上游渠道', 'Upstreams'), path: upstreamsPath, paged: true, size: 25, search: 'q',
-  searchPlaceholder: labels('搜索渠道名称或地址', 'Search upstream names or URLs'),
+  searchPlaceholder: labels('搜索名称、地址', 'Search names or URLs'),
   sort: [...sortByID, ['name_asc', labels('按名称排序', 'Name A–Z')], newestUpdate],
-  summary: ['compatible', 'status', 'modelsCount', 'activeModelsCount', 'circuitOpen'], filters: [statusFilter],
+  summary: ['compatible', 'status', 'modelsCount', 'activeModelsCount', 'circuitOpen'],
+  filters: [statusFilter, filter('compatible', '兼容', 'Compatibility', [
+    ['openai', labels('OpenAI', 'OpenAI')], ['anthropic', labels('Anthropic', 'Anthropic')],
+    ['google', labels('Google', 'Google')], ['xai', labels('xAI', 'xAI')],
+    ['openrouter', labels('OpenRouter', 'OpenRouter')], ['chat01', labels('Chat01', 'Chat01')],
+    ['custom', labels('自定义', 'Custom')],
+  ])],
   details: ['baseURL', 'compatible', 'status', 'activeModelsCount', 'modelsCount', 'apiKeysMasked', 'circuitOpen', 'circuitUntil', 'connectTimeoutMS', 'readTimeoutMS'],
   create: form('POST', upstreamsPath, 'CreateUpstreamRequest', { defaults: { compatible: 'openai', status: 'active' } }),
   edit: form('PATCH', upstreamsPath + '/:id', 'UpdateUpstreamRequest', { omit: ['apiKeys'] }),

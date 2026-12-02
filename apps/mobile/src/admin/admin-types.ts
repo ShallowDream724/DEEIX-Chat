@@ -68,6 +68,7 @@ export type BatchSpec = {
   relations?: Record<string, Relation>;
   defaults?: AdminRow;
   confirm?: boolean;
+  destructive?: boolean;
   output?: 'copy-codes' | 'share-codes';
   requests: (rows: AdminRow[], body: AdminRow, parent?: string) => BatchRequest[];
 };

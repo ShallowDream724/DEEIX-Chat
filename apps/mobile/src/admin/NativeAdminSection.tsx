@@ -3,7 +3,7 @@ import { randomUUID } from 'expo-crypto';
 import { getDocumentAsync } from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
 import { isAvailableAsync, shareAsync } from 'expo-sharing';
-import { ArrowDownUp, ChevronLeft, ChevronRight, FileText, Filter, Layers3, ListChecks, ListOrdered, Plus, RefreshCw, Save, Search, Trash2, Upload } from 'lucide-react-native';
+import { ArrowDownUp, ChevronDown, ChevronLeft, ChevronRight, CloudDownload, FileText, Funnel, Layers3, List, ListOrdered, Pencil, Plus, RefreshCw, Save, Search, Settings2, Trash2, Upload } from 'lucide-react-native';
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { cacheResponse, clearCacheFile } from '../chat/ui/cache-file';
@@ -14,22 +14,24 @@ import { settingRequest, useSettingsResource } from '../settings/api';
 import { AboutSettings } from '../settings/AboutSettings';
 import {
   ActionState, confirmSetting, ResourceState, SettingActions, SettingButton, SettingDialog,
-  SettingInput, SettingItem, SettingNote, SettingPicker, SettingsLocale, useSettingAction, useSettingsText,
+  SettingInput, SettingItem, SettingNote, SettingPicker, SettingsLocale, useSettingAction, useSettingsText, useSettingsToast,
 } from '../settings/controls';
-import { SettingsSelect, SettingsTextInput } from '../settings/settings-layout';
+import { SettingsField, SettingsSelect, SettingsTextInput } from '../settings/settings-layout';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { AdminConfigSection, hasAdminConfig } from './AdminConfigSection';
-import { AdminCircuitControl } from './AdminCircuitControl';
+import { AdminCircuitControl, useAdminCircuitSetting } from './AdminCircuitControl';
 import { AdminBatchOperations } from './AdminBatchOperations';
 import { AdminReleaseCheck } from './AdminReleaseCheck';
 import { AdminPricingActions, OfficialPricingEditor } from './AdminPricingActions';
 import { AdminNativeToolPricing } from './AdminNativeToolPricing';
-import { AdminAction, AdminHeading, AdminOptionList, AdminPopoverAction, AdminSearch, AdminSeparator, AdminTabs, adminPageStyles } from './AdminPageControls';
+import { AdminAction, AdminHeading, AdminOptionList, AdminPopoverAction, AdminSearch, AdminSeparator, AdminTableToolbar, AdminTabs, adminPageStyles } from './AdminPageControls';
 import { AdminEditorOverlay } from './AdminEditorOverlay';
 import { AdminModerationSettings } from './AdminModerationSettings';
+import { AdminModelCreationForm } from './AdminModelCreationForm';
 import { AdminResourceForm, RelationInput, adminRequest } from './AdminResourceForm';
 import { AdminResourceTable } from './AdminResourceTable';
 import { AdminStatisticsDashboard } from './AdminStatisticsDashboard';
+import { AdminUserAvatar } from './AdminUserAvatar';
 import { canShowField, choiceLabel, fieldLabel, isRow, normalizeDay, resolvePath, responseRows, withQuery } from './admin-resource-data';
 import { adminResources, usageStatisticsFilters } from './admin-resources';
 import { logDetailGroups } from './admin-log-details';
@@ -74,7 +76,7 @@ function SectionBody({ session, section, onNavigate, billingGating, identityProv
     case 'logs':
       return <LogCenter session={session} resources={resources} />;
     case 'models':
-      return byPath('/admin/llm/models', { related: resources.slice(1), headerActions: <AdminCircuitControl session={session} /> });
+      return byPath('/admin/llm/models', { related: resources.slice(1) });
     case 'content-moderation':
       if (!contentModeration || session.user.role !== 'superadmin') return null;
       return <View style={styles.section}>{combine([
@@ -89,7 +91,7 @@ function SectionBody({ session, section, onNavigate, billingGating, identityProv
       return <AdminConfigSection session={session} section={section} slots={{ 'user-keys-list': pane(resources[0]) }} />;
     case 'upstreams':
       return <AdminConfigSection session={session} section={section} slots={{
-        'upstreams-list': pane(resources[0], { headerActions: <AdminCircuitControl session={session} /> }),
+        'upstreams-list': pane(resources[0]),
       }} />;
     case 'login':
       return <AdminConfigSection session={session} section={section}
@@ -157,15 +159,17 @@ function LogCenter({ session, resources }: { session: SessionHost; resources: re
 }
 
 type Editor = { form: FormSpec; row: AdminRow; title: string; path: string; prefill?: string; existing: boolean; confirm?: boolean };
-type Result = { title: string; data: unknown; fields?: readonly string[]; moderationEventID?: string };
+type Result = { title: string; data: unknown; fields?: readonly string[]; failures?: readonly string[]; moderationEventID?: string };
 const pageSize = 25;
 const sizeChoices = [25, 50, 100, 200, 500, 1000] as const;
-type PaneOptions = { hideHeading?: boolean; related?: readonly Resource[]; headerActions?: ReactNode };
+type PaneOptions = { hideHeading?: boolean; inline?: boolean; related?: readonly Resource[] };
 
-function ResourcePane({ session, resource, parent, hideHeading = false, related, headerActions, onMutated }: {
+function ResourcePane({ session, resource, parent, hideHeading = false, inline = false, related, onMutated }: {
   session: SessionHost; resource: Resource; parent?: string; onMutated?: () => void;
 } & PaneOptions) {
   const t = useSettingsText();
+  const toast = useSettingsToast();
+  const { colors } = useMobileTheme();
   const flags = useMobileCapabilities(session);
   const { width } = useWindowDimensions();
   const [params, setParams] = useState<Record<string, string>>({});
@@ -181,9 +185,13 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
   const [result, setResult] = useState<Result>();
   const [ordering, setOrdering] = useState(false);
   const [selection, setSelection] = useState<Map<string, AdminRow>>(() => new Map());
-  const [batchOpen, setBatchOpen] = useState(false);
   const [toolPrices, setToolPrices] = useState<Record<string, string>>({});
+  const models = resource.path === '/admin/llm/models';
+  const upstreams = resource.path === '/admin/llm/upstreams';
+  const users = resource.path === '/admin/users';
+  const llmList = models || upstreams;
   const action = useSettingAction();
+  const circuit = useAdminCircuitSetting(session, llmList);
   const idField = resource.key ?? 'id';
   const canChangeRow = (row: AdminRow) => resource.canChange?.(row, session.user.role) ?? true;
   const canChange = !selected || canChangeRow(selected);
@@ -346,6 +354,7 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
   function visibleOperations(operations: readonly Operation[] | undefined, row: AdminRow) {
     return operations?.filter((operation) => (operation.show?.(row) ?? true) &&
       (flags.billingGating || !operation.form?.path.includes('/admin/billing/')) &&
+      (!upstreams || !operation.path?.includes('/circuit/') || circuit.enabled && operation.path.endsWith(row.circuitOpen ? '/reset' : '/open')) &&
       Boolean(resolvePath(operation.path ?? operation.form!.path, row, parent, idField)));
   }
 
@@ -355,17 +364,22 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
   }
 
   const special = {
-    models: resource.path === '/admin/llm/models',
+    models,
+    upstreams,
     embedding: resource.path === '/admin/settings/embedding/status',
     nativePrice: resource.path === '/admin/billing/config',
     mcpPrice: resource.layout === 'mcp-pricing',
   };
+  const createTitle = models ? t('新建模型', 'Create model') : upstreams ? t('新建上游', 'Create upstream')
+    : users ? t('新增账户', 'Create account') : label;
+  const editTitle = models ? t('编辑模型', 'Edit model') : upstreams ? t('编辑上游', 'Edit upstream')
+    : users ? t('编辑账户', 'Edit account') : t('编辑', 'Edit');
   const inlineFields = resource.path === '/admin/announcements' ? ['status', 'pinned']
     : resource.path === modelPricePath ? ['isFree']
     : resource.path === '/admin/llm/models' || resource.path === '/admin/llm/upstreams' || resource.path === '/admin/llm/models/:parent/sources' ? ['status']
     : resource.path === '/admin/prompt-presets' || resource.path === '/admin/skills' || resource.path === '/admin/ui-components' ? ['enabled'] : undefined;
   const editRow = (row: AdminRow) => {
-    if (resource.edit && canChangeRow(row)) openEditor(resource.edit, row, t('编辑', 'Edit'), true);
+    if (resource.edit && canChangeRow(row)) openEditor(resource.edit, row, editTitle, true);
     else setSelected(row);
   };
   function inlineValue(row: AdminRow, field: string, value: boolean | string) {
@@ -387,11 +401,19 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
     const execute = (next: () => void) => { close(); next(); };
     const canChange = canChangeRow(row);
     return <>
-      <AdminAction label={t('查看详情', 'View details')} icon={FileText} menuItem onPress={() => execute(() => setSelected(row))} />
-      {resource.children?.filter(() => Boolean(row[idField])).map((entry) => <AdminAction key={entry.label[1]} label={t(...entry.label)}
+      {llmList && resource.edit && <AdminAction label={editTitle} icon={Pencil} menuItem disabled={action.busy || !canChange}
+        onPress={() => execute(() => editRow(row))} />}
+      {!llmList && <AdminAction label={t('查看详情', 'View details')} icon={FileText} menuItem onPress={() => execute(() => setSelected(row))} />}
+      {resource.children?.filter(() => Boolean(row[idField])).map((entry, index) => <AdminAction key={entry.label[1]}
+        label={special.models ? t('查看上游来源', 'View upstream sources') : special.upstreams
+          ? index === 0 ? t('管理模型', 'Manage models') : t('同步远端模型', 'Sync remote models') : t(...entry.label)}
+        icon={special.models ? List : special.upstreams ? index === 0 ? Settings2 : CloudDownload : undefined}
         menuItem disabled={action.busy} onPress={() => execute(() => showChild(row, entry))} />)}
       {canChange && visibleOperations(resource.actions, row)?.map((operation) => <AdminAction key={operation.label[1]} label={t(...operation.label)}
         menuItem danger={operation.confirm} disabled={action.busy} onPress={() => execute(() => perform(operation, row))} />)}
+      {llmList && canChange && <AdminAction label={row.status === 'active' ? t('停用', 'Disable') : t('启用', 'Enable')} menuItem
+        disabled={action.busy} onPress={() => execute(() => inlineValue(row, 'status', row.status === 'active' ? 'inactive' : 'active'))} />}
+      {llmList && <AdminAction label={t('查看详情', 'View details')} icon={FileText} menuItem onPress={() => execute(() => setSelected(row))} />}
       {canChange && resource.remove && <AdminAction label={t('删除', 'Delete')} icon={Trash2} menuItem danger disabled={action.busy}
         onPress={() => execute(() => remove(row))} />}
     </>;
@@ -409,6 +431,21 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
     }, t('已保存。', 'Saved.'));
   }
   function customCell(row: AdminRow, column: string) {
+    if (users && column === 'username') {
+      const avatar = String(row.avatarURL ?? '');
+      const username = String(row.username ?? '');
+      const displayName = String(row.displayName ?? '');
+      return <View style={styles.accountCell}>
+        <AdminUserAvatar origin={session.origin} publicID={String(row.publicID ?? '')} username={username} displayName={displayName}
+          value={avatar} size={28} disabled={action.busy || !canChangeRow(row)}
+          onChange={(next) => { if (next !== avatar) inlineValue(row, 'avatarURL', next); }} />
+        <Pressable accessibilityRole="button" onPress={() => setSelected(row)} style={styles.accountNameLink}>
+          <Text numberOfLines={1} style={[styles.accountName, { color: colors.foreground }]}>
+            {displayName || '—'}<Text style={{ color: colors.subtle, fontWeight: '400' }}>{'  /  '}{username ? `@${username}` : '—'}</Text>
+          </Text>
+        </Pressable>
+      </View>;
+    }
     if (special.mcpPrice && column === 'priceNanousd') {
       const id = String(row[idField]);
       const saved = String(Number(row.priceNanousd ?? 0) / 1e9);
@@ -427,6 +464,18 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
         ? ['pending_activation', 'active', 'locked', 'suspended', 'deactivated']
         : special.models && column === 'accessScope' ? ['public', 'internal'] : undefined;
     if (!options || !canChangeRow(row)) return undefined;
+    if (special.models && column === 'accessScope') {
+      const value = row.accessScope === 'internal' ? 'internal' : 'public';
+      const choices = [{ value: 'public', label: t('全平台', 'Platform-wide') }, { value: 'internal', label: t('内部任务', 'Internal tasks') }];
+      return <AdminPopoverAction label={choices.find((choice) => choice.value === value)!.label}
+        accessibilityLabel={t(`${titleFor(row)} 可用范围`, `Access scope for ${titleFor(row)}`)} icon={ChevronDown}
+        variant="select" outline disabled={action.busy} minWidth={110}>
+        {(close) => <AdminOptionList value={value} options={choices} onChange={(next) => {
+          close();
+          if (next !== value) inlineValue(row, column, next);
+        }} />}
+      </AdminPopoverAction>;
+    }
     return <SettingsSelect label={t(...fieldLabel(column))} value={String(row[column] ?? '')} disabled={action.busy}
       options={options.map((value) => ({ value, label: t(...choiceLabel(value)) }))} onChange={(value) => inlineValue(row, column, value)} />;
   }
@@ -435,23 +484,27 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
   const operations = resource.toolbar?.filter((operation) => operation.show?.(root) ?? true)
     .filter((operation) => !special.embedding || !operation.path?.includes('include_empty=true') || Number(item.emptyCount) > 0);
   const toolbarActions = <>
-    {!resource.toolbarOnly && !special.nativePrice && <AdminAction label={t('刷新', 'Refresh')} icon={RefreshCw} iconOnly
+    {!resource.toolbarOnly && !special.nativePrice && <AdminAction label={t('刷新', 'Refresh')} icon={RefreshCw} iconOnly variant="toolbar"
       disabled={action.busy || data.loading} onPress={data.retry} />}
-    {resource.order && <AdminAction label={t('显示顺序', 'Display order')} icon={ListOrdered} iconOnly={width < 640} outline
-      disabled={action.busy} onPress={() => setOrdering(true)} />}
-    {special.models && !!related?.length && <AdminAction label={t('管理展示', 'Manage presentation')} icon={Layers3} iconOnly={width < 640} outline
+    {special.models && !!related?.length && <AdminAction label={t('分组', 'Groups')} icon={Layers3} outline
       onPress={() => setPresentation(true)} />}
+    {resource.order && <AdminAction label={special.models ? t('顺序', 'Order') : t('显示顺序', 'Display order')} icon={ListOrdered}
+      iconOnly={!special.models && width < 640} outline disabled={action.busy || data.loading} onPress={() => setOrdering(true)} />}
     {relatedActions}
-    {operations?.map((operation) => <AdminAction key={operation.label[1]} label={t(...operation.label)}
+    {operations?.map((operation) => users ? <AdminPopoverAction key={operation.label[1]} label={t('导入', 'Import')} icon={Upload} outline
+      disabled={action.busy}>
+      {(close) => <AdminAction label="OpenWebUI" menuItem onPress={() => { close(); perform(operation, root); }} />}
+    </AdminPopoverAction> : <AdminAction key={operation.label[1]} label={t(...operation.label)}
       danger={operation.confirm} disabled={action.busy || special.embedding && item.reindexRunning === true} onPress={() => perform(operation, root)} />)}
     {special.mcpPrice && priceEntries.length > 0 && <AdminAction label={t('保存', 'Save')} icon={Save} primary
       disabled={action.busy || invalidPrice} onPress={saveToolPrices} />}
-    {resource.create && <AdminAction label={resource.create.method === 'PUT' ? t('设置价格', 'Set pricing') : t('新建', 'New')} icon={Plus} primary
-      onPress={() => openEditor(resource.create!, emptyRow, label, false)} disabled={action.busy} />}
+    {resource.create && <AdminAction label={resource.create.method === 'PUT' ? t('设置价格', 'Set pricing') : llmList || users ? t('新增', 'Create') : t('新建', 'New')} icon={Plus} primary
+      onPress={() => openEditor(resource.create!, emptyRow, createTitle, false)} disabled={action.busy || llmList && data.loading} />}
     {resource.upload && <AdminAction label={t('上传文件', 'Upload file')} icon={Upload} primary disabled={action.busy} onPress={uploadFile} />}
   </>;
-  const hasTools = !resource.singleton || resource.search || resource.filters?.length || resource.sort?.length || hideHeading;
-  const paginating = (resource.paged || resource.localPage) && (total > 0 || page > 1);
+  const hasTools = !inline && (!resource.singleton || resource.search || resource.filters?.length || resource.sort?.length || hideHeading);
+  const paginating = (resource.paged || resource.localPage) && (!inline || total > limit);
+  const pageCount = Math.max(1, Math.ceil(total / limit));
   const sourceResource = special.models ? resource.children?.[0] : undefined;
   const searchPlaceholder = resource.searchPlaceholder ? t(...resource.searchPlaceholder) : t('搜索', 'Search');
   const choosePage = (next: number) => {
@@ -461,20 +514,33 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
   const useSheet = resource.path.startsWith('/admin/llm/') || resource.path.startsWith('/admin/knowledge-bases') ||
     ['/admin/users', '/admin/permission-groups', '/admin/call-logs', '/admin/error-logs', '/admin/audit-logs', '/admin/redemptions',
       '/admin/payment-orders', '/admin/conversation-events', '/admin/user-auth-events', '/admin/content-moderation/events'].includes(resource.path);
-  return <View style={styles.section}>
-    {!hideHeading && !special.nativePrice && <AdminHeading title={label} actions={hasTools ? headerActions : toolbarActions} />}
-    {hasTools && <View style={adminPageStyles.toolbar}>
-      <View style={adminPageStyles.tools}>
+  return <View style={llmList ? adminPageStyles.page : styles.section}>
+    {!hideHeading && !special.nativePrice && <AdminHeading
+      title={models ? t('模型管理', 'Model management') : upstreams ? t('上游管理', 'Upstream management') : users ? t('账户管理', 'Account management') : label}
+      actions={llmList ? <AdminCircuitControl setting={circuit} onSaved={() => {
+        if (upstreams && params.status === 'circuit') {
+          setParams((previous) => ({ ...previous, status: '' }));
+          setPage(1);
+        }
+        data.retry();
+      }} /> : !hasTools ? toolbarActions : undefined} />}
+    {hasTools && <AdminTableToolbar actions={toolbarActions} wrap={models} tools={<>
         {resource.search && (width < 768
-          ? <AdminPopoverAction label={t('搜索', 'Search')} icon={Search} iconOnly={width < 640} badge={Number(!!search)} minWidth={280}>
-            {(close) => <AdminSearch full placeholder={searchPlaceholder} value={search} onChange={setSearch}
-              onSubmit={() => { submitSearch(); close(); }} />}
+          ? <AdminPopoverAction label={t('搜索', 'Search')} icon={Search} iconOnly={width < 640} badge={Number(!!search.trim())} minWidth={320} variant="toolbar">
+            {(close) => <>
+              <SettingNote>{t('搜索', 'Search')}</SettingNote>
+              <AdminSearch full placeholder={searchPlaceholder} value={search} onChange={setSearch}
+                onSubmit={() => { submitSearch(); close(); }} />
+            </>}
           </AdminPopoverAction>
           : <AdminSearch placeholder={searchPlaceholder} value={search} onChange={setSearch} onSubmit={submitSearch} />)}
-        {!!resource.filters?.length && <AdminPopoverAction label={t('筛选', 'Filter')} icon={Filter} iconOnly={width < 640} badge={activeFilters}
-          active={activeFilters > 0} minWidth={240}>{(close) => <ResourceFilters session={session} resource={resource} params={params}
-            onApply={(next) => { setPage(1); setParams(next); close(); }} />}</AdminPopoverAction>}
-        {!!resource.sort?.length && <AdminPopoverAction label={t('排序', 'Sort')} icon={ArrowDownUp} iconOnly={width < 640} minWidth={160}>
+        {!!resource.filters?.length && <AdminPopoverAction label={t('筛选', 'Filter')} icon={Funnel} iconOnly={width < 640} badge={activeFilters}
+          variant="toolbar" minWidth={240} disabled={data.loading}>{(close) =>
+            <ResourceFilters session={session} resource={resource} params={params} circuitEnabled={upstreams && circuit.enabled}
+              onChange={llmList || users ? (key, value) => { setPage(1); setParams((previous) => ({ ...previous, [key]: value })); } : undefined}
+              onApply={(next) => { setPage(1); setParams(next); close(); }} />}</AdminPopoverAction>}
+        {!!resource.sort?.length && <AdminPopoverAction label={t('排序', 'Sort')} icon={ArrowDownUp} iconOnly={width < 640} minWidth={160}
+          disabled={data.loading} variant="toolbar">
           {(close) => <AdminOptionList value={params.sort ?? resource.defaults?.sort ?? resource.sort![0][0]}
             options={resource.sort!.map(([value, label]) => ({ value, label: t(...label) }))} onChange={(value) => {
               setPage(1);
@@ -482,11 +548,13 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
               close();
             }} />}
         </AdminPopoverAction>}
-        {!!resource.batch?.length && <AdminAction label={t('批量操作', 'Batch actions')} icon={ListChecks} iconOnly={width < 640}
-          active={selection.size > 0} badge={selection.size} disabled={action.busy || !selection.size} onPress={() => setBatchOpen(true)} />}
-      </View>
-      <View style={adminPageStyles.tools}>{toolbarActions}</View>
-    </View>}
+        {!!resource.batch?.length && <AdminBatchOperations session={session} resource={resource} rows={[...selection.values()]} parent={parent}
+          compact={width < 640} disabled={action.busy || data.loading} onChanged={() => {
+            setSelection(new Map());
+            data.retry();
+            onMutated?.();
+          }} />}
+    </>} />}
     {resource.path === '/admin/billing/model-prices' && <AdminPricingActions session={session} onSaved={data.retry} />}
     <ActionState state={action} />
     {data.error && data.value !== undefined && <ResourceState error={data.error} retry={data.retry} />}
@@ -501,19 +569,19 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
           onPress={() => openEditor(resource.edit!, item, t('编辑', 'Edit'), true)} /></SettingActions>}
       </>
       : <>
-        <AdminResourceTable key={JSON.stringify([path, params, page, limit])} resource={resource} rows={visibleRows}
+        <AdminResourceTable key={JSON.stringify([path, params, page, limit])} resource={resource} rows={visibleRows} inline={inline}
           locale={session.user.locale || 'zh-CN'} origin={session.origin} titleFor={titleFor}
           onOpen={setSelected} onEdit={resource.edit && !special.mcpPrice ? editRow : undefined} onRemove={resource.remove ? remove : undefined}
           sources={sourceResource ? {
             open: expandedModel,
             toggle: (row) => { const id = String(row[idField]); setExpandedModel((previous) => previous === id ? undefined : id); },
             render: (row) => <ResourcePane session={session} resource={sourceResource} parent={String(row[idField])}
-              hideHeading onMutated={data.retry} />,
+              hideHeading inline onMutated={data.retry} />,
           } : undefined}
           menu={rowMenu} canEdit={canChangeRow} customCell={customCell}
           hiddenColumns={resource.path !== '/admin/users' ? undefined
             : billingMode === 'self' ? ['subscriptionStatus', 'billingBalanceUSD'] : billingMode !== 'period' ? ['subscriptionStatus'] : undefined}
-          busy={action.busy} loading={data.loading} inlineFields={inlineFields}
+          busy={action.busy} loading={data.loading} inlineFields={inlineFields} circuitEnabled={circuit.enabled}
           onChange={(row, field, checked) => inlineValue(row, field, field === 'status' ? checked ? 'active' : 'inactive' : checked)}
           selection={resource.batch?.length ? {
             enabled: (row) => Boolean(row[idField]) && canChangeRow(row), row: (row) => selection.has(String(row[idField])),
@@ -522,11 +590,12 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
             toggleRow: toggleSelected, toggleAll: selectPage,
           } : undefined} />
         {paginating && <View style={adminPageStyles.footer}>
-          <SettingNote>{t(`共 ${total} 条 · 第 ${page} / ${Math.max(1, Math.ceil(total / limit))} 页`,
-            `${total} records · Page ${page} of ${Math.max(1, Math.ceil(total / limit))}`)}</SettingNote>
-          <View style={adminPageStyles.tools}>
-            <AdminAction label={t('上一页', 'Previous page')} icon={ChevronLeft} iconOnly disabled={page <= 1} onPress={() => choosePage(page - 1)} />
-            <AdminPopoverAction label={t(`每页 ${limit} 条`, `${limit} per page`)} minWidth={120}>
+          <SettingNote>{t(`共 ${total} 条，第 ${Math.min(page, pageCount)} / ${pageCount} 页`,
+            `${total} total, page ${Math.min(page, pageCount)} / ${pageCount}`)}</SettingNote>
+          <View style={styles.pageControls}>
+            <AdminAction label={t('上一页', 'Previous page')} icon={ChevronLeft} iconOnly variant="pagination"
+              disabled={data.loading || page <= 1} onPress={() => choosePage(page - 1)} />
+            <AdminPopoverAction label={t(`每页 ${limit} 条`, `${limit} per page`)} minWidth={88} variant="pagination" disabled={data.loading}>
               {(close) => <AdminOptionList value={String(limit)} options={sizeChoices.map((size) =>
                 ({ value: String(size), label: t(`每页 ${size} 条`, `${size} per page`) }))} onChange={(value) => {
                 setPage(1);
@@ -534,7 +603,8 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
                 close();
               }} />}
             </AdminPopoverAction>
-            <AdminAction label={t('下一页', 'Next page')} icon={ChevronRight} iconOnly disabled={total <= page * limit} onPress={() => choosePage(page + 1)} />
+            <AdminAction label={t('下一页', 'Next page')} icon={ChevronRight} iconOnly variant="pagination"
+              disabled={data.loading || page >= pageCount} onPress={() => choosePage(page + 1)} />
           </View>
         </View>}
       </>)}
@@ -543,7 +613,7 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
       <SettingActions>
         {canChange && resource.edit && resolvePath(resource.edit.path, selected, parent, idField) &&
           <SettingButton label={t('编辑', 'Edit')} primary disabled={action.busy}
-            onPress={() => openEditor(resource.edit!, selected, t('编辑', 'Edit'), true)} />}
+            onPress={() => openEditor(resource.edit!, selected, editTitle, true)} />}
         {resource.children?.filter(() => Boolean(selected[idField])).map((entry) => <SettingButton key={entry.label[1]}
           label={t(...entry.label)} disabled={action.busy} onPress={() => setChild(entry)} />)}
         {canChange && buttons(resource.actions, selected)}
@@ -567,15 +637,37 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
     {presentation && related && <AdminEditorOverlay title={t('模型展示管理', 'Model presentation')} width={760} onClose={() => setPresentation(false)}>
       <ResourceTabs session={session} resources={related} />
     </AdminEditorOverlay>}
-    {editor && <AdminResourceForm key={editor.path} {...editor} session={session} onClose={() => setEditor(undefined)}
+    {editor && (editor.form === resource.create && sourceResource?.create
+      ? <AdminModelCreationForm key={editor.path} session={session} form={editor.form} path={editor.path} title={editor.title}
+        bindingForm={sourceResource.create} onClose={() => setEditor(undefined)}
+        onCreated={(failures) => {
+          setEditor(undefined);
+          data.retry();
+          onMutated?.();
+          if (failures.length) setResult({ title: t('模型已创建，来源绑定未完成', 'Model created, source binding incomplete'), data: undefined, failures });
+          else toast.show(t('已创建。', 'Created.'));
+        }} />
+      : <AdminResourceForm key={editor.path} {...editor} session={session} onClose={() => setEditor(undefined)}
+      additionalSections={sourceResource && editor.form === resource.edit && editor.row[idField] ? [
+        { id: 'sources', title: t('上游来源', 'Upstream sources'), initiallyOpen: true,
+          content: <ResourcePane session={session} resource={sourceResource} parent={String(editor.row[idField])} hideHeading onMutated={data.retry} /> },
+        { id: 'metadata', title: t('元数据', 'Metadata'),
+          content: <Details row={editor.row} fields={['id', 'createdAt', 'updatedAt']} /> },
+      ] : undefined}
       onSaved={(payload) => {
         setEditor(undefined);
         data.retry();
         onMutated?.();
-        setResult({ title: editor.title, data: payload });
-      }} />}
+        const primaryForm = editor.form === resource.create || editor.form === resource.edit;
+        if (primaryForm && (llmList || users || resource.path === '/admin/llm/models/:parent/sources')) {
+          toast.show(editor.existing ? t('已保存。', 'Saved.') : t('已创建。', 'Created.'));
+        } else {
+          setResult({ title: editor.title, data: payload });
+        }
+      }} />)}
     {result && <SettingDialog title={result.title} onClose={() => setResult(undefined)}>
-      {isRow(result.data) && Object.keys(result.data).some(canShowField)
+      {result.failures?.length ? result.failures.map((failure, index) => <SettingNote key={index} error>{failure}</SettingNote>)
+        : isRow(result.data) && Object.keys(result.data).some(canShowField)
         ? <Details row={result.data} fields={result.fields} />
         : <SettingNote>{t('操作已完成。', 'Action completed.')}</SettingNote>}
       {result.moderationEventID && isRow(result.data) && result.data.imagesAvailable === true && responseRows(result.data, 'images').map((image, position) =>
@@ -591,14 +683,14 @@ function ResourcePane({ session, resource, parent, hideHeading = false, related,
     </SettingDialog>}
     {ordering && resource.order && base && <OrderingDialog session={session} resource={resource} path={base}
       onClose={() => setOrdering(false)} onSaved={() => { setOrdering(false); data.retry(); }} />}
-    {batchOpen && <AdminBatchOperations session={session} resource={resource} rows={[...selection.values()]} parent={parent}
-      onClose={() => setBatchOpen(false)} onChanged={() => { setSelection(new Map()); data.retry(); }} />}
   </View>;
 }
 
-function ResourceFilters({ session, resource, params, onApply }: {
+function ResourceFilters({ session, resource, params, onApply, onChange, circuitEnabled }: {
   session: SessionHost; resource: Resource; params: Record<string, string>;
   onApply: (value: Record<string, string>) => void;
+  onChange?: (key: string, value: string) => void;
+  circuitEnabled?: boolean;
 }) {
   const t = useSettingsText();
   const flags = useMobileCapabilities(session);
@@ -610,6 +702,7 @@ function ResourceFilters({ session, resource, params, onApply }: {
       const value = draft[field.key] ?? resource.defaults?.[field.key] ?? '';
       const title = t(...field.label);
       const update = (next: string) => {
+        onChange?.(field.key, next);
         setDraft((previous) => ({
           ...previous, [field.key]: next,
           ...(statistics && field.key === 'user_id' && next ? { permission_group_id: '' } : {}),
@@ -618,18 +711,27 @@ function ResourceFilters({ session, resource, params, onApply }: {
       };
       if (field.relation) return <RelationInput key={field.key} session={session} label={title} relation={field.relation}
         draft={draft} value={value} onChange={(value) => update(String(value ?? ''))} />;
-      if (field.choices) return <SettingPicker key={field.key} label={title} value={value} onChange={update}
-        options={[
+      if (field.choices) {
+        const choices = [
           ...(!resource.defaults?.[field.key] ? [{ value: '', label: t('全部', 'All') }] : []),
           ...field.choices.map(([value, label]) => ({ value, label: t(...label) })),
-        ]} />;
+          ...(circuitEnabled && field.key === 'status' ? [{ value: 'circuit', label: t('熔断中', 'Circuit open') }] : []),
+        ];
+        if (onChange) return <SettingsField key={field.key} label={title} compact>
+          <AdminPopoverAction label={choices.find((choice) => choice.value === value)?.label ?? value} accessibilityLabel={title}
+            icon={ChevronDown} variant="select" outline>
+            {(close) => <AdminOptionList value={value} options={choices} onChange={(next) => { close(); update(next); }} />}
+          </AdminPopoverAction>
+        </SettingsField>;
+        return <SettingPicker key={field.key} label={title} value={value} onChange={update} options={choices} />;
+      }
       return <SettingInput key={field.key} label={title} value={value} onChangeText={update}
         autoCapitalize="none" autoCorrect={false} placeholder={/^(?:from|to|created_from|created_to|start_date|end_date)$/.test(field.key) ? 'YYYY-MM-DD' : undefined} />;
     })}
-    <SettingActions>
+    {!onChange && <SettingActions>
       <SettingButton label={t('应用筛选', 'Apply filters')} primary onPress={() => onApply(draft)} />
       <SettingButton label={t('重置筛选', 'Reset filters')} onPress={() => onApply(resource.search ? { [resource.search]: params[resource.search] ?? '' } : {})} />
-    </SettingActions>
+    </SettingActions>}
   </>;
 }
 
@@ -826,6 +928,10 @@ async function download(session: SessionHost, path: string, row: AdminRow, title
 
 const styles = StyleSheet.create({
   section: { gap: 12, minWidth: 0 },
+  pageControls: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  accountCell: { flexDirection: 'row', alignItems: 'center', gap: 12, minWidth: 0 },
+  accountNameLink: { flex: 1, minWidth: 0 },
+  accountName: { fontSize: 12, lineHeight: 18, fontWeight: '500' },
   details: { gap: 6, paddingStart: 10 },
   detail: { gap: 4, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth },
   detailBlock: { gap: 6 },

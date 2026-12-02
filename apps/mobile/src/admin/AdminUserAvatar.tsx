@@ -7,9 +7,9 @@ import { SettingsField, SettingsTextInput } from '../settings/settings-layout';
 import { AdminEditorOverlay } from './AdminEditorOverlay';
 import { AdminAction } from './AdminPageControls';
 
-export function AdminUserAvatar({ origin, publicID, username, displayName, value, onChange, disabled }: {
+export function AdminUserAvatar({ origin, publicID, username, displayName, value, onChange, disabled, size = 36 }: {
   origin: string; publicID?: string; username?: string; displayName?: string;
-  value: string; onChange: (value: string) => void; disabled?: boolean;
+  value: string; onChange: (value: string) => void; disabled?: boolean; size?: number;
 }) {
   const t = useSettingsText();
   const [edit, setEdit] = useState<{ value: string; error?: string }>();
@@ -28,7 +28,7 @@ export function AdminUserAvatar({ origin, publicID, username, displayName, value
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
       onPress={() => setEdit({ value })} style={({ pressed }) => [styles.trigger, pressed && styles.pressed]}>
-      <AccountAvatar origin={origin} user={user} value={value} size={36} rounded />
+      <AccountAvatar origin={origin} user={user} value={value} size={size} rounded />
     </Pressable>
     {edit && <AdminEditorOverlay title={label} width={420} onClose={() => setEdit(undefined)} footer={<>
       <AdminAction label={t('取消', 'Cancel')} onPress={() => setEdit(undefined)} />
