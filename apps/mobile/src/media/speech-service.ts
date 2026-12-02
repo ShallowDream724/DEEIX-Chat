@@ -31,6 +31,12 @@ export function speechError(code?: string, fallback = '语音服务暂不可用�
   }
 }
 
+export class SpeechRequestError extends Error {
+  constructor(readonly code?: string) {
+    super(speechError(code));
+  }
+}
+
 export async function speechRequest<T>(
   request: SpeechConnection['request'],
   path: string,
@@ -38,7 +44,7 @@ export async function speechRequest<T>(
 ): Promise<T> {
   const response = await request(SPEECH_API + path, init);
   const envelope = await response.json().catch(() => null) as { data?: T; errorCode?: string } | null;
-  if (!response.ok || !envelope?.data) throw new Error(speechError(envelope?.errorCode));
+  if (!response.ok || !envelope?.data) throw new SpeechRequestError(envelope?.errorCode);
   return envelope.data;
 }
 
@@ -53,7 +59,10 @@ export async function openSpeechSession(
   try {
     return await speechRequest<SpeechSession>(request, '/asr/sessions', {
       method: 'POST',
-      body: JSON.stringify({ provider, format, sample_rate: 16000, draft_id: draftID }),
+      body: JSON.stringify({
+        provider, format, sample_rate: 16000, draft_id: draftID,
+        ...(format === 'opus' && { ready_after_provider: true }),
+      }),
       headers: { 'Content-Type': 'application/json' },
       signal: deadline.signal,
     });

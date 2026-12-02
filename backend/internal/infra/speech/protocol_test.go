@@ -274,16 +274,22 @@ func TestDoubaoStreamsAndOnlySessionFinishedCommits(t *testing.T) {
 	defer server.Close()
 	p := NewDoubao(IMEConfig{WSURL: "ws" + strings.TrimPrefix(server.URL, "http"), RegisterURL: register.URL, HTTPClient: register.Client(), Identities: store})
 	frames := make(chan []byte, 1)
-	frames <- []byte{0x98, 1}
+	ready := make(chan struct{})
 	partial := make(chan domain.Event, 8)
 	done := make(chan error, 1)
 	go func() {
-		r, e := p.Stream(context.Background(), domain.StreamRequest{UserID: 1, SessionID: "session"}, frames, func(e domain.Event) error { partial <- e; return nil })
+		r, e := p.Stream(context.Background(), domain.StreamRequest{UserID: 1, SessionID: "session", OnReady: func() error { close(ready); return nil }}, frames, func(e domain.Event) error { partial <- e; return nil })
 		if e == nil && r.Text != "Hello world! After pause." {
 			e = errors.New("final revision missing")
 		}
 		done <- e
 	}()
+	select {
+	case <-ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Doubao did not report readiness before receiving audio")
+	}
+	frames <- []byte{0x98, 1}
 	select {
 	case e := <-partial:
 		if e.Text != "hello world" {
@@ -432,17 +438,23 @@ func TestWeTypeEncryptedStreamingProtocol(t *testing.T) {
 	defer server.Close()
 	p := NewWeType(IMEConfig{WSURL: "ws" + strings.TrimPrefix(server.URL, "http"), Identities: store})
 	frames := make(chan []byte, 6)
-	for i := 0; i < 6; i++ {
-		frames <- []byte{0x98, 1}
-	}
+	ready := make(chan struct{})
 	partial := make(chan domain.Event, 2)
 	done := make(chan domain.Transcript, 1)
 	errs := make(chan error, 1)
 	go func() {
-		r, e := p.Stream(context.Background(), domain.StreamRequest{UserID: 1, SessionID: "voice"}, frames, func(e domain.Event) error { partial <- e; return nil })
+		r, e := p.Stream(context.Background(), domain.StreamRequest{UserID: 1, SessionID: "voice", OnReady: func() error { close(ready); return nil }}, frames, func(e domain.Event) error { partial <- e; return nil })
 		done <- r
 		errs <- e
 	}()
+	select {
+	case <-ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("WeType did not report readiness before receiving audio")
+	}
+	for i := 0; i < 6; i++ {
+		frames <- []byte{0x98, 1}
+	}
 	select {
 	case e := <-partial:
 		if e.Text != "ordinary text" {

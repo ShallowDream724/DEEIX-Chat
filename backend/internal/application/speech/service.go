@@ -53,38 +53,41 @@ type Service struct {
 	closeErr  error
 }
 type session struct {
-	user          uint
-	input         SessionInput
-	expires       time.Time
-	claimed       bool
-	release       func()
-	ticket        domain.BillingTicket
-	wsTicket      string
-	provider      domain.Provider
-	maxDurationMS int64
-	maxBytes      int64
-	timer         *time.Timer
-	ctx           context.Context
-	cancel        context.CancelFunc
+	user               uint
+	input              SessionInput
+	expires            time.Time
+	claimed            bool
+	release            func()
+	ticket             domain.BillingTicket
+	wsTicket           string
+	provider           domain.Provider
+	readyAfterProvider bool
+	maxDurationMS      int64
+	maxBytes           int64
+	timer              *time.Timer
+	ctx                context.Context
+	cancel             context.CancelFunc
 }
 type job struct {
 	done    chan struct{}
 	changed chan struct{}
 }
 type SessionInput struct {
-	Provider   string `json:"provider"`
-	Format     string `json:"format"`
-	SampleRate int    `json:"sample_rate"`
-	DraftID    string `json:"draft_id"`
+	Provider           string `json:"provider"`
+	Format             string `json:"format"`
+	SampleRate         int    `json:"sample_rate"`
+	DraftID            string `json:"draft_id"`
+	ReadyAfterProvider bool   `json:"ready_after_provider,omitempty"`
 }
 type Session struct {
-	ID            string    `json:"id"`
-	WSURL         string    `json:"ws_url"`
-	MaxDurationMS int64     `json:"max_duration_ms"`
-	MaxBytes      int64     `json:"max_bytes"`
-	Provider      string    `json:"provider"`
-	SessionToken  string    `json:"session_token,omitempty"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	ID                 string    `json:"id"`
+	WSURL              string    `json:"ws_url"`
+	MaxDurationMS      int64     `json:"max_duration_ms"`
+	MaxBytes           int64     `json:"max_bytes"`
+	Provider           string    `json:"provider"`
+	SessionToken       string    `json:"session_token,omitempty"`
+	ExpiresAt          time.Time `json:"expires_at"`
+	ReadyAfterProvider bool      `json:"ready_after_provider,omitempty"`
 }
 type TTSInput struct {
 	// ConfigurationVersion 是语音能力接口返回的可选配置预检值。
@@ -326,10 +329,15 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		return Session{}, domain.ErrProviderChanged
 	}
 	p := s.provider(in.Provider)
-	if p == nil || p.ASRCapability() == nil {
+	if p == nil {
 		return Session{}, domain.ErrUnavailable
 	}
-	streaming := p.ASRCapability().Streaming
+	capability := p.ASRCapability()
+	if capability == nil {
+		return Session{}, domain.ErrUnavailable
+	}
+	streaming := capability.Streaming
+	readyAfterProvider := streaming && in.ReadyAfterProvider && capability.SupportsProviderReady
 	if in.Format == "" && !streaming {
 		in.Format = "wav"
 	}
@@ -337,7 +345,7 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		in.SampleRate = 16000
 	}
 	validFormat := false
-	for _, format := range p.ASRCapability().Formats {
+	for _, format := range capability.Formats {
 		if in.Format == format {
 			validFormat = true
 		}
@@ -347,7 +355,7 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 	}
 	id := uuid.NewString()
 	max := int64(cfg.MaxRecordingSeconds) * 1000
-	if hard := p.ASRCapability().MaxDurationMS; hard > 0 && hard < max {
+	if hard := capability.MaxDurationMS; hard > 0 && hard < max {
 		max = hard
 	}
 	release, ticket, err := s.reserve(ctx, domain.Access{UserID: user, OperationID: id, Operation: "asr", Provider: in.Provider, Units: max})
@@ -369,7 +377,7 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		return Session{}, domain.ErrUnavailable
 	}
 	expiresAt := time.Now().Add(lifetime)
-	s.sessions[id] = &session{user: user, input: in, expires: expiresAt, release: release, ticket: ticket, wsTicket: wsTicket, provider: p, maxDurationMS: max, maxBytes: cfg.MaxAudioBytes, ctx: sessionCtx, cancel: sessionCancel}
+	s.sessions[id] = &session{user: user, input: in, expires: expiresAt, release: release, ticket: ticket, wsTicket: wsTicket, provider: p, readyAfterProvider: readyAfterProvider, maxDurationMS: max, maxBytes: cfg.MaxAudioBytes, ctx: sessionCtx, cancel: sessionCancel}
 	s.mu.Unlock()
 	timer := time.AfterFunc(lifetime, func() {
 		s.mu.Lock()
@@ -393,7 +401,7 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		timer.Stop()
 	}
 	s.mu.Unlock()
-	result := Session{ID: id, Provider: in.Provider, MaxDurationMS: max, MaxBytes: cfg.MaxAudioBytes, ExpiresAt: expiresAt}
+	result := Session{ID: id, Provider: in.Provider, MaxDurationMS: max, MaxBytes: cfg.MaxAudioBytes, ExpiresAt: expiresAt, ReadyAfterProvider: readyAfterProvider}
 	if streaming {
 		result.WSURL = APIBasePath + "/speech/asr/sessions/" + id + "/stream?ticket=" + wsTicket
 	} else {
@@ -544,8 +552,13 @@ func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-cha
 		e.Sequence = seq
 		return emit(e)
 	}
-	_ = send(domain.Event{Type: "ready"})
-	result, err := p.Stream(ctx, domain.StreamRequest{UserID: user, SessionID: id, Format: v.input.Format, SampleRate: v.input.SampleRate}, bounded, send)
+	request := domain.StreamRequest{UserID: user, SessionID: id, Format: v.input.Format, SampleRate: v.input.SampleRate}
+	if v.readyAfterProvider {
+		request.OnReady = func() error { return send(domain.Event{Type: "ready"}) }
+	} else {
+		_ = send(domain.Event{Type: "ready"})
+	}
+	result, err := p.Stream(ctx, request, bounded, send)
 	stopGuard()
 	<-guardDone
 	if ctx.Err() != nil {

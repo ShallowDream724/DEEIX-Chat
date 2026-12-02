@@ -293,7 +293,7 @@ export class SessionHost implements MobileSession {
 				invalidateSessionReads(this, ["providerAccess"]);
 			}
 			if (/^\/api\/v1\/admin\/settings(?:[/?]|$)/.test(path)) {
-				invalidateSessionReads(this, ["featurePolicy"]);
+				invalidateSessionReads(this, ["featurePolicy", "speechCapabilities"]);
 			}
 		}
 		return response;

@@ -42,6 +42,7 @@ type Capability struct {
 	Model                 string   `json:"model,omitempty"`
 	ConfigurationVersion  string   `json:"configuration_version,omitempty"`
 	Streaming             bool     `json:"streaming"`
+	SupportsProviderReady bool     `json:"-"`
 	Formats               []string `json:"formats"`
 	SampleRate            int      `json:"sample_rate,omitempty"`
 	MaxDurationMS         int64    `json:"max_duration_ms,omitempty"`
@@ -84,6 +85,7 @@ type StreamRequest struct {
 	SessionID  string
 	Format     string
 	SampleRate int
+	OnReady    func() error
 }
 type Synthesis struct {
 	Text   string

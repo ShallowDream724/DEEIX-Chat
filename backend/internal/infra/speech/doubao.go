@@ -36,7 +36,7 @@ func NewDoubao(cfg IMEConfig) *Doubao {
 	return &Doubao{cfg: cfg}
 }
 func (d *Doubao) ASRCapability() *domain.Capability {
-	return &domain.Capability{ID: "doubao-ime", Name: "豆包输入法", Streaming: true, Formats: []string{"opus"}, SampleRate: 16000}
+	return &domain.Capability{ID: "doubao-ime", Name: "豆包输入法", Streaming: true, SupportsProviderReady: true, Formats: []string{"opus"}, SampleRate: 16000}
 }
 func (d *Doubao) TTSCapability() *domain.Capability { return nil }
 func (d *Doubao) Transcribe(context.Context, domain.Audio) (domain.Transcript, error) {
@@ -279,6 +279,11 @@ func (d *Doubao) Stream(ctx context.Context, in domain.StreamRequest, frames <-c
 	}
 	if e = expect("SessionStarted"); e != nil {
 		return domain.Transcript{}, e
+	}
+	if in.OnReady != nil {
+		if e = in.OnReady(); e != nil {
+			return domain.Transcript{}, e
+		}
 	}
 	type outcome struct {
 		result domain.Transcript

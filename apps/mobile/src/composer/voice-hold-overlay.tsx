@@ -31,7 +31,7 @@ export function VoiceSurface({ label, color, disabled, held, handlesTouch, acces
   return (
     <View accessible={accessible} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
       accessibilityElementsHidden={!accessible} importantForAccessibility={accessible ? "yes" : "no-hide-descendants"}
-      accessibilityHint={held ? "可发送语音或取消录音" : onTap ? "轻点输入，长按开始录音" : "轻点或长按开始录音"}
+      accessibilityHint={held ? "可发送语音或取消录音" : onTap ? "轻点输入，长按开始录音" : "按住开始录音"}
       accessibilityActions={held ? [{ name: "activate", label: "结束录音并发送" }, { name: "cancelRecording", label: "取消录音" }]
         : [{ name: "activate" }, { name: "longpress", label: "开始录音" }]}
       onAccessibilityAction={({ nativeEvent: { actionName } }) => {
@@ -45,10 +45,13 @@ export function VoiceSurface({ label, color, disabled, held, handlesTouch, acces
         if (held || touches.length !== 1) return;
         const frame = { x: pageX, y: pageY, identifier, began: false, canceled: false, moved: false };
         track.current = frame;
-        timeout.current = setTimeout(() => {
+        const start = () => {
+          timeout.current = null;
           if (track.current !== frame || frame.moved || latest.current.disabled) return;
           frame.began = latest.current.onStart();
-        }, onTap ? holdDelay : 125);
+        };
+        if (onTap) timeout.current = setTimeout(start, holdDelay);
+        else start();
       }}
       onTouchStart={(event) => { if (event.nativeEvent.touches.length > 1) finish(true); }}
       onResponderMove={({ nativeEvent: { pageX, pageY, identifier } }) => {

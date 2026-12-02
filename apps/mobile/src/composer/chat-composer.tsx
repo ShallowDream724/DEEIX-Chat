@@ -212,7 +212,7 @@ export function ChatComposer({
   const [toolLimit, setToolLimit] = useState(32);
   const [preferences, setPreferences] = useComposerPreferences(origin, accountKey);
   const [localOptions, setLocalOptions] = useState<Record<string, Record<string, unknown>>>({});
-  const voice = useVoiceComposer({ origin, request });
+  const voice = useVoiceComposer({ origin, request }, voiceEnabled, sessionID || accountKey, session);
   const valueRef = useRef(value);
   const selectionRef = useRef(selection);
   const lifecycle = useRef(0);
@@ -797,6 +797,7 @@ export function ChatComposer({
 
   function startVoice() {
     if (!voiceEnabled || disabled || busy || uploadController.current || voiceAttempt.current || voiceRef.current.status !== "idle") return false;
+    if (!voiceRef.current.start()) return false;
     const attempt = { released: false };
     voiceAttempt.current = attempt;
     setVoiceHeld(true);
@@ -804,14 +805,6 @@ export function ChatComposer({
     setVoiceCancel(false);
     setModelPanel(null);
     setAttachmentTray(false);
-    void voiceRef.current.start().then((recording) => {
-      if (!recording && voiceAttempt.current === attempt && !attempt.released) cancelVoice();
-    }, () => {
-      if (voiceAttempt.current !== attempt || attempt.released) return;
-      voiceAttempt.current = null;
-      setVoiceHeld(false);
-      setVoiceCancel(false);
-    });
     return true;
   }
 
@@ -823,7 +816,6 @@ export function ChatComposer({
     setVoiceHeld(false);
     setVoiceCancel(false);
     const isCurrent = () => attempt === voiceAttempt.current;
-    if (voiceRef.current.status === "preparing") setNotice("录音尚未开始，请按住说话");
     void voiceRef.current.finish().then(async (transcript) => {
       if (!transcript || !isCurrent()) return;
       const sent = await sendVoice.current(transcript, [], isCurrent);

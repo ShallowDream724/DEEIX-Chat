@@ -1,10 +1,10 @@
 type CacheScope = { readonly sessionID: string };
-export type SessionReadKey = "projects" | "announcements" | "announcementBadge" | "providerAccess" | "featurePolicy" | "branding";
+export type SessionReadKey = "projects" | "announcements" | "announcementBadge" | "providerAccess" | "featurePolicy" | "speechCapabilities" | "branding";
 
 type Snapshot<T> = { value?: T; loading: boolean; error?: unknown };
 type ReadOptions = { ttl: number; discardOnInvalidation?: boolean };
 
-function createReadStore<T>(read: (signal: AbortSignal) => Promise<T>, { ttl, discardOnInvalidation }: ReadOptions) {
+export function createReadStore<T>(read: (signal: AbortSignal) => Promise<T>, { ttl, discardOnInvalidation }: ReadOptions) {
   let snapshot: Snapshot<T> = { loading: false };
   let pending: { controller: AbortController; promise: Promise<void>; timeout: ReturnType<typeof setTimeout> } | undefined;
   let expires = 0;
@@ -61,6 +61,7 @@ function createReadStore<T>(read: (signal: AbortSignal) => Promise<T>, { ttl, di
 
   return {
     read: () => snapshot,
+    readFresh: () => Date.now() < expires ? snapshot.value : undefined,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

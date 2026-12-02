@@ -19,14 +19,14 @@
 
 每个 ASR 渠道的有效录音上限取本站上限与已确认上游硬上限的较小值。DeepSeek 完整文件 ASR 最长 120 秒、8 MiB；不提供原生流式识别。豆包、微信输入法的录音总长硬上限尚未由官方保证；当前仅声明本站上限，握手、收包与定稿超时不作为录音总长。
 
-能力响应使用 `Cache-Control: no-store`。客户端每次开始录音先获取最新能力；服务器受理时再次校验所选渠道，切换竞争返回 `409 / speech.input_provider_changed`。已受理会话使用开始时的供应商、限额和计费快照完成。TTS 开关与输入来源独立。缺少明确的新 `input_provider` 时迁移为 `browser`，不从旧渠道开关推断；旧个人输入来源设置不再读取并会清理。
+能力响应使用 `Cache-Control: no-store`。Web 每次开始录音读取最新能力。移动端预读能力，按当前登录会话在内存复用成功结果 15 秒。应用回到前台时刷新，登录会话、站点或本机管理设置更改后重新读取。服务器创建云端会话时再次校验所选渠道，切换竞争返回 `409 / speech.input_provider_changed`，移动端收到后立即刷新缓存。已受理会话使用开始时的供应商、限额和计费快照完成。TTS 开关与输入来源独立。缺少明确的新 `input_provider` 时迁移为 `browser`，不从旧渠道开关推断；旧个人输入来源设置不再读取并会清理。
 
 完整文件录音先 `POST /api/v1/speech/asr/sessions`，JSON `{provider:"deepseek",format:"wav",sample_rate:16000,draft_id}`；响应包含 `{id,provider,session_token,expires_at,max_duration_ms,max_bytes}`，`ws_url` 为空。上传凭据有效期为本段限额加 120 秒上传窗口。`POST /api/v1/speech/asr/transcriptions` 使用 multipart：`file`、`provider`、`request_id`、`session_id`、`session_token`。客户端可带 `draft_id` 供本地草稿定位，服务器不依靠其写入任何对话。接受 PCM16 WAV 或完整 Ogg Opus；时长由 WAV 样本数、Opus 包时间线与末页裁剪共同校验，不能仅由客户端传来的时钟或 Ogg granule 声明。响应为 `{session_id,text,duration_ms,sequence,final:true}`。同用户、供应商、`request_id` 重放复用结果；更换音频而沿用同一请求身份返回冲突。取消或离开时调用 `DELETE /api/v1/speech/asr/sessions/:id`，立即释放未使用预留；上游已受理后的取消保留结果待核对状态。兼容无会话的旧上传时，仅允许受理当时所选渠道，并在授权前占用请求身份，避免并发重放重复预留。
 
 流式渠道使用：
 
-1. `POST /api/v1/speech/asr/sessions`，JSON `{provider,format:"opus",sample_rate:16000,draft_id}`。
-2. 响应 `{id,ws_url,max_duration_ms,max_bytes}`。`ws_url` 带 30 秒、单会话、用户绑定的随机票据；长期登录令牌不放入 URL。访问日志须忽略其 query。WebSocket Origin 使用站点配置的 CORS 白名单。
+1. `POST /api/v1/speech/asr/sessions`，JSON `{provider,format:"opus",sample_rate:16000,draft_id}`。已在本地开始采集的客户端可以附带 `ready_after_provider:true`。
+2. 响应 `{id,ws_url,max_duration_ms,max_bytes}`。若响应包含 `ready_after_provider:true`，WebSocket 的 `ready` 将在供应商准备接收音频后发出。旧客户端或旧服务器继续使用 DEEIX 转发连接就绪时发出的 `ready`。客户端收到 `ready` 后才发送音频，按录音速度补发已采集片段。`ws_url` 带 30 秒、单会话、用户绑定的随机票据；长期登录令牌不放入 URL。访问日志须忽略其 query。WebSocket Origin 使用站点配置的 CORS 白名单。
 3. WebSocket 每个二进制消息是一个单声道、20 ms 的裸 Opus packet。不能发送 WebM/Ogg 容器碎片或任意长度 PCM。服务端检查 Opus TOC 的真实样本时长，并限制包大小、累计时长、累计字节与队列。
 4. JSON `{type:"finish"}` 停止输入并等待定稿；`{type:"cancel"}` 或断线取消会话并回收连接。发送 finish 后连接保持到终态，以保留最后结果。
 
@@ -38,7 +38,7 @@
 
 WS 输入队列 32 包、服务层转交队列 16 包、微信上传 batch 最多六个 Opus 帧；慢连接队列满时返回 `speech.backpressure`，客户端保留已显示文字。每用户及全站并发有上限，未连接票据到期释放预留；取消、服务关闭、超限和断线均关闭上游连接。流式 ASR 不留完整录音副本，所有 ASR 均不持久化输入音频。DeepSeek 接收完整上传，但 multipart 通过 header、原音频与 footer 的 `MultiReader` 保持 Content-Length，不再复制一份整段音频；3.84 MB 离线基准的附加分配约 38 KB/op，该数字不是进程 RSS 峰值。
 
-移动端同样读取站点选定的输入渠道。选用 `browser` 时，应用在设备上启动系统语音识别，使用当前设备语言，具体可用性由设备所装的识别服务决定。DeepSeek 路径将麦克风 PCM 分块写成 16 kHz 单声道 WAV，上传结束或取消后清理临时文件。Android 的豆包和微信路径使用设备 Opus 编码器发送单声道 20 ms 裸包，WebSocket 只携带短效会话票据。松开录音按钮后，转写文字进入当前输入框，可编辑后发送。上滑取消或应用进入后台会停止采集并回收会话。
+移动端同样读取站点选定的输入渠道。选用 `browser` 时，应用在设备上启动系统语音识别，使用当前设备语言，具体可用性由设备所装的识别服务决定。已知使用云端渠道时，移动端在确认最新站点配置和建立会话期间先用原生麦克风采集，并将开头音频暂存在有界内存中。DeepSeek 路径将麦克风 PCM 分块写成 16 kHz 单声道 WAV，上传结束或取消后清理临时文件。Android 的豆包和微信路径使用设备 Opus 编码器向 DEEIX 发送单声道 20 ms 裸包，再由 DEEIX 转发到供应商。WebSocket 只携带短效会话票据。松开即停麦并等待已采集的音频转写，定稿后发送文字。上滑取消或应用进入后台会停止采集并回收会话。
 
 ## 朗读与复用
 

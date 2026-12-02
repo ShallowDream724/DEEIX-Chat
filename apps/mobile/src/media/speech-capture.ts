@@ -15,6 +15,7 @@ export type VoiceCapture = {
 
 const SAMPLE_RATE = 16000;
 const WAV_HEADER_BYTES = 44;
+const MAX_PENDING_PCM_BYTES = SAMPLE_RATE * 2 * 30;
 
 export function createWaveCapture(
   request: SpeechConnection['request'],
@@ -135,7 +136,8 @@ export async function createStreamingCapture(
   const readyTimer = setTimeout(() => failConnection(new Error('连接语音服务超时')), 15000);
   const pcmToMono16k = resampleToMono16k();
   let pending = Promise.resolve();
-  let queued = 0;
+  let queuedBytes = 0;
+  let nextSendAt = 0;
   let bytesSent = 0;
   let pcmBytes = 0;
   let sequence = -1;
@@ -221,22 +223,34 @@ export async function createStreamingCapture(
     duration,
     push(buffer) {
       if (!live || pcmBytes >= maxPCMBytes) return;
-      if (queued >= 6) {
+      const available = pcmToMono16k(buffer);
+      const pcm = available.subarray(0, maxPCMBytes - pcmBytes);
+      if (!pcm.byteLength) return;
+      if (queuedBytes + pcm.byteLength > MAX_PENDING_PCM_BYTES) {
         failConnection(new Error('设备或网络处理语音过慢，请重新录制'));
         return;
       }
-      const available = pcmToMono16k(buffer);
-      const pcm = available.subarray(0, maxPCMBytes - pcmBytes);
       pcmBytes += pcm.byteLength;
-      queued++;
+      queuedBytes += pcm.byteLength;
       pending = pending
         .then(async () => {
-          if (live) sendPackets(await codec.encode(session.id, pcm));
+          if (!live) return;
+          const packets = await codec.encode(session.id, pcm);
+          // The server accepts a bounded number of frames while its provider
+          // connects. Send locally buffered audio at its recorded pace.
+          const delay = nextSendAt - performance.now();
+          if (live && delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
+          if (!live) return;
+          sendPackets(packets);
+          const now = performance.now();
+          const duration = pcm.byteLength * 1000 / (SAMPLE_RATE * 2);
+          nextSendAt = Math.max(nextSendAt, now - 20) + duration;
         })
         .catch((error: Error) => failConnection(error))
-        .finally(() => { queued--; });
+        .finally(() => { queuedBytes -= pcm.byteLength; });
     },
     async finish() {
+      if (!pcmBytes) throw new Error('录音太短，请按住说话后再松开');
       await pending;
       if (live) {
         sendPackets(await codec.finish(session.id));
