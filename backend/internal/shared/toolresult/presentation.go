@@ -23,9 +23,10 @@ const (
 )
 
 type Source struct {
-	Title   string `json:"title,omitempty"`
-	URL     string `json:"url"`
-	Snippet string `json:"snippet,omitempty"`
+	Title      string `json:"title,omitempty"`
+	URL        string `json:"url"`
+	Snippet    string `json:"snippet,omitempty"`
+	FaviconURL string `json:"favicon_url,omitempty"`
 }
 
 type Presentation struct {
@@ -278,9 +279,10 @@ func collectToolTraceRecordSource(
 		return
 	}
 	addToolTraceSource(presentation, indexes, Source{
-		Title:   firstToolTracePresentationString(record, "title", "name", "page_title"),
-		URL:     sourceURL,
-		Snippet: firstToolTracePresentationString(record, "snippet", "description", "summary", "excerpt"),
+		Title:      firstToolTracePresentationString(record, "title", "name", "page_title"),
+		URL:        sourceURL,
+		Snippet:    firstToolTracePresentationString(record, "snippet", "description", "summary", "excerpt"),
+		FaviconURL: normalizeToolTraceSourceURL(firstToolTracePresentationString(record, "favicon", "favicon_url", "site_icon", "site_icon_url")),
 	})
 }
 
@@ -320,6 +322,9 @@ func addToolTraceSource(
 		if current.Snippet == "" {
 			current.Snippet = source.Snippet
 		}
+		if current.FaviconURL == "" {
+			current.FaviconURL = source.FaviconURL
+		}
 		return
 	}
 	if len(presentation.Sources) >= toolTracePresentationMaxSources {
@@ -335,7 +340,7 @@ func normalizeToolTraceSourceURL(raw string) string {
 		return ""
 	}
 	parsed, err := url.Parse(value)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
 		return ""
 	}
 	return value

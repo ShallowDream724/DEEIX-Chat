@@ -8,6 +8,8 @@ import (
 
 // RegisterRoutes 注册会话域路由。
 func (m *Module) RegisterRoutes(authRequired *gin.RouterGroup, gate middleware.FeatureGate) {
+	authRequired.GET("/vision/capabilities", m.Handler.GetVisionCapabilities)
+	authRequired.POST("/vision/inspect", m.Handler.InspectVision)
 	authRequired.POST("/conversations", m.Handler.CreateConversation)
 	authRequired.GET("/conversations", m.Handler.ListConversations)
 	authRequired.GET("/conversations/search", m.Handler.SearchConversations)

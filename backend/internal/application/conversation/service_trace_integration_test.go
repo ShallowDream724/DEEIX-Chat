@@ -34,6 +34,7 @@ func (r *assistantEditTraceRepository) UpdateMessageContent(
 	_ uint,
 	_ string,
 	content string,
+	_ *string,
 	editedAt time.Time,
 ) (*model.Message, error) {
 	r.message.Content = content
@@ -116,6 +117,7 @@ func TestAssistantEditResponseRetainsProcessTrace(t *testing.T) {
 		repo.message.UserID,
 		repo.message.PublicID,
 		"after",
+		nil,
 	)
 	if err != nil {
 		t.Fatalf("edit assistant message: %v", err)
@@ -260,7 +262,7 @@ func TestUpdateMessageContentAllowsUserAndAssistantOnly(t *testing.T) {
 			message: model.Message{ID: 1, ConversationID: 1, UserID: 9, PublicID: "message_" + tc.role, Role: tc.role, Status: "success", Content: "before"},
 		}
 		service := &Service{cfg: config.NewRuntime(config.Config{}), repo: repo}
-		updated, err := service.UpdateMessageContent(context.Background(), 9, repo.message.PublicID, "after")
+		updated, err := service.UpdateMessageContent(context.Background(), 9, repo.message.PublicID, "after", nil)
 		if tc.wantErr != nil {
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("%s: got %v, want %v", tc.role, err, tc.wantErr)

@@ -234,7 +234,8 @@ type basicServiceUsageInput struct {
 }
 
 func (s *Service) recordBasicServiceUsage(ctx context.Context, input basicServiceUsageInput) error {
-	if s.billingSvc == nil || input.UserID == 0 || input.ConversationID == 0 || strings.TrimSpace(input.PlatformModelName) == "" {
+	// Camera analysis can run before the first message creates a conversation.
+	if s.billingSvc == nil || input.UserID == 0 || (input.ConversationID == 0 && input.ServiceCode != visionServiceCode) || strings.TrimSpace(input.PlatformModelName) == "" {
 		return nil
 	}
 	billingCtx, cancel := background.WithTimeout(ctx, 5*time.Second)

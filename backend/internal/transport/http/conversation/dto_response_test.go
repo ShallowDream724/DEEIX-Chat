@@ -77,3 +77,24 @@ func TestMessageResponseExposesErrorRequestIDOnlyForFailedAssistantMessages(t *t
 		}
 	}
 }
+
+func TestFirstTokenTimingBelongsToTheMatchingAssistantRun(t *testing.T) {
+	run := model.Run{RunID: "run-one", FirstTokenLatencyMS: 203}
+	message := model.Message{Role: "assistant", RunID: run.RunID, LatencyMS: 1250}
+	resp := toMessageResponseWithRun(message, run)
+	if resp.FirstTokenLatencyMS == nil || *resp.FirstTokenLatencyMS != 203 || resp.LatencyMS != 1250 {
+		t.Fatalf("expected distinct first-token and total timing, got %#v", resp)
+	}
+	run.FirstTokenLatencyMS = 0
+	if result := toMessageResponseWithRun(message, run); result.FirstTokenLatencyMS == nil || *result.FirstTokenLatencyMS != 0 {
+		t.Fatal("a known run without a timing must be distinguishable from a legacy response")
+	}
+	message.Role = "user"
+	if toMessageResponseWithRun(message, run).FirstTokenLatencyMS != nil {
+		t.Fatal("user messages have no first-token timing")
+	}
+	message.Role, message.RunID = "assistant", "another-run"
+	if toMessageResponseWithRun(message, run).FirstTokenLatencyMS != nil {
+		t.Fatal("timings crossed run IDs")
+	}
+}

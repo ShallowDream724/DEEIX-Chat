@@ -276,10 +276,11 @@ type SendMessageResult struct {
 	MCPToolUsage []MCPToolUsageItem
 	// LLMCallCount 是本次运行成功返回的上游 LLM 调用数，工具循环的每次回灌都是一次独立调用；
 	// 按次计费按该计数结算，中断运行由计费层保底至少计 1 次。
-	LLMCallCount    int
-	LatencyMS       int64
-	DurationSeconds int64
-	StartedAt       time.Time
+	LLMCallCount        int
+	FirstTokenLatencyMS int64
+	LatencyMS           int64
+	DurationSeconds     int64
+	StartedAt           time.Time
 	// 执行了软审核屏障时设置 Moderation；Blocked 表示已撤回。
 	Moderation            *MessageModerationOutcome
 	postBillingCompaction *postBillingCompactionTask

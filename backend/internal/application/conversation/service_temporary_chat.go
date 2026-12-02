@@ -328,7 +328,7 @@ func (s *Service) StreamTemporaryChat(
 	temporaryAssistant.ReasoningTokens = usage.ReasoningTokens
 	temporaryAssistant.ReasoningEffort = optionalReasoningEffort(reasoningEffort)
 	temporaryAssistant.TokenUsage = outputTokens
-	temporaryAssistant.LatencyMS = firstTokenLatencyMS
+	temporaryAssistant.LatencyMS = now.Sub(startedAt).Milliseconds()
 	temporaryAssistant.Status = "success"
 	temporaryAssistant.KnowledgeSources = knowledgeSources
 	temporaryAssistant.UpdatedAt = now
@@ -374,6 +374,7 @@ func (s *Service) StreamTemporaryChat(
 		ServerSideToolUsage: output.ServerSideToolUsage,
 		MCPToolUsage:        generation.MCPToolUsage,
 		LLMCallCount:        generation.LLMCallCount,
+		FirstTokenLatencyMS: firstTokenLatencyMS,
 		LatencyMS:           time.Since(startedAt).Milliseconds(),
 		StartedAt:           startedAt,
 	}

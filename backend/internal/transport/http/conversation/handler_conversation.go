@@ -337,6 +337,7 @@ func (h *Handler) ExportAllConversations(c *gin.Context) {
 // @Success 200 {object} ConversationUpdateResponseDoc
 // @Failure 400 {object} ErrorDoc
 // @Failure 404 {object} ErrorDoc
+// @Failure 409 {object} ErrorDoc "标题已变化，details.currentTitle 为当前标题"
 // @Failure 500 {object} ErrorDoc
 // @Router /conversations/{id}/title [patch]
 func (h *Handler) RenameConversation(c *gin.Context) {
@@ -353,11 +354,16 @@ func (h *Handler) RenameConversation(c *gin.Context) {
 		return
 	}
 
-	item, err := h.service.RenameConversation(c.Request.Context(), userID, publicID, req.Title)
+	item, err := h.service.RenameConversation(c.Request.Context(), userID, publicID, req.Title, req.ExpectedTitle)
 	if err != nil {
 		switch {
 		case errors.Is(err, appconversation.ErrInvalidConversationTitle):
 			response.ErrorFrom(c, http.StatusBadRequest, err)
+			return
+		case errors.Is(err, appconversation.ErrConversationTitleConflict):
+			description := response.Describe(http.StatusConflict, err)
+			description.Details = gin.H{"currentTitle": item.Title}
+			response.ErrorDescribed(c, description)
 			return
 		case errors.Is(err, appconversation.ErrConversationNotFound):
 			response.ErrorFrom(c, http.StatusNotFound, err)
@@ -388,6 +394,7 @@ func (h *Handler) RenameConversation(c *gin.Context) {
 // @Success 200 {object} ConversationUpdateResponseDoc
 // @Failure 400 {object} ErrorDoc
 // @Failure 404 {object} ErrorDoc
+// @Failure 409 {object} ErrorDoc "标题已变化，details.currentTitle 为当前标题"
 // @Failure 500 {object} ErrorDoc
 // @Router /conversations/{id}/title/regenerate [post]
 func (h *Handler) RegenerateConversationTitle(c *gin.Context) {
@@ -403,6 +410,11 @@ func (h *Handler) RegenerateConversationTitle(c *gin.Context) {
 		switch {
 		case errors.Is(err, appconversation.ErrInvalidConversationTitle):
 			response.ErrorFrom(c, http.StatusBadRequest, errConversationNoTitleableContent)
+			return
+		case errors.Is(err, appconversation.ErrConversationTitleConflict):
+			description := response.Describe(http.StatusConflict, err)
+			description.Details = gin.H{"currentTitle": item.Title}
+			response.ErrorDescribed(c, description)
 			return
 		case errors.Is(err, appconversation.ErrConversationNotFound):
 			response.ErrorFrom(c, http.StatusNotFound, err)

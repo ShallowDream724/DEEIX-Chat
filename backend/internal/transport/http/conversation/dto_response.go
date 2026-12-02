@@ -888,9 +888,11 @@ type MessageResponse struct {
 	// ReasoningEffort 是生成该消息时生效的规范推理档位；模型无推理能力时为 null。
 	ReasoningEffort *string `json:"reasoningEffort" enums:"none,minimal,low,medium,high,xhigh,max,ultra" extensions:"x-nullable,!x-omitempty"`
 	LatencyMS       int64   `json:"latencyMS"`
-	Status          string  `json:"status"`
-	ErrorCode       string  `json:"errorCode"`
-	ErrorMessage    string  `json:"errorMessage"`
+	// FirstTokenLatencyMS comes from this assistant message's run; zero means no timing was recorded.
+	FirstTokenLatencyMS *int64 `json:"firstTokenLatencyMS,omitempty"`
+	Status              string `json:"status"`
+	ErrorCode           string `json:"errorCode"`
+	ErrorMessage        string `json:"errorMessage"`
 	// ErrorRequestID 是失败助手消息（status 为 error / interrupted）对应生成请求的 requestId，
 	// 即用户可见的“错误 ID”，管理员凭它检索访问日志；其他消息为空串。
 	ErrorRequestID    string `json:"errorRequestID"`
@@ -1116,6 +1118,10 @@ func toMessageResponseWithRunAndFallback(m model.Message, run model.Run, fallbac
 	if platformModelName == "" {
 		platformModelName = strings.TrimSpace(fallbackModel)
 	}
+	var firstTokenLatency *int64
+	if m.Role == "assistant" && run.RunID != "" && run.RunID == m.RunID {
+		firstTokenLatency = &run.FirstTokenLatencyMS
+	}
 	// 服务端脱敏被拦截的助手内容（面向用户时保留被拦截的用户文本）。
 	content := m.Content
 	attachments := m.Attachments
@@ -1130,47 +1136,48 @@ func toMessageResponseWithRunAndFallback(m model.Message, run model.Run, fallbac
 		uiState = nil
 	}
 	return MessageResponse{
-		ID:                m.ID,
-		ConversationID:    m.ConversationID,
-		UserID:            m.UserID,
-		PublicID:          m.PublicID,
-		ParentMessageID:   m.ParentMessageID,
-		RunID:             m.RunID,
-		Role:              m.Role,
-		ContentType:       m.ContentType,
-		Content:           content,
-		BranchReason:      m.BranchReason,
-		SourceMessageID:   m.SourceMessageID,
-		TokenUsage:        m.TokenUsage,
-		InputTokens:       m.InputTokens,
-		OutputTokens:      m.OutputTokens,
-		CacheReadTokens:   m.CacheReadTokens,
-		CacheWriteTokens:  m.CacheWriteTokens,
-		ReasoningTokens:   m.ReasoningTokens,
-		ReasoningEffort:   m.ReasoningEffort,
-		LatencyMS:         m.LatencyMS,
-		Status:            m.Status,
-		ErrorCode:         m.ErrorCode,
-		ErrorMessage:      m.ErrorMessage,
-		ErrorRequestID:    messageErrorRequestID(m, run.RequestID),
-		Attachments:       attachments,
-		PlatformModelName: platformModelName,
-		UpstreamModelName: strings.TrimSpace(run.UpstreamModelName),
-		ModelVendor:       strings.TrimSpace(run.ModelVendor),
-		ModelIcon:         strings.TrimSpace(run.ModelIcon),
-		ParentPublicID:    m.ParentPublicID,
-		SourcePublicID:    m.SourcePublicID,
-		MyFeedback:        m.MyFeedback,
-		UIState:           appconversation.MergedMessageUIState(uiState),
-		ThumbsUpCount:     m.ThumbsUpCount,
-		ThumbsDownCount:   m.ThumbsDownCount,
-		BillingCost:       toMessageBillingCostResponse(m),
-		KnowledgeSources:  toMessageKnowledgeSourceResponses(knowledgeSources),
-		ProcessTrace:      toMessageProcessTraceResponse(processTrace),
-		Moderation:        toMessageModerationResponse(m, run),
-		EditedAt:          m.EditedAt,
-		CreatedAt:         m.CreatedAt,
-		UpdatedAt:         m.UpdatedAt,
+		ID:                  m.ID,
+		ConversationID:      m.ConversationID,
+		UserID:              m.UserID,
+		PublicID:            m.PublicID,
+		ParentMessageID:     m.ParentMessageID,
+		RunID:               m.RunID,
+		Role:                m.Role,
+		ContentType:         m.ContentType,
+		Content:             content,
+		BranchReason:        m.BranchReason,
+		SourceMessageID:     m.SourceMessageID,
+		TokenUsage:          m.TokenUsage,
+		InputTokens:         m.InputTokens,
+		OutputTokens:        m.OutputTokens,
+		CacheReadTokens:     m.CacheReadTokens,
+		CacheWriteTokens:    m.CacheWriteTokens,
+		ReasoningTokens:     m.ReasoningTokens,
+		ReasoningEffort:     m.ReasoningEffort,
+		LatencyMS:           m.LatencyMS,
+		FirstTokenLatencyMS: firstTokenLatency,
+		Status:              m.Status,
+		ErrorCode:           m.ErrorCode,
+		ErrorMessage:        m.ErrorMessage,
+		ErrorRequestID:      messageErrorRequestID(m, run.RequestID),
+		Attachments:         attachments,
+		PlatformModelName:   platformModelName,
+		UpstreamModelName:   strings.TrimSpace(run.UpstreamModelName),
+		ModelVendor:         strings.TrimSpace(run.ModelVendor),
+		ModelIcon:           strings.TrimSpace(run.ModelIcon),
+		ParentPublicID:      m.ParentPublicID,
+		SourcePublicID:      m.SourcePublicID,
+		MyFeedback:          m.MyFeedback,
+		UIState:             appconversation.MergedMessageUIState(uiState),
+		ThumbsUpCount:       m.ThumbsUpCount,
+		ThumbsDownCount:     m.ThumbsDownCount,
+		BillingCost:         toMessageBillingCostResponse(m),
+		KnowledgeSources:    toMessageKnowledgeSourceResponses(knowledgeSources),
+		ProcessTrace:        toMessageProcessTraceResponse(processTrace),
+		Moderation:          toMessageModerationResponse(m, run),
+		EditedAt:            m.EditedAt,
+		CreatedAt:           m.CreatedAt,
+		UpdatedAt:           m.UpdatedAt,
 	}
 }
 
@@ -1308,9 +1315,11 @@ type ActiveMessageGenerationEventResponse struct {
 // toSendMessageResponse 组装本次发送的结果；requestID 是当前请求的 ID，本次生成的 run 正是由它创建。
 func toSendMessageResponse(r *appconversation.SendMessageResult, requestID string) SendMessageResponse {
 	run := model.Run{
-		RequestID:         requestID,
-		PlatformModelName: r.PlatformModelName,
-		UpstreamModelName: r.UpstreamModelName,
+		RunID:               r.AssistantMessage.RunID,
+		FirstTokenLatencyMS: r.FirstTokenLatencyMS,
+		RequestID:           requestID,
+		PlatformModelName:   r.PlatformModelName,
+		UpstreamModelName:   r.UpstreamModelName,
 	}
 	return SendMessageResponse{
 		UserMessage:         toMessageResponseWithRun(r.UserMessage, run),

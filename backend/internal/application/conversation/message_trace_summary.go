@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 
 	model "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/conversation"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/repository"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/toolresult"
 )
 
 // traceSummaryThinkRunes 是摘要保留的思考开头长度。客户端按思考文本是否为空决定是否展示该轮，
@@ -100,6 +102,9 @@ func slimToolTracePayload(payloadJSON string) string {
 		return payloadJSON
 	}
 	for _, call := range calls {
+		if icons := summarizeToolSiteIcons(call["output_presentation"]); len(icons) > 0 {
+			call["source_icons"] = icons
+		}
 		for _, key := range traceSummaryToolCallDetailKeys {
 			delete(call, key)
 		}
@@ -114,6 +119,42 @@ func slimToolTracePayload(payloadJSON string) string {
 		return payloadJSON
 	}
 	return string(encoded)
+}
+
+func summarizeToolSiteIcons(raw json.RawMessage) json.RawMessage {
+	const maxIcons = 8
+	var presentation toolresult.Presentation
+	if len(raw) == 0 || json.Unmarshal(raw, &presentation) != nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, maxIcons)
+	icons := make([]toolresult.Source, 0, maxIcons)
+	for _, source := range presentation.Sources {
+		if source.FaviconURL == "" || len(source.FaviconURL) > 512 || len(source.URL) > 512 {
+			continue
+		}
+		parsed, err := url.Parse(source.URL)
+		if err != nil || parsed.Hostname() == "" {
+			continue
+		}
+		host := strings.TrimPrefix(strings.ToLower(parsed.Hostname()), "www.")
+		if _, exists := seen[host]; exists {
+			continue
+		}
+		seen[host] = struct{}{}
+		icons = append(icons, toolresult.Source{URL: source.URL, FaviconURL: source.FaviconURL})
+		if len(icons) == maxIcons {
+			break
+		}
+	}
+	if len(icons) == 0 {
+		return nil
+	}
+	encoded, err := json.Marshal(icons)
+	if err != nil {
+		return nil
+	}
+	return encoded
 }
 
 func truncateTraceRunes(value string, limit int) string {

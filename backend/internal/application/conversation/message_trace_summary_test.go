@@ -83,6 +83,32 @@ func TestSummarizeMessageProcessTracesKeepsWhatCollapsedRowsNeed(t *testing.T) {
 	}
 }
 
+func TestSlimToolTraceKeepsProviderSiteIconsAndAction(t *testing.T) {
+	payload := slimToolTracePayload(`{"tool_calls":[{"tool_call_id":"search","action":"web_search","display_name":"查询资料","output_presentation":{"text":"large readable preview","sources":[{"url":"https://example.org/a","favicon_url":"https://static.example.org/icon.png","title":"page title"},{"url":"https://www.example.org/b","favicon_url":"https://static.example.org/icon.png"},{"url":"https://other.example.org/c"}]}}]}`)
+	var decoded struct {
+		Calls []struct {
+			Action      string `json:"action"`
+			DisplayName string `json:"display_name"`
+			SourceIcons []struct {
+				URL        string `json:"url"`
+				FaviconURL string `json:"favicon_url"`
+			} `json:"source_icons"`
+		} `json:"tool_calls"`
+	}
+	if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Calls) != 1 || decoded.Calls[0].Action != "web_search" || decoded.Calls[0].DisplayName != "查询资料" || len(decoded.Calls[0].SourceIcons) != 1 {
+		t.Fatalf("unexpected tool summary: %s", payload)
+	}
+	if icons := decoded.Calls[0].SourceIcons; icons[0].URL != "https://example.org/a" || icons[0].FaviconURL != "https://static.example.org/icon.png" {
+		t.Fatalf("unexpected icons: %v", icons)
+	}
+	if strings.Contains(payload, "large readable preview") || strings.Contains(payload, "page title") {
+		t.Fatalf("summary retained result contents: %s", payload)
+	}
+}
+
 func TestSummarizeMessageProcessTracesSkipsUnfinishedMessages(t *testing.T) {
 	for _, item := range []model.Message{
 		{Role: "assistant", Status: "pending"},

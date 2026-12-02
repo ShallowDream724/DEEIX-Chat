@@ -103,7 +103,7 @@ type ConversationMetadataRepository interface {
 	ReplaceActiveConversationShare(ctx context.Context, item *domainconversation.ConversationShare) error
 	RevokeActiveConversationShares(ctx context.Context, userID uint, conversationIDs []uint) error
 	TouchConversationShareAccess(ctx context.Context, shareID string, accessedAt time.Time) error
-	UpdateConversationTitleByPublicID(ctx context.Context, userID uint, publicID string, title string) (*domainconversation.Conversation, error)
+	UpdateConversationTitleByPublicID(ctx context.Context, userID uint, publicID string, title string, expectedTitle *string) (*domainconversation.Conversation, error)
 	UpdateConversationMetadata(ctx context.Context, conversationID uint, patch ConversationMetadataPatch) (*domainconversation.Conversation, error)
 	UpdateConversationLabelsByPublicID(ctx context.Context, userID uint, publicID string, labelsJSON string) (*domainconversation.Conversation, error)
 	SetGeneratedConversationLabelsIfEligible(ctx context.Context, conversationID uint, labelsJSON string) (*domainconversation.Conversation, bool, error)
@@ -129,7 +129,7 @@ type MessageRepository interface {
 	GetMessageByPublicIDForUser(ctx context.Context, userID uint, publicID string) (*domainconversation.Message, error)
 	UpdateMessageUsage(ctx context.Context, messageID uint, usage MessageUsageUpdate) error
 	UpdateMessageState(ctx context.Context, messageID uint, status string, errorCode string, errorMessage string) error
-	UpdateMessageContent(ctx context.Context, userID uint, publicID string, content string, editedAt time.Time) (*domainconversation.Message, error)
+	UpdateMessageContent(ctx context.Context, userID uint, publicID string, content string, expectedContent *string, editedAt time.Time) (*domainconversation.Message, error)
 	CreateUserMessageRevision(ctx context.Context, sourcePublicID string, expectedUpdatedAt time.Time, message *domainconversation.Message, attachments []domainconversation.Attachment) error
 	CancelPendingGenerationMessagesByRunID(ctx context.Context, userID uint, runID string, errorCode string, errorMessage string) (bool, error)
 	InterruptPendingAssistantMessageByRunID(ctx context.Context, userID uint, runID string, errorCode string, errorMessage string) (bool, error)

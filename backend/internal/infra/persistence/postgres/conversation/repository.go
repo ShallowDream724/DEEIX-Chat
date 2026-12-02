@@ -489,18 +489,37 @@ func (r *Repo) UpdateConversationTitleByPublicID(
 	userID uint,
 	publicID string,
 	title string,
+	expectedTitle *string,
 ) (*domainconversation.Conversation, error) {
-	result := r.db.WithContext(ctx).
-		Model(&models.Conversation{}).
-		Where("user_id = ? AND public_id = ?", userID, publicID).
-		Update("title", title)
-	if result.Error != nil {
-		return nil, dberror.Translate(result.Error)
+	var item models.Conversation
+	var changed bool
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		scope := tx.Where("user_id = ? AND public_id = ?", userID, publicID)
+		query := scope.Session(&gorm.Session{}).Model(&models.Conversation{})
+		if expectedTitle != nil {
+			query = query.Where("title = ? AND title <> ?", *expectedTitle, title)
+		}
+		result := query.Update("title", title)
+		if result.Error != nil {
+			return result.Error
+		}
+		changed = result.RowsAffected > 0
+		return scope.First(&item).Error
+	})
+	if err != nil {
+		return nil, dberror.Translate(err)
 	}
-	if result.RowsAffected == 0 {
-		return nil, repository.ErrNotFound
+	current := toConversationDomain(item)
+	if !changed && item.Title != title {
+		return &current, repository.ErrConflict
 	}
-	return r.GetConversationByPublicID(ctx, publicID, userID)
+	if err := r.hydrateConversationShareSummary(ctx, &current); err != nil {
+		return nil, err
+	}
+	if err := r.hydrateConversationProjectSummary(ctx, &current); err != nil {
+		return nil, err
+	}
+	return &current, nil
 }
 
 // UpdateConversationMetadata 更新自动生成的会话元数据。
@@ -1131,6 +1150,7 @@ func (r *Repo) UpdateMessageContent(
 	userID uint,
 	publicID string,
 	content string,
+	expectedContent *string,
 	editedAt time.Time,
 ) (*domainconversation.Message, error) {
 	normalizedPublicID := strings.TrimSpace(publicID)
@@ -1139,24 +1159,29 @@ func (r *Repo) UpdateMessageContent(
 	}
 
 	var item models.Message
+	var changed bool
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.
-			Where("user_id = ? AND public_id = ? AND role IN ?", userID, normalizedPublicID, []string{"user", "assistant"}).
-			First(&item).Error; err != nil {
-			return err
+		scope := tx.Where("user_id = ? AND public_id = ? AND role IN ?", userID, normalizedPublicID, []string{"user", "assistant"})
+		query := scope.Session(&gorm.Session{}).Model(&models.Message{}).Where("status <> ?", "pending")
+		if expectedContent != nil {
+			query = query.Where("content = ? AND content <> ?", *expectedContent, content)
 		}
-		if err := tx.Model(&models.Message{}).
-			Where("id = ?", item.ID).
-			Updates(map[string]any{
-				"content":   content,
-				"edited_at": editedAt,
-			}).Error; err != nil {
-			return err
+		result := query.Updates(map[string]any{
+			"content":   content,
+			"edited_at": editedAt,
+		})
+		if result.Error != nil {
+			return result.Error
 		}
-		return tx.Where("id = ?", item.ID).First(&item).Error
+		changed = result.RowsAffected > 0
+		return scope.First(&item).Error
 	})
 	if err != nil {
 		return nil, dberror.Translate(err)
+	}
+	if !changed && (item.Content != content || item.Status == "pending") {
+		current := toMessageDomain(item)
+		return &current, repository.ErrConflict
 	}
 
 	single := []models.Message{item}

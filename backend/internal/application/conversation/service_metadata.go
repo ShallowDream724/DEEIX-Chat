@@ -343,14 +343,7 @@ func (s *Service) RegenerateConversationTitle(ctx context.Context, userID uint, 
 		return nil, ErrInvalidConversationTitle
 	}
 
-	updated, err := s.repo.UpdateConversationTitleByPublicID(ctx, userID, publicID, title)
-	if err != nil {
-		if errors.Is(err, repository.ErrNotFound) {
-			return nil, ErrConversationNotFound
-		}
-		return nil, err
-	}
-	return updated, nil
+	return s.RenameConversation(ctx, userID, publicID, title, &conversation.Title)
 }
 
 // UpdateConversationLabels 更新用户可见的会话标签；空数组用于清空已有标签。
