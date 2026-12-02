@@ -200,16 +200,16 @@ export function NativeFiles({ session, initialFileID }: { session: MobileSession
       {action.error && !file && !renaming && <ResourceText error>{action.error}</ResourceText>}
       {!collection.rows.length && !collection.busy && !collection.error ? <ResourceEmpty
         title={search || kinds.length ? "未找到匹配文件" : "暂无文件"}
-        description={search || kinds.length ? "试试其他关键词或分类。" : "上传文件后可在这里预览和管理。"} /> : <ResourceFeed>
-        {collection.rows.map((item, index) => <ResourceEntry key={item.fileID} title={item.fileName} icon={fileIcon(item)}
+        description={search || kinds.length ? "试试其他关键词或分类。" : "上传文件后可在这里预览和管理。"} /> : <ResourceFeed spaced>
+        {collection.rows.map((item, index) => <ResourceEntry key={item.fileID} title={item.fileName} icon={fileIcon(item)} compact
           active={file?.fileID === item.fileID || (wide && !file && index === 0)}
-          leading={<ResourceChoice label={`选择 ${item.fileName}`} checked={selected.includes(item.fileID)}
+          leading={<ResourceChoice label={`选择 ${item.fileName}`} checked={selected.includes(item.fileID)} compact
             disabled={action.busy || (selected.length >= 100 && !selected.includes(item.fileID))}
             onPress={() => toggleFile(item.fileID)} />}
           onPress={() => open(item)}
           tail={<ResourceToolbar>
             {item.fileCategory !== "image" && item.embedStatus === "ready" && <Zap accessible={false} size={13} strokeWidth={1.5} color={item.ragOptOut ? colors.subtle : colors.accent} />}
-            <ResourceIcon icon={Ellipsis} label={`${item.fileName}的操作`} size={36} disabled={action.busy} onPress={() => setMenu(item)} />
+            <ResourceIcon icon={Ellipsis} label={`${item.fileName}的操作`} size={32} hitSlop={2} disabled={action.busy} onPress={() => setMenu(item)} />
           </ResourceToolbar>} />)}
         <CollectionState busy={collection.busy} error={collection.error} empty={false}
           emptyLabel="暂无文件" retry={collection.retry} hasMore={collection.hasMore} loadMore={collection.more} />

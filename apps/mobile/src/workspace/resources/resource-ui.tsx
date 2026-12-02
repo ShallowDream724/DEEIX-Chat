@@ -1,10 +1,11 @@
 import { ArrowLeft, Check, type LucideIcon } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from "react-native";
+import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps } from "react-native";
 import { IconButton, Panel, TextButton } from "../../chat/ui/controls";
 import { readData } from "../../session/host";
 import type { MobileSession } from "../../session/types";
 import { useMobileTheme } from "../../theme/mobile-theme";
+import { MobileSwitch } from "../../theme/mobile-switch";
 
 export type Page<T> = { results?: T[]; total?: number };
 type CollectionItem = { fileID?: string; publicID?: string; id?: string | number; scope?: string };
@@ -186,8 +187,9 @@ export function ResourceHeading({ title, badge, meta, back, icon: Icon, actions,
   </View>;
 }
 
-export function ResourceFeed({ children }: { children: ReactNode }) {
-  return <ScrollView style={styles.detailPane} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.feed}>{children}</ScrollView>;
+export function ResourceFeed({ children, spaced }: { children: ReactNode; spaced?: boolean }) {
+  return <ScrollView style={styles.detailPane} keyboardShouldPersistTaps="handled"
+    contentContainerStyle={[styles.feed, spaced && { gap: 4 }]}>{children}</ScrollView>;
 }
 
 export function ResourceEmpty({ title, description }: { title: string; description?: string }) {
@@ -198,12 +200,12 @@ export function ResourceEmpty({ title, description }: { title: string; descripti
   </View>;
 }
 
-export function ResourceChoice({ checked, disabled, label, onPress }: {
-  checked: boolean; disabled?: boolean; label: string; onPress: () => void;
+export function ResourceChoice({ checked, compact, disabled, label, onPress }: {
+  checked: boolean; compact?: boolean; disabled?: boolean; label: string; onPress: () => void;
 }) {
   const { colors } = useMobileTheme();
   return <Pressable accessibilityRole="checkbox" accessibilityLabel={label} accessibilityState={{ checked, disabled }}
-    onPress={onPress} disabled={disabled} style={[styles.choice, disabled && styles.disabled]}>
+    onPress={onPress} disabled={disabled} style={[styles.choice, compact && styles.compactEntry, disabled && styles.disabled]}>
     <View style={[styles.check, { borderColor: checked ? colors.accent : colors.subtle, backgroundColor: checked ? colors.accentSurface : "transparent" }]}>
       {checked && <Check size={12} color={colors.foreground} strokeWidth={2} />}
     </View>
@@ -215,14 +217,14 @@ function ResourceBadge({ text }: { text: string }) {
   return <Text numberOfLines={1} style={[styles.badge, { color: colors.muted, backgroundColor: colors.surface }]}>{text}</Text>;
 }
 
-export function ResourceEntry({ title, badge, meta, icon: Icon, leading, active, onPress, tail }: {
-  title: string; badge?: string; meta?: string; icon?: LucideIcon; leading?: ReactNode; active?: boolean; onPress: () => void; tail?: ReactNode;
+export function ResourceEntry({ title, badge, meta, icon: Icon, leading, active, compact, onPress, tail }: {
+  title: string; badge?: string; meta?: string; icon?: LucideIcon; leading?: ReactNode; active?: boolean; compact?: boolean; onPress: () => void; tail?: ReactNode;
 }) {
   const { colors } = useMobileTheme();
   return <View style={[styles.entry, active && { backgroundColor: colors.bubble }]}>
     {leading}
     <Pressable accessibilityRole="button" onPress={onPress}
-      style={({ pressed }) => [styles.entryBody, pressed && { backgroundColor: colors.bubble }]}>
+      style={({ pressed }) => [styles.entryBody, compact && styles.compactEntry, pressed && { backgroundColor: colors.bubble }]}>
       {Icon && <Icon size={17} color={colors.muted} strokeWidth={1.6} />}
       <View style={styles.grow}>
         <View style={styles.titleRow}>
@@ -273,7 +275,7 @@ export function ResourceSwitch({ label, value, onChange, disabled }: { label: st
   const { colors } = useMobileTheme();
   return <View style={styles.toggle}>
     <Text style={{ color: colors.foreground, flex: 1 }}>{label}</Text>
-    <Switch accessibilityLabel={label} value={value} disabled={disabled} onValueChange={onChange} trackColor={{ true: colors.accent, false: colors.border }} />
+    <MobileSwitch label={label} value={value} disabled={disabled} onChange={onChange} />
   </View>;
 }
 
@@ -325,8 +327,9 @@ const styles = StyleSheet.create({
   choice: { width: 32, minHeight: 42, alignItems: "center", justifyContent: "center" },
   check: { width: 16, height: 16, borderRadius: 4, borderWidth: 1, alignItems: "center", justifyContent: "center" },
   disabled: { opacity: 0.4 },
-  entry: { minHeight: 44, flexDirection: "row", alignItems: "center", borderRadius: 6 },
+  entry: { flexDirection: "row", alignItems: "center", borderRadius: 6 },
   entryBody: { flex: 1, minWidth: 0, minHeight: 44, borderRadius: 6, paddingHorizontal: 5, flexDirection: "row", alignItems: "center", gap: 7 },
+  compactEntry: { minHeight: 32 },
   entryText: { fontSize: 13, fontWeight: "500" },
   meta: { fontSize: 11, lineHeight: 16 },
   scroll: { alignItems: "center", padding: 16 },

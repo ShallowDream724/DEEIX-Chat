@@ -10,6 +10,7 @@ import { ResourceState, useSettingsText, type SettingOption } from '../settings/
 import { SettingsPopover } from '../settings/settings-layout';
 import { AndroidSystemBars } from '../system/android-system-bars';
 import { useMobileTheme } from '../theme/mobile-theme';
+import { MobileSwitch } from '../theme/mobile-switch';
 
 export function AdminConfigSectionFrame({ title, actions, accessory, children }: {
   title: string; actions?: ReactNode; accessory?: ReactNode; children: ReactNode;
@@ -81,17 +82,7 @@ export function AdminConfigBadge({ children, filled }: { children: ReactNode; fi
 export function AdminConfigSwitch({ label, value, disabled, small, onChange }: {
   label: string; value: boolean; disabled?: boolean; small?: boolean; onChange: (next: boolean) => void;
 }) {
-  const { colors, input, dark } = useMobileTheme();
-  const thumb = small ? 12 : 16;
-  const translate = small ? 10 : 14;
-  return <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{ checked: value, disabled }}
-    disabled={disabled} hitSlop={9} onPress={() => onChange(!value)} style={[
-      styles.switch, { width: small ? 24 : 32, height: small ? 14 : 18, opacity: disabled ? .5 : 1,
-        backgroundColor: value ? colors.accent : input },
-    ]}>
-    <View style={[styles.thumb, { width: thumb, height: thumb, backgroundColor: dark && !value ? colors.foreground : colors.background,
-      transform: [{ translateX: value ? translate : 0 }] }]} />
-  </Pressable>;
+  return <MobileSwitch label={label} value={value} small={small} disabled={disabled} onChange={onChange} />;
 }
 
 export function AdminConfigCheckbox({ label, value, disabled, onChange }: {
@@ -244,8 +235,6 @@ const styles = StyleSheet.create({
   badge: { fontSize: 10, lineHeight: 13, includeFontPadding: false, borderWidth: 1, paddingHorizontal: 6, paddingVertical: 1, borderRadius: 9 },
   stackedControl: { alignItems: 'flex-start' },
   fullControl: { alignSelf: 'stretch', gap: 6 },
-  switch: { borderRadius: 20, justifyContent: 'center', paddingHorizontal: 1 },
-  thumb: { borderRadius: 20 },
   checkboxRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   checkbox: { width: 16, height: 16, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
   inputWrap: { alignSelf: 'stretch', justifyContent: 'center', minWidth: 0 },

@@ -2,8 +2,9 @@ import { Pencil, Plus, Trash2 } from 'lucide-react-native';
 import { useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import type { SessionHost } from '../session/host';
-import { useSettingsText } from '../settings/controls';
+import { SettingNote, useSettingsText } from '../settings/controls';
 import { useMobileTheme } from '../theme/mobile-theme';
+import { saveAdminModelPermissionGroups } from './AdminModelPermissionGroups';
 import { AdminAction } from './AdminPageControls';
 import { AdminResourceForm, adminRequest } from './AdminResourceForm';
 import { choiceLabel, isRow, resolvePath } from './admin-resource-data';
@@ -19,8 +20,9 @@ function sourceKey(body: AdminRow) {
   return `${String(body.upstreamID)}:${String(body.upstreamModelID)}:${String(body.protocol)}`;
 }
 
-export function AdminModelCreationForm({ session, form, path, title, bindingForm, onClose, onCreated }: {
+export function AdminModelCreationForm({ session, form, path, title, bindingForm, modelPermissionGroups, onClose, onCreated }: {
   session: SessionHost; form: FormSpec; path: string; title: string; bindingForm: FormSpec;
+  modelPermissionGroups?: boolean;
   onClose: () => void; onCreated: (failures: string[]) => void;
 }) {
   const t = useSettingsText();
@@ -48,31 +50,49 @@ export function AdminModelCreationForm({ session, form, path, title, bindingForm
     return `${upstream} / ${model}`;
   }
 
-  async function create(body: AdminRow) {
+  async function create(body: AdminRow, groupIDs?: number[]) {
     const created = await adminRequest(session, path, form.method, body);
-    if (!items.length) return [];
+    if (!items.length && !groupIDs?.length) return [];
 
-    const id = isRow(created) && isRow(created.model) ? created.model.id : undefined;
-    const target = resolvePath(bindingForm.path, emptyRow, typeof id === 'number' && id > 0 ? String(id) : undefined);
-    if (!target) return [t('无法读取新模型的 ID，请从模型列表继续绑定来源。', 'The new model ID was unavailable. Bind the sources from the model list.')];
-
+    const value = isRow(created) && isRow(created.model) ? created.model.id : undefined;
+    const id = typeof value === 'number' && value > 0 ? value : undefined;
     const failures: string[] = [];
-    for (const item of items) {
+    if (groupIDs?.length) {
       try {
-        await adminRequest(session, target, bindingForm.method, item.payload);
+        if (!id) throw new Error(t('无法读取新模型的 ID。', 'The new model ID was unavailable.'));
+        await saveAdminModelPermissionGroups(session, id, groupIDs);
       } catch (error) {
-        failures.push(`${sourceName(item)} · ${error instanceof Error ? error.message : String(error)}`);
+        failures.push(t('权限组保存失败。', 'Failed to save permission groups.') + ' ' + (error instanceof Error ? error.message : String(error)));
+      }
+    }
+    if (items.length) {
+      const target = resolvePath(bindingForm.path, emptyRow, id === undefined ? undefined : String(id));
+      if (!target) return [...failures, t('无法读取新模型的 ID，请从模型列表继续绑定来源。', 'The new model ID was unavailable. Bind the sources from the model list.')];
+      for (const item of items) {
+        try {
+          await adminRequest(session, target, bindingForm.method, item.payload);
+        } catch (error) {
+          failures.push(`${sourceName(item)} · ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
     }
     return failures;
   }
 
   return <AdminResourceForm session={session} form={form} row={emptyRow} path={path} title={title}
-    existing={false} onClose={onClose} onSubmit={create}
+    existing={false} onClose={onClose} onSubmit={create} modelPermissionGroups={modelPermissionGroups}
+    modelRouteProtocols={items.flatMap(({ payload }) => typeof payload.protocol === 'string' ? [payload.protocol] : [])}
     onSaved={(result) => onCreated(Array.isArray(result) ? result.filter((item): item is string => typeof item === 'string') : [])}
     additionalSections={[{
-      id: 'initial-sources', title: t('绑定初始来源', 'Bind initial sources'),
+      id: 'initial-sources', title: t('绑定来源', 'Bind initial sources'), initiallyOpen: true,
       content: <>
+        <View style={styles.tools}>
+          <View style={styles.hint}>
+            <SettingNote>{t('可选；留空则只创建平台模型。', 'Optional. Leave this blank to create only the platform model.')}</SettingNote>
+          </View>
+          <AdminAction label={t('添加来源', 'Add source')} icon={Plus} outline
+            onPress={() => edit({ key: nextKey.current++, payload: emptyRow, labels: {} })} />
+        </View>
         {items.map((item) => <View key={item.key} style={[styles.item, { borderColor: colors.border }]}>
           <View style={styles.copy}>
             <Text numberOfLines={1} style={[styles.title, { color: colors.foreground }]}>{sourceName(item)}</Text>
@@ -82,10 +102,6 @@ export function AdminModelCreationForm({ session, form, path, title, bindingForm
           <AdminAction label={t('移除来源', 'Remove source')} icon={Trash2} iconOnly danger
             onPress={() => setItems((current) => current.filter(({ key }) => key !== item.key))} />
         </View>)}
-        <View style={styles.actions}>
-          <AdminAction label={t('添加来源', 'Add source')} icon={Plus} outline
-            onPress={() => edit({ key: nextKey.current++, payload: emptyRow, labels: {} })} />
-        </View>
         {editor && <AdminResourceForm key={editor.key} session={session} form={editForm} row={editor.payload} path=""
           title={t('绑定上游来源', 'Bind upstream source')} existing={false} submitLabel={t('应用', 'Apply')}
           onClose={() => setEditor(undefined)}
@@ -105,6 +121,8 @@ export function AdminModelCreationForm({ session, form, path, title, bindingForm
 }
 
 const styles = StyleSheet.create({
+  tools: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  hint: { flex: 1, minWidth: 0 },
   item: { minHeight: 44, flexDirection: 'row', gap: 4, alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth },
   copy: { flex: 1, minWidth: 0, gap: 2 },
   title: { fontSize: 12, fontWeight: '500', lineHeight: 16 },

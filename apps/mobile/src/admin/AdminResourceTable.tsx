@@ -5,6 +5,7 @@ import { useSettingsText } from '../settings/controls';
 import { AccountAvatar } from '../settings/ProfileAvatar';
 import { colorOpacity } from '../settings/settings-layout';
 import { useMobileTheme } from '../theme/mobile-theme';
+import { SwitchIndicator } from '../theme/mobile-switch';
 import { AdminAction, AdminPopoverAction } from './AdminPageControls';
 import { LLMTableCell, modelKindsLabel, supportsLLMCell } from './AdminLLMTableCells';
 import { cellText, tableColumns, type AdminTableColumn } from './admin-table-columns';
@@ -52,7 +53,7 @@ export function AdminResourceTable({
   resource, rows, locale, origin, selection, titleFor, onOpen, onEdit, onRemove, sources, canEdit, menu, onChange, customCell, inlineFields, hiddenColumns, busy, loading, circuitEnabled, inline,
 }: TableProps) {
   const t = useSettingsText();
-  const { colors, controlAccent, mutedSurface, primaryForeground, input } = useMobileTheme();
+  const { colors, controlAccent, mutedSurface } = useMobileTheme();
   const [width, setWidth] = useState(0);
   const [pressedRow, setPressedRow] = useState<AdminRow>();
   const [expandedSize, setExpandedSize] = useState<{ key: string; height: number }>();
@@ -136,9 +137,7 @@ export function AdminResourceTable({
       const switchLabel = llmList ? `${titleFor(row)} · ${t(...column.title)}${openCircuit ? ` · ${t('熔断中', 'Circuit open')}` : ''}` : undefined;
       const content = inaccessible ? <Shield size={15} strokeWidth={1.6} color={checked ? colors.foreground : colors.subtle} />
         : column.kind === 'switch' ? <View style={styles.switchCell}>
-          <View style={[styles.switch, { backgroundColor: checked ? colors.accent : input }]}>
-            <View style={[styles.thumb, { backgroundColor: checked ? primaryForeground : colors.background }, checked && styles.activeThumb]} />
-          </View>
+          <SwitchIndicator small value={checked} />
           {openCircuit && <ShieldAlert size={16} strokeWidth={1.5} color={colors.danger} />}
         </View> : llmContent || <View style={column.kind === 'avatar' ? styles.person : styles.data}>
           {column.kind === 'avatar' && <AccountAvatar origin={origin} size={26} rounded user={column.key === 'ownerLabel' ? {
@@ -299,7 +298,4 @@ const styles = StyleSheet.create({
   inlineEmpty: { minHeight: 44, alignItems: 'flex-start', paddingStart: 56 },
   loading: { minHeight: 128 },
   switchCell: { flexDirection: 'row', gap: 6, alignItems: 'center' },
-  switch: { width: 27, height: 15, borderRadius: 8, padding: 2, flexDirection: 'row', alignItems: 'center' },
-  thumb: { width: 11, height: 11, borderRadius: 6 },
-  activeThumb: { marginStart: 'auto' },
 });

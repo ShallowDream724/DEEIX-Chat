@@ -1,12 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { Download, Info, Pencil, RefreshCw, Upload } from "lucide-react";
+import { Download, Ellipsis, Info, Pencil, RefreshCw, Upload } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogHeightTransition, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableEmptyRow, TableHead, TableHeader, TableLoadingRow, TableRow } from "@/components/ui/table";
@@ -339,13 +340,16 @@ export function BillingPricesSection({ models, pricingItems, setPricingItems, lo
     await importModelPricing(file, rows);
   }
 
+  function openModelPricingFilePicker() {
+    importPricingInputRef.current?.click();
+  }
+
   return (
     <section className="space-y-6 px-1">
-      <div className="flex h-10 items-center">
-        <h3 className="text-sm font-semibold">{t("modelPricing.title")}</h3>
-      </div>
       <div className="space-y-3">
         <TableToolbar
+          heading={t("modelPricing.title")}
+          className="md:gap-y-6"
           query={query}
           onQueryChange={setQuery}
           queryPlaceholder={t("modelPricing.searchPlaceholder")}
@@ -412,7 +416,7 @@ export function BillingPricesSection({ models, pricingItems, setPricingItems, lo
             type="button"
             size="icon-sm"
             variant="ghost"
-            className="size-8 text-muted-foreground shadow-none hover:bg-muted hover:text-foreground"
+            className="hidden size-8 text-muted-foreground shadow-none hover:bg-muted hover:text-foreground md:inline-flex"
             disabled={loading || saving}
             onClick={exportModelPricing}
             aria-label={t("actions.exportPricing")}
@@ -424,14 +428,39 @@ export function BillingPricesSection({ models, pricingItems, setPricingItems, lo
             type="button"
             size="icon-sm"
             variant="ghost"
-            className="size-8 text-muted-foreground shadow-none hover:bg-muted hover:text-foreground"
+            className="hidden size-8 text-muted-foreground shadow-none hover:bg-muted hover:text-foreground md:inline-flex"
             disabled={loading || saving}
-            onClick={() => importPricingInputRef.current?.click()}
+            onClick={openModelPricingFilePicker}
             aria-label={t("actions.importPricing")}
             title={t("actions.importPricing")}
           >
             <Upload className="size-3.5 stroke-1" />
           </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                className="text-muted-foreground shadow-none hover:bg-muted hover:text-foreground md:hidden"
+                disabled={loading || saving}
+                aria-label={t("actions.pricingFileActions")}
+                title={t("actions.pricingFileActions")}
+              >
+                <Ellipsis className="size-3.5 stroke-1" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="max-w-[calc(100vw-2rem)]">
+              <DropdownMenuItem className="whitespace-normal" onSelect={exportModelPricing}>
+                <Download className="size-3.5 stroke-1" />
+                {t("actions.exportPricing")}
+              </DropdownMenuItem>
+              <DropdownMenuItem className="whitespace-normal" onSelect={openModelPricingFilePicker}>
+                <Upload className="size-3.5 stroke-1" />
+                {t("actions.importPricing")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </TableToolbar>
 
         <Table

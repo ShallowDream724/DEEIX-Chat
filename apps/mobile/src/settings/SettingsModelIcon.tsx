@@ -1,5 +1,5 @@
 import { Bot } from "lucide-react-native";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Image } from "react-native";
 import { SvgUri } from "react-native-svg";
 import { LOBEHUB_ICON_BASE_PATH, LOBEHUB_ICON_SLUGS } from "../../../web/shared/generated/lobehub-icons";
@@ -16,14 +16,18 @@ function iconPath(value: string | undefined) {
   return slug && bundledIcons.has(slug) ? LOBEHUB_ICON_BASE_PATH + "/" + slug + ".svg" : undefined;
 }
 
-export function SettingsModelIcon({ origin, icon, size = 16 }: { origin: string; icon?: string; size?: number }) {
+export function SettingsModelIcon({ origin, icon, size = 16, fallback, allowExternal }: {
+  origin: string; icon?: string; size?: number; fallback?: ReactNode; allowExternal?: boolean;
+}) {
   const { colors } = useMobileTheme();
   const [failed, setFailed] = useState<string>();
   const path = iconPath(icon);
-  if (!path || failed === path) return <Bot size={size} strokeWidth={1.6} color={colors.muted} />;
-  if (path.endsWith(".svg")) {
-    return <SvgUri width={size} height={size} uri={origin + path} color={colors.foreground} onError={() => setFailed(path)} />;
+  const raw = icon?.trim();
+  const uri = path ? origin + path : allowExternal && raw && (/^https?:\/\//iu.test(raw) ? raw : /^\/(?!\/)/u.test(raw) ? origin + raw : undefined);
+  if (!uri || failed === uri) return fallback ?? <Bot size={size} strokeWidth={1.6} color={colors.muted} />;
+  if (/\.svg(?:[?#]|$)/iu.test(uri)) {
+    return <SvgUri width={size} height={size} uri={uri} color={colors.foreground} onError={() => setFailed(uri)} />;
   }
-  return <Image accessible={false} source={{ uri: origin + path }} resizeMode="contain" style={{ width: size, height: size, borderRadius: 2 }}
-    onError={() => setFailed(path)} />;
+  return <Image accessible={false} source={{ uri }} resizeMode="contain" style={{ width: size, height: size, borderRadius: 2 }}
+    onError={() => setFailed(uri)} />;
 }

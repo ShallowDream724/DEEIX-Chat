@@ -7,6 +7,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AndroidSystemBars } from "../system/android-system-bars";
 import { useMobileTheme } from "../theme/mobile-theme";
+import { MobileSwitch } from "../theme/mobile-switch";
 import { type SettingOption, useSettingsText } from "./controls";
 
 export function colorOpacity(color: string, opacity: number) {
@@ -90,14 +91,9 @@ export function SettingsTextInput({ accessibilityLabel, style, onFocus, onBlur, 
 export function SettingsSwitch({ label, detail, value, onChange, disabled }: {
   label: string; detail?: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean;
 }) {
-  const { colors, input, dark, primaryForeground } = useMobileTheme();
   return (
     <SettingsFieldRow label={label} detail={detail}>
-      <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{ checked: value, disabled }}
-        hitSlop={8} disabled={disabled} onPress={() => onChange(!value)}
-        style={[styles.switch, { backgroundColor: value ? colors.accent : dark ? colorOpacity(input, .8) : input }, disabled && styles.disabled]}>
-        <View style={[styles.thumb, { backgroundColor: dark ? value ? primaryForeground : colors.foreground : colors.background }, value && { marginLeft: 14 }]} />
-      </Pressable>
+      <MobileSwitch label={label} value={value} onChange={onChange} disabled={disabled} />
     </SettingsFieldRow>
   );
 }
@@ -295,8 +291,6 @@ const styles = StyleSheet.create({
   input: { width: "100%", borderWidth: 1, borderRadius: 6, height: 32, paddingHorizontal: 12, paddingVertical: 4, fontSize: 12 },
   multiline: { height: 96, textAlignVertical: "top", paddingVertical: 8 },
   disabled: { opacity: .5 },
-  switch: { width: 32, height: 19, paddingHorizontal: 1, borderRadius: 10, justifyContent: "center" },
-  thumb: { width: 16, height: 16, borderRadius: 8 },
   button: { height: 32, paddingHorizontal: 16, borderWidth: 1, borderRadius: 6, gap: 8, flexDirection: "row", alignItems: "center", justifyContent: "center" },
   buttonWithIcon: { paddingHorizontal: 12 },
   smallButton: { height: 28, paddingHorizontal: 10, gap: 6 },

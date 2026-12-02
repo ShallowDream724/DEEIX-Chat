@@ -18,12 +18,15 @@ const upstreams: FormPresentation = {
     { label: ['请求头', 'Headers'], rows: ['headersJSON'] },
   ],
 };
+export const modelEditorWidth = 460;
+export const isModelEditorPath = (path: string) => path === '/admin/llm/models' || path === '/admin/llm/models/:id';
+
 const models: FormPresentation = {
-  sheet: 460,
+  sheet: modelEditorWidth,
   rows: ['platformModelName', 'vendor', 'displayGroupID', 'status', 'kindsJSON', 'icon'],
   sections: [
-    { label: ['模型能力', 'Capabilities'], rows: ['capabilitiesJSON'] },
-    { label: ['熔断设置', 'Circuit breaker'], rows: ['cbPolicyMode', 'cbFailureThreshold', 'cbDurationMin', 'cbWindowMin'] },
+    { label: ['模型能力', 'Model capabilities'], rows: ['capabilitiesJSON'] },
+    { label: ['模型熔断机制', 'Model circuit breaker'], rows: ['cbPolicyMode', 'cbFailureThreshold', 'cbDurationMin', 'cbWindowMin'] },
     { label: ['其他信息', 'Other information'], rows: ['accessScope', 'description', 'systemPrompt'] },
   ],
 };

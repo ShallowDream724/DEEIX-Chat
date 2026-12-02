@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AndroidSystemBars } from '../../system/android-system-bars';
 import { useChatTheme, type ChatTheme } from './theme';
 
-export function IconButton({ icon: Icon, label, onPress, colors, size = 40, iconSize = 19, disabled, accessibilityState, color, style }: {
+export function IconButton({ icon: Icon, label, onPress, colors, size = 40, iconSize = 19, disabled, accessibilityState, color, style, hitSlop }: {
   icon: LucideIcon;
   label: string;
   onPress: () => void;
@@ -16,12 +16,13 @@ export function IconButton({ icon: Icon, label, onPress, colors, size = 40, icon
   accessibilityState?: AccessibilityState;
   color?: string;
   style?: ViewStyle;
+  hitSlop?: number;
 }) {
   return (
     <Pressable accessible accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
-      accessibilityState={{ ...accessibilityState, disabled }} onPress={onPress}
+      accessibilityState={{ ...accessibilityState, disabled }} onPress={onPress} hitSlop={hitSlop}
       style={({ pressed }) => [styles.icon, { width: size, height: size, opacity: disabled ? 0.4 : 1, backgroundColor: pressed ? colors.bubble : 'transparent' }, style]}>
-      <Icon color={color ?? colors.muted} size={iconSize} strokeWidth={1.75} />
+      <Icon color={color ?? colors.muted} size={iconSize} strokeWidth={1.75} accessible={false} />
     </Pressable>
   );
 }
@@ -80,18 +81,28 @@ export function Panel({ title, colors, onClose, children, anchor, anchorWidth = 
   );
 }
 
-export function MenuRow({ icon: Icon, label, onPress, colors, danger = false, disabled, tail, accessibilityState, accessibilityRole = 'button' }: {
+export function MenuRow({ icon: Icon, label, onPress, colors, danger = false, disabled, tail, accessibilityState, accessibilityRole = 'button', sidebar, iconBackground }: {
   icon?: LucideIcon; label: string; onPress: () => void; colors: ChatTheme; danger?: boolean; disabled?: boolean; tail?: ReactNode;
   accessibilityState?: AccessibilityState;
   accessibilityRole?: AccessibilityRole;
+  sidebar?: 'navigation' | 'secondary';
+  iconBackground?: string;
 }) {
-  const tint = danger ? colors.danger : colors.foreground;
+  const navigation = sidebar === 'navigation';
+  const tint = danger ? colors.danger : sidebar === 'secondary' ? colors.subtle : colors.foreground;
+  const icon = Icon && <Icon size={sidebar ? 16 : 17} strokeWidth={sidebar ? 1.6 : 1.7} color={tint} accessible={false} />;
   return (
     <Pressable accessibilityRole={accessibilityRole} onPress={onPress} disabled={disabled} accessibilityState={accessibilityState}
-      style={({ pressed }) => [styles.menuRow, { backgroundColor: pressed ? colors.bubble : 'transparent', opacity: disabled ? 0.4 : 1 }]}>
-      {Icon && <Icon size={17} strokeWidth={1.7} color={tint} />}
-      <Text numberOfLines={2} style={[styles.menuLabel, { color: tint }]}>{label}</Text>
-      {tail}
+      style={({ pressed }) => [
+        styles.menuRow, sidebar && styles.sidebarRow, navigation && styles.sidebarNavRow,
+        { backgroundColor: pressed ? colors.bubble : 'transparent', opacity: disabled ? 0.4 : 1 },
+      ]}>
+      {navigation && icon ? <View style={styles.sidebarIconSlot}>
+        {iconBackground ? <View style={[styles.sidebarIconBackground, { backgroundColor: iconBackground }]}>{icon}</View> : icon}
+      </View> : icon}
+      <Text numberOfLines={2} style={[styles.menuLabel, sidebar && styles.sidebarLabel,
+        sidebar === 'secondary' && styles.sidebarSecondaryLabel, { color: tint }]}>{label}</Text>
+      {navigation && tail ? <View style={styles.sidebarTail}>{tail}</View> : tail}
     </Pressable>
   );
 }
@@ -107,4 +118,11 @@ const styles = StyleSheet.create({
   panelContent: { paddingVertical: 3 },
   menuRow: { minHeight: 45, paddingHorizontal: 10, alignItems: 'center', flexDirection: 'row', gap: 10, borderRadius: 8 },
   menuLabel: { flex: 1, fontSize: 14 },
+  sidebarRow: { minHeight: 32, paddingHorizontal: 8, paddingVertical: 2, gap: 8, borderRadius: 6 },
+  sidebarNavRow: { paddingHorizontal: 0, columnGap: 4 },
+  sidebarLabel: { minWidth: 0, lineHeight: 20, includeFontPadding: false },
+  sidebarSecondaryLabel: { fontSize: 12, lineHeight: 16 },
+  sidebarIconSlot: { width: 32, alignItems: 'center', justifyContent: 'center' },
+  sidebarIconBackground: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center', borderRadius: 12 },
+  sidebarTail: { width: 32, alignItems: 'center', justifyContent: 'center' },
 });

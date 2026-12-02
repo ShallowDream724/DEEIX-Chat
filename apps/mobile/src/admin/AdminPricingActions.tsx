@@ -4,10 +4,12 @@ import { getDocumentAsync } from 'expo-document-picker';
 import { randomUUID } from 'expo-crypto';
 import { Directory, File, Paths } from 'expo-file-system';
 import { isAvailableAsync, shareAsync } from 'expo-sharing';
-import { useState } from 'react';
+import { Download, FileJson, Upload } from 'lucide-react-native';
+import { useState, type ReactNode } from 'react';
 import { clearCacheFile } from '../chat/ui/cache-file';
 import type { SessionHost } from '../session/host';
 import { ActionState, SettingActions, SettingButton, SettingDialog, SettingInput, SettingItem, SettingNote, useSettingAction, useSettingsText } from '../settings/controls';
+import { AdminAction, AdminPopoverAction } from './AdminPageControls';
 import { RelationInput, adminRequest } from './AdminResourceForm';
 import { asRows, fieldLabel, isRow, parseChoices, responseRows, withQuery } from './admin-resource-data';
 import type { AdminRow, Relation } from './admin-types';
@@ -133,7 +135,9 @@ export function officialPricingFor(model: string, offer: AdminRow, multiplier: n
   };
 }
 
-export function AdminPricingActions({ session, onSaved }: { session: SessionHost; onSaved: () => void }) {
+export function AdminPricingActions({ session, onSaved, compact, renderToolbar }: {
+  session: SessionHost; onSaved: () => void; compact: boolean; renderToolbar: (fileActions: ReactNode) => ReactNode;
+}) {
   const t = useSettingsText();
   const action = useSettingAction();
   const [preview, setPreview] = useState<ReturnType<typeof importedPricing>>();
@@ -176,11 +180,15 @@ export function AdminPricingActions({ session, onSaved }: { session: SessionHost
     setPreview({ valid: [], invalid: errors });
     if (count) onSaved();
   });
+  const fileActions = (close?: () => void) => [
+    { label: t('导出模型定价', 'Export model pricing'), icon: Download, run: exportFile },
+    { label: t('导入模型定价', 'Import model pricing'), icon: Upload, run: importFile },
+  ].map(({ label, icon, run }) => <AdminAction key={label} label={label} icon={icon}
+    iconOnly={!close} menuItem={Boolean(close)} variant="toolbar" disabled={action.busy}
+    onPress={() => { close?.(); run(); }} />);
   return <>
-    <SettingActions>
-      <SettingButton label={t('导入模型定价', 'Import model pricing')} disabled={action.busy} onPress={importFile} />
-      <SettingButton label={t('导出模型定价', 'Export model pricing')} disabled={action.busy} onPress={exportFile} />
-    </SettingActions>
+    {renderToolbar(compact ? <AdminPopoverAction label={t('导入和导出模型定价', 'Import and export model pricing')}
+      icon={FileJson} iconOnly variant="toolbar" minWidth={232} disabled={action.busy}>{fileActions}</AdminPopoverAction> : fileActions())}
     {!preview && <ActionState state={action} />}
     {preview && <SettingDialog title={t('导入模型定价', 'Import model pricing')} onClose={() => { if (!action.busy) setPreview(undefined); }}>
       <SettingItem title={completed === undefined ? t('可导入', 'Ready to import') : t('已保存', 'Saved')} detail={String(completed ?? preview.valid.length)} />

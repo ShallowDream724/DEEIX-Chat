@@ -155,7 +155,7 @@ export function NativeProjects({ session, initialProjectID, initialCreate, onBac
           <FlatList style={styles.list} data={visible} keyExtractor={(project) => project.publicID} contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}
             renderItem={({ item }) => <ResourceEntry title={item.name} icon={item.status === "archived" ? Archive : Folder}
-              meta={item.description} tail={<ChevronRight size={15} color={colors.subtle} accessible={false} />}
+              meta={item.description} compact={!item.description} tail={<ChevronRight size={15} color={colors.subtle} accessible={false} />}
               onPress={() => { action.clearError(); setProjectID(item.publicID); }} />}
             ListEmptyComponent={!loading && !loadError ? <ResourceEmpty
               title={term ? t("没有匹配的项目", "No matching projects") : archived ? t("暂无归档项目", "No archived projects") : t("暂无项目", "No projects yet")} /> : undefined}

@@ -15,37 +15,38 @@ export function AdminHeading({ title, actions }: { title: string; actions?: Reac
 
 type AdminActionProps = {
   label: string; accessibilityLabel?: string; icon?: LucideIcon; onPress: () => void; disabled?: boolean;
-  primary?: boolean; active?: boolean; danger?: boolean; iconOnly?: boolean; outline?: boolean; badge?: number; menuItem?: boolean;
+  primary?: boolean; active?: boolean; expanded?: boolean; danger?: boolean; iconOnly?: boolean; outline?: boolean; badge?: number; menuItem?: boolean;
   variant?: 'toolbar' | 'pagination' | 'select';
 };
 
-export function AdminAction({ label, accessibilityLabel, icon: Icon, onPress, disabled, primary, active, danger, iconOnly, outline, badge, menuItem, variant }: AdminActionProps) {
+export function AdminAction({ label, accessibilityLabel, icon: Icon, onPress, disabled, primary, active, expanded, danger, iconOnly, outline, badge, menuItem, variant }: AdminActionProps) {
   const { colors, primaryForeground, mutedSurface } = useMobileTheme();
   const color = danger ? colors.danger : primary ? primaryForeground : active || variant === 'select' ? colors.foreground : colors.subtle;
   return <Pressable accessibilityRole={menuItem ? 'menuitem' : variant === 'select' ? 'combobox' : 'button'} accessibilityLabel={accessibilityLabel ?? label}
-    accessibilityValue={variant === 'select' ? { text: label } : undefined} accessibilityState={{ disabled, selected: active }}
+    accessibilityValue={variant === 'select' ? { text: label } : undefined} accessibilityState={{ disabled, selected: active, expanded }}
     onPress={onPress} disabled={disabled} hitSlop={variant === 'pagination' ? 4 : undefined} style={({ pressed }) => [
       styles.action, iconOnly && !badge && styles.iconOnly, menuItem && styles.menuAction, outline && { borderWidth: 1, borderColor: colors.border },
-      variant === 'toolbar' && styles.toolbarAction, variant === 'pagination' && (iconOnly ? styles.paginationIcon : styles.paginationAction),
+      variant === 'toolbar' && [styles.toolbarAction, iconOnly && !badge && styles.toolbarIcon],
+      variant === 'pagination' && (iconOnly ? styles.paginationIcon : styles.paginationAction),
       variant === 'select' && styles.selectAction,
       { backgroundColor: primary ? colors.accent : active || pressed ? mutedSurface : 'transparent',
         opacity: disabled ? .45 : primary && pressed ? .8 : 1 },
     ]}>
     {Icon && variant !== 'select' && <Icon accessible={false} color={color} strokeWidth={1.25} size={variant === 'pagination' ? 16 : 14} />}
-    {!iconOnly && <Text numberOfLines={1} style={[styles.label, { color }]}>{label}</Text>}
+    {!iconOnly && <Text numberOfLines={variant === 'toolbar' ? undefined : 1} style={[styles.label, { color }]}>{label}</Text>}
     {Icon && variant === 'select' && <Icon accessible={false} color={colors.subtle} strokeWidth={1.25} size={12} />}
     {!!badge && <Text style={[styles.badge, { color }]}>{badge}</Text>}
   </Pressable>;
 }
 
-export function AdminPopoverAction({ minWidth, children, ...trigger }: Omit<AdminActionProps, 'onPress'> & {
+export function AdminPopoverAction({ minWidth, children, ...trigger }: Omit<AdminActionProps, 'onPress' | 'expanded'> & {
   minWidth?: number; children: (close: () => void) => ReactNode;
 }) {
   const ref = useRef<View>(null);
   const [anchor, setAnchor] = useState<LayoutRectangle>();
   const close = () => setAnchor(undefined);
-  return <View ref={ref} collapsable={false}>
-    <AdminAction {...trigger} active={trigger.active || Boolean(anchor)}
+  return <View ref={ref} collapsable={false} style={trigger.variant === 'toolbar' && styles.toolbarItem}>
+    <AdminAction {...trigger} active={trigger.active || Boolean(anchor)} expanded={Boolean(anchor)}
       onPress={() => ref.current?.measureInWindow((x, y, width, height) => setAnchor({ x, y, width, height }))} />
     {anchor && <SettingsPopover anchor={anchor} minWidth={minWidth} onClose={close}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.menu}>
@@ -120,14 +121,18 @@ export const adminPageStyles = StyleSheet.create({
   footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap', paddingHorizontal: 2 },
 });
 
-export function AdminTableToolbar({ tools, actions, wrap }: { tools: ReactNode; actions: ReactNode; wrap?: boolean }) {
-  const controls = <>
-    <View style={[styles.toolbarGroup, wrap && styles.toolbarWrap]}>{tools}</View>
-    <View style={[styles.toolbarActions, wrap && styles.toolbarWrap]}>{actions}</View>
-  </>;
-  if (wrap) return <View style={[styles.tableToolbar, styles.toolbarWrap]}>{controls}</View>;
-  return <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false}
-    style={styles.tabs} contentContainerStyle={styles.tableToolbar}>{controls}</ScrollView>;
+export function AdminTableToolbar({ title, tools, actions }: { title?: string; tools?: ReactNode; actions: ReactNode }) {
+  const { colors } = useMobileTheme();
+  const filters = tools && <View style={styles.toolbarGroup}>{tools}</View>;
+  const commands = <View style={[styles.toolbarGroup, !title && styles.untitledCommands]}>{actions}</View>;
+  return <View style={styles.tableToolbar}>
+    {title && <View style={styles.toolbarTitle}>
+      <Text accessibilityRole="header" style={[styles.title, { color: colors.foreground }]}>{title}</Text>
+    </View>}
+    <View style={[styles.toolbarControls, title && styles.titledControls]}>
+      {title ? <>{commands}{filters}</> : <>{filters}{commands}</>}
+    </View>
+  </View>;
 }
 
 const styles = StyleSheet.create({
@@ -136,7 +141,9 @@ const styles = StyleSheet.create({
   actions: { marginStart: 'auto', flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 },
   action: { minHeight: 28, borderRadius: 6, paddingHorizontal: 8, gap: 6, alignItems: 'center', justifyContent: 'center', flexDirection: 'row' },
   iconOnly: { width: 28, minHeight: 28, paddingHorizontal: 0 },
-  toolbarAction: { minHeight: 32 },
+  toolbarAction: { minHeight: 44, minWidth: 44, maxWidth: '100%', paddingVertical: 4 },
+  toolbarIcon: { width: 44 },
+  toolbarItem: { maxWidth: '100%' },
   paginationAction: { minHeight: 20, paddingHorizontal: 6 },
   paginationIcon: { minHeight: 20, width: 20 },
   selectAction: { justifyContent: 'space-between', paddingHorizontal: 8 },
@@ -145,12 +152,14 @@ const styles = StyleSheet.create({
   menu: { gap: 5 },
   menuAction: { justifyContent: 'flex-start' },
   menuOption: { minHeight: 32, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 8, borderRadius: 6 },
-  search: { height: 32, width: 220, maxWidth: '100%', flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, borderWidth: 1, borderRadius: 6 },
+  search: { minHeight: 44, width: 220, maxWidth: '100%', flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1, borderRadius: 6 },
   searchInput: { flex: 1, minWidth: 0, fontSize: 12, padding: 0 },
-  tableToolbar: { flexGrow: 1, flexDirection: 'row', alignItems: 'center', minHeight: 40, paddingHorizontal: 2, paddingVertical: 4, gap: 6 },
-  toolbarWrap: { flexWrap: 'wrap', maxWidth: '100%' },
-  toolbarGroup: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  toolbarActions: { marginStart: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4 },
+  tableToolbar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', paddingHorizontal: 4, gap: 4 },
+  toolbarTitle: { minHeight: 44, maxWidth: '100%', justifyContent: 'center' },
+  toolbarControls: { flexBasis: 44, flexGrow: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4 },
+  titledControls: { flexDirection: 'row-reverse', alignItems: 'flex-start' },
+  toolbarGroup: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', maxWidth: '100%', gap: 4 },
+  untitledCommands: { marginStart: 'auto' },
   tabs: { flexGrow: 0, maxWidth: '100%' },
   lineTabs: { flexDirection: 'row', gap: 4 },
   lineTab: { alignItems: 'center', justifyContent: 'center', height: 34, paddingHorizontal: 10, borderBottomWidth: 2 },

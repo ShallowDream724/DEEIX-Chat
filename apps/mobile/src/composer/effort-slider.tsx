@@ -1,7 +1,7 @@
 import { Brain } from "lucide-react-native";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
-import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
+import Svg, { Circle, Defs, G, LinearGradient, RadialGradient, Rect, Stop } from "react-native-svg";
 import type { ControlValue } from "./composer-contract";
 import { controlValueLabel, type ModelControl } from "./composer-model";
 import type { ComposerPalette } from "./composer-theme";
@@ -11,8 +11,24 @@ const thumbSize = 26;
 const inset = thumbSize / 2;
 const colorStops = [0, 0.2, 0.48, 0.72, 1];
 const tints = {
-  light: [0x697485, 0x526d8c, 0x2e639e, 0x464eae, 0x753f9c],
-  dark: [0xaebdcf, 0xa0c1e9, 0x90beff, 0xb0acff, 0xe0a5fd],
+  light: [0x697485, 0x526d8c, 0x2e639e, 0x464eae, 0x7836e8],
+  dark: [0xaebdcf, 0xa0c1e9, 0x90beff, 0xb0acff, 0xba97ff],
+};
+const railTints = {
+  light: [
+    [0x697485, 0x697485, 0x697485],
+    [0x4b6487, 0x7290b8, 0x536f99],
+    [0x3259a7, 0x607fd4, 0x4a62bd],
+    [0x3546ba, 0x7568eb, 0x6543d1],
+    [0x204bde, 0x8972ff, 0x7558f8],
+  ],
+  dark: [
+    [0xaebdcf, 0xaebdcf, 0xaebdcf],
+    [0x405575, 0x6986b0, 0x4b6491],
+    [0x31529f, 0x5d7bd2, 0x425aaf],
+    [0x3a4bbd, 0x776bf1, 0x6544d4],
+    [0x204bde, 0x8972ff, 0x7558f8],
+  ],
 };
 
 function strengthAt(levels: ModelControl["options"], index: number) {
@@ -27,82 +43,148 @@ function strengthAt(levels: ModelControl["options"], index: number) {
   return baseline + (1 - baseline) * (index - first) / (last - first);
 }
 
-export function effortTint(levels: ModelControl["options"], index: number, dark: boolean) {
-  const strength = strengthAt(levels, index);
+function tintRange(strength: number) {
   const end = colorStops.findIndex((value) => value >= strength);
   const start = Math.max(0, end - 1);
   const fraction = start === end ? 0 : (strength - colorStops[start]) / (colorStops[end] - colorStops[start]);
-  const colors = tints[dark ? "dark" : "light"];
+  return { start, end, fraction };
+}
+
+function mixTint(from: number, to: number, fraction: number) {
   const channels = [16, 8, 0].map((shift) => {
-    const a = colors[start] >> shift & 255;
-    const b = colors[end] >> shift & 255;
+    const a = from >> shift & 255;
+    const b = to >> shift & 255;
     return Math.round(a + (b - a) * fraction);
   });
   return `rgb(${channels.join(",")})`;
 }
 
-const particles = [
-  { phase: 0.08, size: 1.5, start: 18, reach: 0.78, y: -4, drift: -3 },
-  { phase: 0.63, size: 1.9, start: 13, reach: 1, y: 2, drift: 2 },
-  { phase: 0.31, size: 1.2, start: 24, reach: 0.9, y: 5, drift: 3 },
-  { phase: 0.85, size: 1.6, start: 16, reach: 0.68, y: -1, drift: -2 },
-  { phase: 0.49, size: 1.3, start: 22, reach: 0.89, y: -6, drift: 1 },
-  { phase: 0.94, size: 1.8, start: 15, reach: 0.8, y: 4, drift: 1 },
-  { phase: 0.22, size: 1.5, start: 30, reach: 1, y: 1, drift: -5 },
-  { phase: 0.74, size: 1.1, start: 20, reach: 0.63, y: -6, drift: -2 },
-  { phase: 0.38, size: 1.9, start: 28, reach: 0.85, y: 4, drift: -3 },
-  { phase: 0.55, size: 1.3, start: 14, reach: 0.64, y: -2, drift: -5 },
-  { phase: 0.04, size: 1.2, start: 32, reach: 0.94, y: 3, drift: 5 },
-  { phase: 0.69, size: 1.7, start: 16, reach: 0.76, y: -5, drift: 2 },
-  { phase: 0.17, size: 1.4, start: 27, reach: 0.98, y: 0, drift: 4 },
-  { phase: 0.8, size: 1.5, start: 23, reach: 0.72, y: 6, drift: 2 },
-  { phase: 0.44, size: 1.3, start: 19, reach: 0.83, y: -3, drift: -2 },
-  { phase: 0.97, size: 1.8, start: 24, reach: 0.91, y: -1, drift: 4 },
+export function effortTint(levels: ModelControl["options"], index: number, dark: boolean) {
+  const { start, end, fraction } = tintRange(strengthAt(levels, index));
+  const colors = tints[dark ? "dark" : "light"];
+  return mixTint(colors[start], colors[end], fraction);
+}
+
+const stars: Array<{ x: number; y: number; radius: number; opacity: number; phase?: number }> = [
+  { x: 0.094, y: 7.8, radius: 1.05, opacity: 0.73, phase: 0.06 },
+  { x: 0.704, y: 6.7, radius: 1.25, opacity: 0.85, phase: 0.78 },
+  { x: 0.289, y: 18.4, radius: 0.72, opacity: 0.52 },
+  { x: 0.563, y: 16.4, radius: 0.73, opacity: 0.61 },
+  { x: 0.423, y: 13.8, radius: 1.13, opacity: 0.79, phase: 0.34 },
+  { x: 0.904, y: 10.2, radius: 0.92, opacity: 0.75, phase: 0.57 },
+  { x: 0.475, y: 8.6, radius: 0.68, opacity: 0.52 },
+  { x: 0.072, y: 16, radius: 0.55, opacity: 0.44 },
+  { x: 0.646, y: 18.3, radius: 0.76, opacity: 0.55 },
+  { x: 0.819, y: 8.3, radius: 0.59, opacity: 0.49 },
+  { x: 0.038, y: 6.4, radius: 0.65, opacity: 0.53 },
+  { x: 0.116, y: 6, radius: 0.63, opacity: 0.55 },
+  { x: 0.173, y: 14.5, radius: 0.45, opacity: 0.39 },
+  { x: 0.231, y: 8, radius: 0.43, opacity: 0.39 },
+  { x: 0.353, y: 8.7, radius: 0.47, opacity: 0.43 },
+  { x: 0.483, y: 15.3, radius: 0.82, opacity: 0.60 },
+  { x: 0.527, y: 19.2, radius: 0.48, opacity: 0.49 },
+  { x: 0.614, y: 8.6, radius: 0.55, opacity: 0.42 },
+  { x: 0.762, y: 15.2, radius: 0.43, opacity: 0.44 },
+  { x: 0.854, y: 18.5, radius: 0.46, opacity: 0.40 },
+  { x: 0.933, y: 17.2, radius: 0.61, opacity: 0.47 },
 ];
 
-const EffortDust = memo(function EffortDust({ position, strength, width, ahead, tint }: {
-  position: Animated.Value;
-  strength: number;
+const EffortFill = memo(function EffortFill({ width, span, strength, dark, reduceMotion }: {
   width: number;
-  ahead: boolean;
-  tint: string;
+  span: number;
+  strength: number;
+  dark: boolean;
+  reduceMotion: boolean;
+}) {
+  const { start, end, fraction } = tintRange(strength);
+  const colors = railTints[dark ? "dark" : "light"];
+  const [left, glow, right] = colors[start].map((color, i) => mixTint(color, colors[end][i], fraction));
+  const origin = width - inset - span;
+  const count = Math.min(3 + Math.round(strength * 8), Math.round(span / 15));
+  return <><Svg width={width} height={railHeight}>
+    <Defs>
+      <LinearGradient id="effort-fill" x1={`${origin / width * 100}%`} x2={`${(width - inset / 2) / width * 100}%`}
+        y1="58%" y2="46%">
+        <Stop offset="0%" stopColor={left} />
+        <Stop offset="52%" stopColor={glow} />
+        <Stop offset="100%" stopColor={right} />
+      </LinearGradient>
+    </Defs>
+    <Rect width={width} height={railHeight} fill="url(#effort-fill)" />
+    <G fill="#faf5ff">
+      {stars.slice(0, count).map(({ x, y, radius, opacity }) => (
+        <Circle key={x} cx={origin + x * span} cy={y} r={radius * 0.9} opacity={opacity} />
+      ))}
+    </G>
+  </Svg>
+    {!reduceMotion && count > 0 && <EffortTwinkles span={span} origin={origin} count={count} drift={Math.min(24, span * 0.15)} />}
+  </>;
+});
+
+function EffortTwinkles({ span, origin = inset, count = stars.length, drift = 0 }: {
+  span: number; origin?: number; count?: number; drift?: number;
 }) {
   const clock = useRef(new Animated.Value(0)).current;
-  const nodes = useMemo(() => {
-    const reach = Math.min(width * (0.12 + strength * 0.66), 210);
-    const direction = ahead ? 1 : -1;
-    const peakOpacity = 0.23 + strength * 0.23;
-    return particles.slice(0, 3 + Math.round(strength * 13)).map((particle) => {
-      const phase = Animated.modulo(Animated.add(clock, particle.phase), 1);
-      const distance = reach * particle.reach;
-      return {
-        ...particle,
-        translateX: phase.interpolate({
-          inputRange: [0, 0.24, 0.6, 1],
-          outputRange: [0, 0.38, 0.75, 1].map((progress) => direction * (particle.start + progress * distance)),
-        }),
-        translateY: phase.interpolate({ inputRange: [0, 1], outputRange: [0, particle.drift] }),
-        opacity: phase.interpolate({
-          inputRange: [0, 0.14, 0.32, 0.62, 1],
-          outputRange: [0, 0.82, 1, 0.44, 0].map((alpha) => alpha * peakOpacity),
-        }),
-      };
+  const nodes = useMemo(() => stars.slice(0, count).flatMap(({ x, y, radius, phase }) => {
+    if (phase === undefined) return [];
+    const pulse = Animated.modulo(Animated.add(clock, phase), 1);
+    const opacity = pulse.interpolate({
+      inputRange: [0, 0.08, 0.22, 0.39, 0.55, 1],
+      outputRange: [0, 0, 0.82, 0.26, 0, 0],
     });
-  }, [ahead, clock, strength, width]);
+    const translateX = drift ? pulse.interpolate({ inputRange: [0, .55, 1], outputRange: [0, -drift * x, -drift * x] }) : 0;
+    return [{ x, y, radius, opacity, translateX }];
+  }), [clock, count, drift]);
   useEffect(() => {
-    clock.setValue(0);
     const loop = Animated.loop(Animated.timing(clock, {
-      toValue: 1, easing: Easing.linear, duration: 2400 - Math.round(strength * 800), useNativeDriver: true, isInteraction: false,
+      toValue: 1, duration: 5100, easing: Easing.linear, useNativeDriver: true, isInteraction: false,
     }));
     loop.start();
     return () => loop.stop();
-  }, [clock, strength]);
-  return <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ translateX: position }] }]}>
-    {nodes.map(({ y, phase, size, opacity, translateX, translateY }) => <Animated.View key={phase} style={[styles.particle, {
-      left: inset - size / 2, top: (railHeight - size) / 2 + y, width: size, height: size,
-      backgroundColor: tint, opacity, transform: [{ translateX }, { translateY }],
-    }]} />)}
-  </Animated.View>;
+  }, [clock]);
+  return nodes.map(({ x, y, radius, opacity, translateX }) => <Animated.View key={x} style={[styles.star, {
+    left: origin + x * span - radius, top: y - radius, width: radius * 2, height: radius * 2, borderRadius: radius, opacity,
+    transform: [{ translateX }],
+  }]} />);
+}
+
+const EffortSky = memo(function EffortSky({ width, reduceMotion }: { width: number; reduceMotion: boolean }) {
+  const span = Math.max(0, width - inset);
+  return <>
+    <Svg width={width} height={railHeight}>
+      <Defs>
+        <LinearGradient id="effort-sky" x1="0%" x2="100%" y1="0%" y2="0%">
+          <Stop offset="0%" stopColor="#204bde" />
+          <Stop offset="11%" stopColor="#3c52e4" />
+          <Stop offset="23%" stopColor="#6660f8" />
+          <Stop offset="40%" stopColor="#8972ff" />
+          <Stop offset="56%" stopColor="#9968ff" />
+          <Stop offset="69%" stopColor="#9b59fd" />
+          <Stop offset="84%" stopColor="#7b50f2" />
+          <Stop offset="100%" stopColor="#7558f8" />
+        </LinearGradient>
+        <RadialGradient id="effort-blue-glow" cx="4%" cy="-47%" rx="49%" ry="138%">
+          <Stop offset="0%" stopColor="#88bbff" stopOpacity={0.32} />
+          <Stop offset="100%" stopColor="#88bbff" stopOpacity={0} />
+        </RadialGradient>
+        <RadialGradient id="effort-violet-glow" cx="50%" cy="87%" rx="40%" ry="159%">
+          <Stop offset="0%" stopColor="#d6b5ff" stopOpacity={0.35} />
+          <Stop offset="57%" stopColor="#c4abff" stopOpacity={0.20} />
+          <Stop offset="100%" stopColor="#c4abff" stopOpacity={0} />
+        </RadialGradient>
+      </Defs>
+      <Rect x={inset} width={span} height={railHeight} fill="url(#effort-sky)" />
+      <Rect x={inset} width={span} height={railHeight} fill="url(#effort-blue-glow)" />
+      <Rect x={inset} width={span} height={railHeight} fill="url(#effort-violet-glow)" />
+      <G fill="#faf5ff">
+        {stars.map(({ x, y, radius, opacity, phase }) => <G key={x}>
+          {phase !== undefined && <Circle cx={inset + x * span} cy={y} r={radius + 0.85} opacity={0.12} />}
+          <Circle cx={inset + x * span} cy={y} r={radius} opacity={opacity} />
+        </G>)}
+      </G>
+    </Svg>
+    {!reduceMotion && <EffortTwinkles span={span} />}
+  </>;
 });
 
 export function EffortSlider({ control, value, color, onChange }: {
@@ -120,6 +202,7 @@ export function EffortSlider({ control, value, color, onChange }: {
   const position = useRef(new Animated.Value(0)).current;
   const picked = preview ?? index;
   const strength = strengthAt(levels, picked);
+  const highest = strength === 1;
   const tint = effortTint(levels, picked, color.dark);
   const label = controlValueLabel(control, levels[picked]?.value ?? value);
   const adjustable = last > 0 && !control.locked;
@@ -171,13 +254,16 @@ export function EffortSlider({ control, value, color, onChange }: {
       }}>
       <View pointerEvents="none" style={[styles.rail, { backgroundColor: color.chip }]}>
         {width > 0 && <Animated.View style={[styles.fill, { width, backgroundColor: tint, transform: [{ translateX: fillX }] }]}>
-          <Svg width={width} height={railHeight}><Defs><LinearGradient id="tint" x1="0%" x2="100%" y1="0%" y2="0%">
-            <Stop offset="0" stopColor={color.surface} stopOpacity={0.17} /><Stop offset="1" stopColor={color.surface} stopOpacity={0} />
-          </LinearGradient></Defs><Rect width={width} height={railHeight} fill="url(#tint)" /></Svg>
+          {highest ? <EffortSky width={width} reduceMotion={reduceMotion} />
+            : strength > 0 && <EffortFill width={width} span={travel * picked / last} strength={strength} dark={color.dark} reduceMotion={reduceMotion} />}
         </Animated.View>}
-        {!reduceMotion && travel > 0 && strength > 0 &&
-          <EffortDust position={position} strength={strength} width={width} ahead={picked === 0}
-            tint={picked === 0 ? tint : "#faf6ff"} />}
+        {picked === 0 && strength > 0 && travel > 0 && <Svg width={72} height={railHeight} style={StyleSheet.absoluteFill}>
+          <G fill={tint}>
+            <Circle cx={32} cy={8} r={1.05} opacity={0.76} />
+            <Circle cx={48} cy={16.7} r={0.75} opacity={0.67} />
+            <Circle cx={64} cy={6.5} r={0.64} opacity={0.55} />
+          </G>
+        </Svg>}
         <View style={[styles.outline, { borderColor: color.line }]} />
       </View>
       <View style={styles.stops} pointerEvents="none">
@@ -216,7 +302,7 @@ const styles = StyleSheet.create({
   rail: { height: railHeight, borderRadius: railHeight / 2, overflow: "hidden" },
   outline: { ...StyleSheet.absoluteFill, borderWidth: StyleSheet.hairlineWidth, borderRadius: railHeight / 2 },
   fill: { position: "absolute", left: 0, height: railHeight },
-  particle: { position: "absolute", borderRadius: 1 },
+  star: { position: "absolute", backgroundColor: "#fff" },
   stops: { position: "absolute", left: 0, right: 0, height: thumbSize, justifyContent: "center" },
   dot: { position: "absolute", width: 4, height: 4, borderRadius: 2 },
   thumb: { position: "absolute", left: 0, width: thumbSize, height: thumbSize, borderRadius: inset, borderWidth: StyleSheet.hairlineWidth,

@@ -1,7 +1,7 @@
 import type { ConversationProjectResponse, ConversationResponse } from '@deeix/api-contract';
-import { ArrowLeft, Blend, BookOpen, ChevronDown, ChevronRight, Folder, Layers, List, MessageCircleMore, PanelLeft, Plus, Search } from 'lucide-react-native';
+import { ArrowLeft, Blend, BookOpen, ChevronDown, ChevronRight, Folder, FolderArchive, Layers, List, MessageCircleMore, PanelLeft, Plus, Search } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Image, Keyboard, Pressable, SectionList, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Animated, Image, Keyboard, Pressable, ScrollView, SectionList, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { MobileSession } from '../../session/types';
 import { useSessionFeaturePolicy, useSessionProjects } from '../../session/session-data';
@@ -14,7 +14,7 @@ import { requestData } from './chat-web-api';
 import { ConversationActions, type HistoryActions, type HistoryConversation } from './conversation-actions';
 import { ConversationSearch } from './conversation-search';
 import type { ScreenshotMode } from './conversation-screenshot';
-import type { ChatTheme } from './theme';
+import { useChatTheme, type ChatTheme } from './theme';
 import type { ChatDrawerPanel } from './use-chat-drawer';
 
 type Thread = HistoryConversation;
@@ -59,6 +59,8 @@ export function ChatSidebar({ colors, dark, drawer, open, active, session, curre
 }) {
   const insets = useSafeAreaInsets();
   const { height, fontScale } = useWindowDimensions();
+  const { sidebar, mutedSurface } = useChatTheme();
+  const navColors = { ...colors, foreground: sidebar.foreground, bubble: sidebar.accent };
   const fixedCommands = height - insets.top - insets.bottom > 440 * Math.max(1, fontScale);
   const tablet = !drawer;
   const [searchOpen, setSearchOpen] = useState(false);
@@ -205,7 +207,7 @@ export function ChatSidebar({ colors, dark, drawer, open, active, session, curre
   }
 
   const userName = session.user.displayName || session.user.email || '账户';
-  const accountAvatar = <ProfileAvatar session={session} size={29} rounded />;
+  const accountAvatar = <ProfileAvatar session={session} size={28} rounded />;
   const showAccount = () => {
     Keyboard.dismiss();
     if (open) onOpen();
@@ -214,6 +216,7 @@ export function ChatSidebar({ colors, dark, drawer, open, active, session, curre
   const accountMenu = accountOpen && <AccountMenu anchor={accountAnchor} session={session} capabilities={capabilities}
     colors={colors} dark={dark} onClose={() => setAccountOpen(false)} onWorkspace={onWorkspace} onLogout={onLogout} />;
   const select = (item: Thread) => onConversation(item.publicID, projectStore.rows.find((entry) => entry.publicID === item.projectID));
+  const showSearch = () => setSearchOpen(true);
   const searchDialog = active && searchOpen && <ConversationSearch session={session} colors={colors} dark={dark} recent={recent}
     currentID={currentID} onClose={() => setSearchOpen(false)} onSelect={select} />;
   const mainLinks = [
@@ -223,26 +226,29 @@ export function ChatSidebar({ colors, dark, drawer, open, active, session, curre
     { icon: Blend, label: '指令库', path: workspaceRoutes.library },
   ];
   const commands = !selectedProjectID ? (
-    <View style={fixedCommands ? styles.commandsArea : undefined}>
-      <View style={styles.commands}>
-        <MenuRow colors={colors} icon={Plus} label="新对话" onPress={onNew} />
-        <MenuRow colors={colors} icon={Search} label="搜索" onPress={() => setSearchOpen(true)} />
+    <View style={[styles.commandsArea, fixedCommands && styles.gutter]}>
+      <View style={styles.menuGroup}>
+        <MenuRow colors={navColors} sidebar="navigation" icon={Plus} iconBackground={mutedSurface} label="新对话" onPress={onNew} />
+        {tablet && <MenuRow colors={navColors} sidebar="navigation" icon={Search} label="搜索" onPress={showSearch} />}
       </View>
-      <View style={styles.commands}>
-        {mainLinks.map(({ icon, label, path }) => <MenuRow key={path} colors={colors} icon={icon} label={label} onPress={() => onWorkspace(path)} />)}
+      <View style={styles.menuGroup}>
+        {mainLinks.map(({ icon, label, path }) => <MenuRow key={path} colors={navColors} sidebar="navigation" icon={icon}
+          label={label} onPress={() => onWorkspace(path)} />)}
       </View>
     </View>
   ) : null;
   if (drawer ? !drawer.visible : !open) return tablet ? <>
     <View style={[styles.rail, { backgroundColor: colors.surface, borderRightColor: colors.border, paddingTop: insets.top + 6, paddingBottom: insets.bottom }]}>
-      <IconButton colors={colors} icon={PanelLeft} label="展开侧边栏" onPress={() => { navigate(); onOpen(); }} />
-      <View style={styles.railGroup}>
-        <IconButton colors={colors} icon={Plus} label="新对话" onPress={onNew} />
-        <IconButton colors={colors} icon={Search} label="搜索" onPress={() => setSearchOpen(true)} />
-      </View>
-      <View style={styles.railGroup}>
-        {mainLinks.map(({ icon, label, path }) => <IconButton key={path} colors={colors} icon={icon} label={label} onPress={() => onWorkspace(path)} />)}
-      </View>
+      <ScrollView style={styles.railBody} contentContainerStyle={styles.railItems} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        <IconButton colors={navColors} icon={PanelLeft} label="展开侧边栏" onPress={() => { navigate(); onOpen(); }} />
+        <View style={styles.menuGroup}>
+          <IconButton colors={navColors} icon={Plus} label="新对话" onPress={onNew} />
+          <IconButton colors={navColors} icon={Search} label="搜索" onPress={showSearch} />
+        </View>
+        <View style={styles.menuGroup}>
+          {mainLinks.map(({ icon, label, path }) => <IconButton key={path} colors={navColors} icon={icon} label={label} onPress={() => onWorkspace(path)} />)}
+        </View>
+      </ScrollView>
       <Pressable ref={accountAnchor} collapsable={false} accessibilityRole="button" accessibilityLabel={userName}
         accessibilityState={{ expanded: accountOpen }} onPress={showAccount} style={styles.railAccount}>{accountAvatar}</Pressable>
     </View>
@@ -254,28 +260,34 @@ export function ChatSidebar({ colors, dark, drawer, open, active, session, curre
   return <>
     <Animated.View pointerEvents={interactive ? 'auto' : 'none'} accessibilityViewIsModal={drawer?.interactive}
       accessibilityElementsHidden={!interactive} importantForAccessibility={interactive ? 'auto' : 'no-hide-descendants'}
+      onAccessibilityEscape={drawer ? onClose : undefined}
       style={[styles.panel, {
         width: drawer?.width ?? 274, backgroundColor: colors.surface, borderRightColor: colors.border,
         paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: drawer ? insets.left : 0,
       }, drawer && [styles.drawer, { transform: [{ translateX: drawer.translateX }] }]]}>
       <View style={styles.header}>
-        {selectedProjectID && <IconButton icon={ArrowLeft} label="返回" colors={colors} size={38} onPress={() => navigate()} />}
+        {selectedProjectID && <IconButton icon={ArrowLeft} label="返回" colors={navColors} size={32} iconSize={16}
+          hitSlop={6} style={styles.headerAction} onPress={() => navigate()} />}
         {!selectedProjectID ? (
           <View accessible accessibilityRole="header" accessibilityLabel="DEEIX" style={styles.heading}>
-            <Image source={require('../../../assets/login-logo.png')} accessible={false} resizeMode="contain" style={[styles.wordmark, { tintColor: colors.foreground }]} />
+            <Image source={require('../../../assets/login-logo.png')} accessible={false} resizeMode="contain" style={[styles.wordmark, { tintColor: navColors.foreground }]} />
           </View>
-        ) : <Text accessibilityRole="header" numberOfLines={1} style={[styles.heading, { color: colors.foreground }]}>{project?.name || '项目'}</Text>}
-        <IconButton icon={PanelLeft} label={tablet ? '收起侧边栏' : '关闭侧边栏'} colors={colors} size={40} onPress={onClose} />
+        ) : <Text accessibilityRole="header" numberOfLines={1} style={[styles.heading, { color: navColors.foreground }]}>{project?.name || '项目'}</Text>}
+        <IconButton icon={tablet ? PanelLeft : Search} label={tablet ? '收起侧边栏' : '搜索'} colors={navColors}
+          color={navColors.foreground} size={32} iconSize={18} hitSlop={6} style={styles.headerAction} onPress={tablet ? onClose : showSearch} />
       </View>
       {fixedCommands && commands}
-      <SectionList sections={sections} style={styles.body} keyboardShouldPersistTaps="handled" stickySectionHeadersEnabled={false}
+      <SectionList sections={sections} style={styles.body} contentContainerStyle={styles.gutter}
+        keyboardShouldPersistTaps="handled" stickySectionHeadersEnabled={false}
         key={selectedProjectID ?? 'home'}
         keyExtractor={(row) => 'item' in row ? row.item.publicID : row.kind + row.label} onEndReached={loadMore} onEndReachedThreshold={0.55}
         initialNumToRender={20} windowSize={7}
+        ItemSeparatorComponent={() => <View style={styles.rowGap} />}
         ListHeaderComponent={project ? (
-          <View>
-            <MenuRow colors={colors} icon={Plus} label="项目内新对话" onPress={() => onProjectChat(project)} />
-            <MenuRow colors={colors} icon={Folder} label="管理项目"
+          <View style={[styles.sectionSpacing, styles.menuGroup]}>
+            <MenuRow colors={navColors} sidebar="navigation" icon={Plus} iconBackground={mutedSurface}
+              label="项目内新对话" onPress={() => onProjectChat(project)} />
+            <MenuRow colors={navColors} sidebar="navigation" icon={Folder} label="管理项目"
               onPress={() => onWorkspace(`${workspaceRoutes.projects}?project=${encodeURIComponent(project.publicID)}`)} />
           </View>
         ) : fixedCommands ? null : commands}
@@ -284,21 +296,32 @@ export function ChatSidebar({ colors, dark, drawer, open, active, session, curre
             <Pressable accessibilityRole="button" accessibilityState={{ expanded: !collapsed[section.id] }}
               onPress={() => setCollapsed((old) => ({ ...old, [section.id]: !old[section.id] }))}
               style={styles.sectionTitle}>
-              <Text style={{ color: colors.muted, fontSize: 13, fontWeight: '500' }}>{section.title}</Text>
-              {collapsed[section.id] ? <ChevronRight size={13} color={colors.muted} /> : <ChevronDown size={13} color={colors.muted} />}
+              {({ pressed }) => {
+                const Chevron = collapsed[section.id] ? ChevronRight : ChevronDown;
+                const tint = pressed ? navColors.foreground : navColors.muted;
+                return <>
+                  <Text style={[styles.sectionLabel, { color: tint }]}>{section.title}</Text>
+                  <Chevron size={12} strokeWidth={1.5} color={tint} accessible={false} />
+                </>;
+              }}
             </Pressable>
-            {section.id === 'projects' && <IconButton colors={colors} icon={Plus} label="新建项目"
-              size={34} onPress={() => onWorkspace(workspaceRoutes.projects + '?create=true')} />}
+            {section.id === 'projects' && <IconButton colors={navColors} icon={Plus} label="新建项目"
+              size={28} iconSize={14} hitSlop={2} style={styles.headerAction} onPress={() => onWorkspace(workspaceRoutes.projects + '?create=true')} />}
           </View>
         ) : null}
-        renderItem={({ item: row }) => {
-          if (row.kind === 'project') return <MenuRow colors={colors} icon={Folder} label={row.item.name} onPress={() => navigate(row.item)}
-            tail={<ChevronRight size={15} color={colors.muted} />} />;
-          if (row.kind === 'thread') return <ConversationRow item={row.item} current={row.item.publicID === currentID} colors={colors}
+        renderSectionFooter={({ section }) => section.title ? <View style={styles.sectionEnd} /> : null}
+        renderItem={({ item: row, index, section }) => {
+          if (row.kind === 'project') return <MenuRow colors={navColors} sidebar="navigation" icon={FolderArchive} label={row.item.name}
+            onPress={() => navigate(row.item)} tail={<ChevronRight size={14} color={navColors.muted} accessible={false} />} />;
+          if (row.kind === 'thread') return <ConversationRow item={row.item} current={row.item.publicID === currentID}
+            colors={navColors} activeColor={sidebar.accentForeground}
             onOpen={select} onActions={showActions} recordAnchor={recordAnchor} />;
-          if (row.kind === 'all-starred') return <MenuRow colors={colors} icon={List} label={row.label} onPress={() => onWorkspace(allStarred)} />;
-          if (row.kind === 'manage-projects') return <MenuRow colors={colors} icon={Folder} label={row.label} onPress={() => onWorkspace(workspaceRoutes.projects)} />;
-          return <Text accessibilityRole={row.kind === 'group' ? 'header' : undefined} style={[styles.empty, { color: colors.subtle }]}>{row.label}</Text>;
+          if (row.kind === 'all-starred') return <MenuRow colors={navColors} sidebar="secondary" icon={List} label={row.label} onPress={() => onWorkspace(allStarred)} />;
+          if (row.kind === 'manage-projects') return <MenuRow colors={navColors} sidebar="secondary" icon={Folder}
+            label={row.label} onPress={() => onWorkspace(workspaceRoutes.projects)} />;
+          if (row.kind === 'group') return <Text accessibilityRole="header"
+            style={[styles.dateGroup, index > 0 && styles.laterDateGroup, { color: navColors.subtle }]}>{row.label}</Text>;
+          return <Text style={[styles.empty, section.id === 'projects' && styles.projectsEmpty, { color: navColors.subtle }]}>{row.label}</Text>;
         }}
         ListFooterComponent={selectedProjectID && requestState === 'error'
           ? <TextButton colors={colors} label="重试" onPress={() => setProjectAttempt((n) => n + 1)} />
@@ -324,8 +347,8 @@ export function ChatSidebar({ colors, dark, drawer, open, active, session, curre
   </>;
 }
 
-function ConversationRow({ item, current, colors, onOpen, onActions, recordAnchor }: {
-  item: Thread; current: boolean; colors: ChatTheme; onOpen: (item: Thread) => void; onActions: (target: Thread) => void;
+function ConversationRow({ item, current, colors, activeColor, onOpen, onActions, recordAnchor }: {
+  item: Thread; current: boolean; colors: ChatTheme; activeColor: string; onOpen: (item: Thread) => void; onActions: (target: Thread) => void;
   recordAnchor: (id: string, node: View | null) => void;
 }) {
   const anchor = useCallback((node: View | null) => recordAnchor(item.publicID, node), [item.publicID, recordAnchor]);
@@ -335,27 +358,39 @@ function ConversationRow({ item, current, colors, onOpen, onActions, recordAncho
     onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === 'conversationMenu') showActions(); }}
     onPress={() => onOpen(item)} onLongPress={showActions} delayLongPress={430}
     style={({ pressed }) => [styles.threadButton, { backgroundColor: pressed || current ? colors.bubble : 'transparent' }]}>
-    <Text numberOfLines={1} style={{ color: colors.foreground, fontWeight: current ? '600' : '400', fontSize: 14 }}>{item.title || '新对话'}</Text>
+    {({ pressed }) => <Text numberOfLines={1}
+      style={[styles.threadTitle, { color: current || pressed ? activeColor : colors.foreground }]}>{item.title || '新对话'}</Text>}
   </Pressable>;
 }
 
 const styles = StyleSheet.create({
   panel: { flexGrow: 0, flexShrink: 0, minHeight: 0, height: '100%', borderRightWidth: StyleSheet.hairlineWidth },
   drawer: { position: 'absolute', top: 0, left: 0, zIndex: 2 },
-  header: { flexDirection: 'row', alignItems: 'center', minHeight: 53, paddingLeft: 15, paddingRight: 8 },
+  header: { flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingStart: 16, paddingEnd: 8, paddingVertical: 8 },
+  headerAction: { borderRadius: 6 },
   heading: { flex: 1, fontSize: 17, fontWeight: '600' },
-  wordmark: { width: 66, height: 24 },
-  body: { flex: 1, paddingHorizontal: 9 },
-  commandsArea: { paddingHorizontal: 9 },
-  commands: { marginBottom: 8 },
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', marginTop: 7 },
-  sectionTitle: { flex: 1, minHeight: 34, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 9, gap: 4 },
-  empty: { fontSize: 12, paddingHorizontal: 9, paddingVertical: 5 },
-  threadButton: { minHeight: 42, justifyContent: 'center', paddingHorizontal: 9, borderRadius: 8 },
+  wordmark: { width: 64, height: 20 },
+  body: { flex: 1, minHeight: 0 },
+  gutter: { paddingHorizontal: 8 },
+  commandsArea: { gap: 16, paddingVertical: 8 },
+  menuGroup: { gap: 2 },
+  rowGap: { height: 2 },
+  sectionSpacing: { paddingVertical: 8 },
+  sectionHeader: { flexDirection: 'row', alignItems: 'center', paddingTop: 8 },
+  sectionTitle: { flex: 1, minHeight: 32, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, gap: 4 },
+  sectionLabel: { flexShrink: 1, fontSize: 12, lineHeight: 16, fontWeight: '500', includeFontPadding: false },
+  sectionEnd: { height: 8 },
+  empty: { fontSize: 12, lineHeight: 16, paddingHorizontal: 8, paddingVertical: 8, includeFontPadding: false },
+  projectsEmpty: { paddingVertical: 4 },
+  dateGroup: { fontSize: 11, lineHeight: 16, fontWeight: '500', paddingHorizontal: 8, paddingBottom: 2, includeFontPadding: false },
+  laterDateGroup: { paddingTop: 12 },
+  threadButton: { minHeight: 32, justifyContent: 'center', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 },
+  threadTitle: { fontSize: 14, lineHeight: 20, includeFontPadding: false },
   footer: { borderTopWidth: StyleSheet.hairlineWidth, marginHorizontal: 9, paddingVertical: 4 },
   account: { flexDirection: 'row', alignItems: 'center', minHeight: 49, paddingHorizontal: 8, gap: 9, borderRadius: 8 },
   loading: { marginVertical: 10 },
-  rail: { width: 53, alignItems: 'center', gap: 9, paddingTop: 6, borderRightWidth: StyleSheet.hairlineWidth },
-  railGroup: { gap: 2 },
-  railAccount: { marginTop: 'auto', width: 43, height: 47, alignItems: 'center', justifyContent: 'center' },
+  rail: { width: 53, alignItems: 'center', gap: 9, borderRightWidth: StyleSheet.hairlineWidth },
+  railBody: { flex: 1, minHeight: 0, alignSelf: 'stretch' },
+  railItems: { alignItems: 'center', gap: 9 },
+  railAccount: { width: 43, height: 47, alignItems: 'center', justifyContent: 'center' },
 });

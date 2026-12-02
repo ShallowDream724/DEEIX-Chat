@@ -20,6 +20,7 @@
   "actions": {
     "importPricing": "Import",
     "exportPricing": "Export",
+    "pricingFileActions": "Pricing file actions",
     "editPlan": "Edit plan",
     "editPricing": "Edit pricing",
     "editRedemptionCode": "Edit redemption code"

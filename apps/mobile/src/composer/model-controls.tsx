@@ -6,12 +6,13 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Image, Platform, Pressable, ScrollView, StyleSheet,
-  Switch, Text, TextInput, useWindowDimensions, View,
+  Text, TextInput, useWindowDimensions, View,
 } from "react-native";
 import { SvgUri } from "react-native-svg";
 import { EffortSlider, effortTint } from "./effort-slider";
 import { ModelPopover } from "./model-popover";
 import { ModelPrice } from "./model-price";
+import { SwitchIndicator } from "../theme/mobile-switch";
 import type { MobileSession } from "../session/types";
 import type { ComposerModel, ControlSelections, ControlValue } from "./composer-contract";
 import {
@@ -127,7 +128,8 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
   };
   const close = () => onPanel(null);
   const pillStyle = { borderColor: palette.line, backgroundColor: palette.surface };
-  const panelWidth = panel?.kind === "overview" ? 288 : panel?.kind === "advanced" ? 430 : 360;
+  const browsingModels = panel?.kind === "models" || panel?.kind === "groups" || panel?.kind === "group" || panel?.kind === "price";
+  const panelWidth = browsingModels ? 360 : 288;
   const panelTitle = panel?.kind === "group" ? selectedGroup?.label : panel?.kind === "control" ? selectedParameter?.label
     : panel?.kind === "price" && priceModel ? modelDisplayName(priceModel) : panel?.kind === "groups" ? "全部模型"
     : panel?.kind === "params" ? "对话参数" : panel?.kind === "advanced" ? "高级 JSON" : "选择模型";
@@ -281,18 +283,15 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
                     const pinned = pinIDs.has(parameter.id);
                     return (
                       <View key={parameter.id} style={styles.paramRow}>
-                        <ControlIcon name={parameter.icon} color={palette.quiet} />
-                        <Text style={[styles.rowLabel, styles.normalLabel, { color: palette.ink }]} numberOfLines={2}>{parameter.label}</Text>
-                        {toggle ? (
-                          <Switch accessibilityLabel={parameter.label} value={usedParams(parameter)} disabled={locked}
-                            onValueChange={() => operate(parameter)} trackColor={{ false: palette.edge, true: palette.active }}
-                            thumbColor={palette.inverse} />
-                        ) : (
-                          <Pressable accessibilityRole="button" accessibilityLabel={`${parameter.label}，${parameter.control ? controlValueLabel(parameter.control, value) : ""}`}
-                            onPress={() => operate(parameter)} disabled={locked} style={styles.valueButton}>
-                            <Text numberOfLines={1} style={[styles.normalLabel, { color: palette.quiet }]}>{parameter.control ? controlValueLabel(parameter.control, value) : ""}</Text>
-                          </Pressable>
-                        )}
+                        <Pressable accessibilityRole={toggle ? "switch" : "button"}
+                          accessibilityLabel={toggle ? parameter.label : `${parameter.label}，${parameter.control ? controlValueLabel(parameter.control, value) : ""}`}
+                          accessibilityState={{ disabled: locked, checked: toggle ? usedParams(parameter) : undefined }}
+                          onPress={() => operate(parameter)} disabled={locked} style={[styles.parameterAction, locked && { opacity: .5 }]}>
+                          <ControlIcon name={parameter.icon} color={toggle && usedParams(parameter) ? palette.active : palette.quiet} />
+                          <Text style={[styles.rowLabel, styles.normalLabel, { color: palette.ink }]} numberOfLines={2}>{parameter.label}</Text>
+                          {toggle ? <SwitchIndicator small value={usedParams(parameter)} /> :
+                            <Text numberOfLines={2} style={[styles.parameterValue, styles.normalLabel, { color: palette.quiet }]}>{parameter.control ? controlValueLabel(parameter.control, value) : ""}</Text>}
+                        </Pressable>
                         <Pressable accessibilityRole="button" accessibilityLabel={`${pinned ? "取消固定" : "固定"}${parameter.label}`}
                           accessibilityState={{ selected: pinned }}
                           onPress={() => onPin(parameter.id, pinned ? "menu" : "toolbar")} style={styles.pinButton}>
@@ -408,7 +407,8 @@ const styles = StyleSheet.create({
   sectionLabel: { fontSize: 11, includeFontPadding: false, marginTop: 9, marginBottom: 4, marginHorizontal: 8 },
   paramRow: { minHeight: 36, flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 8 },
   pinButton: { minWidth: 36, minHeight: 36, justifyContent: "center", alignItems: "center" },
-  valueButton: { minHeight: 36, maxWidth: 100, justifyContent: "center", paddingHorizontal: 4 },
+  parameterAction: { flex: 1, minWidth: 0, minHeight: 36, flexDirection: "row", alignItems: "center", gap: 8 },
+  parameterValue: { maxWidth: "46%", textAlign: "right" },
   advancedRow: { minHeight: 32 },
   numeric: { padding: 8, gap: 8 },
   numberInput: { flex: 1, borderWidth: 1, borderRadius: 7, textAlign: "center", minHeight: 40 },

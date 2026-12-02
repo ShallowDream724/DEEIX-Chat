@@ -6,6 +6,7 @@ import { IconButton } from "../../chat/ui/controls";
 import type { MobileSession } from "../../session/types";
 import { SettingDialog, SettingInput, SettingSwitch, SettingsLocale } from "../../settings/controls";
 import { useMobileTheme } from "../../theme/mobile-theme";
+import { SwitchIndicator } from "../../theme/mobile-switch";
 import { ResourcePageAction, ResourcePageHeader, ResourceSearch, ResourceTabs } from "./resource-page";
 import { CollectionState, ResourceEmpty, ResourceText, resourceQuery, resourceRequest, useCollection, useResourceAction, type Page } from "./resource-ui";
 
@@ -76,9 +77,7 @@ function LibraryCard({ item, kind, wide, busy, english, onOpen, onDelete, onTogg
       <Pressable accessibilityRole="switch" accessibilityState={{ checked: item.enabled, disabled: busy }} accessibilityLabel={label}
         disabled={busy} onPress={() => onToggle(!item.enabled)}
         style={({ pressed }) => [styles.switch, { opacity: pressed ? .75 : 1 }]}>
-        <View style={[styles.track, { backgroundColor: item.enabled ? colors.foreground : colors.border }]}>
-          <View style={[styles.thumb, { backgroundColor: colors.background, alignSelf: item.enabled ? "flex-end" : "flex-start" }]} />
-        </View>
+        <SwitchIndicator value={item.enabled} />
       </Pressable>
     </View>}
   </View>;
@@ -275,8 +274,6 @@ const styles = StyleSheet.create({
   badge: { fontSize: 10, borderRadius: 4, paddingHorizontal: 5, paddingVertical: 2 },
   cardTools: { flexDirection: "row", alignItems: "center", marginRight: 3 },
   switch: { minWidth: 40, minHeight: 42, alignItems: "center", justifyContent: "center" },
-  track: { width: 28, height: 16, borderRadius: 8, padding: 2 },
-  thumb: { width: 12, height: 12, borderRadius: 6 },
   nameField: { gap: 5 },
   nameLabel: { fontSize: 14, fontWeight: "500" },
   nameInput: { minHeight: 42, flexDirection: "row", alignItems: "center", gap: 5, borderWidth: 1, borderRadius: 8, paddingHorizontal: 12 },

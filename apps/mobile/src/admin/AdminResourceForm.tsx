@@ -1,6 +1,6 @@
-import { useCallback, useState, type ReactNode } from 'react';
+import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { Check, ChevronDown, ChevronRight } from 'lucide-react-native';
+import { Check, ChevronDown, ChevronRight, ChevronUp } from 'lucide-react-native';
 import { readData, type SessionHost } from '../session/host';
 import { useSettingsResource } from '../settings/api';
 import {
@@ -8,13 +8,15 @@ import {
   SettingItem, SettingNote, SettingPicker, SettingSwitch, useSettingAction, useSettingsText,
 } from '../settings/controls';
 import { useMobileTheme } from '../theme/mobile-theme';
-import { colorOpacity, SettingsField, SettingsTextInput } from '../settings/settings-layout';
+import { colorOpacity, SettingsButton, SettingsField, SettingsTextInput } from '../settings/settings-layout';
 import { AdminAction } from './AdminPageControls';
-import { AdminEditorOverlay } from './AdminEditorOverlay';
+import { AdminEditorOverlay, type AdminEditorOverlayHandle } from './AdminEditorOverlay';
+import { AdminModelFormField, followVendorGroup, unknownVendor, useAdminModelPresentation } from './AdminModelFormFields';
+import { AdminModelPermissionGroups, saveAdminModelPermissionGroups, useAdminModelPermissionGroups } from './AdminModelPermissionGroups';
 import { AdminUserAvatar } from './AdminUserAvatar';
-import { formPresentation } from './admin-form-presentation';
+import { formPresentation, isModelEditorPath, modelEditorWidth } from './admin-form-presentation';
 import { modelPricePath, priceNumericFields } from './admin-model-prices';
-import { AdminStructuredField, supportsStructuredField } from './AdminStructuredFields';
+import { AdminModelCapabilities, AdminStructuredField, supportsStructuredField } from './AdminStructuredFields';
 import {
   type AdminDraft, type DraftValue, buildBody, choiceLabel, createDraft, dateTimeField, fieldChoices,
   asRows, fieldLabel, isRow, longField, parseChoices, redactedHeader, responseRows, secretField, upstreamKeysField, withQuery,
@@ -29,48 +31,97 @@ export async function adminRequest(session: SessionHost, path: string, method = 
   return path === '/version' && response.ok ? response.json() as Promise<unknown> : readData<unknown>(response);
 }
 
-type AdditionalFormSection = { id: string; title: string; content: ReactNode; initiallyOpen?: boolean };
+type AdditionalFormSection = { id: string; title: string; content: ReactNode; action?: ReactNode; initiallyOpen?: boolean };
 type AdminResourceFormProps = {
   session: SessionHost; form: FormSpec; row: AdminRow; path: string; prefill?: string; title: string;
-  existing: boolean; confirm?: boolean; onSubmit?: (body: AdminRow) => Promise<unknown>; onSaved: (result: unknown) => void; onClose: () => void;
+  existing: boolean; confirm?: boolean; onSubmit?: (body: AdminRow, modelGroupIDs?: number[]) => Promise<unknown>;
+  onSaved: (result: unknown) => void; onClose: () => void;
   additionalSections?: readonly AdditionalFormSection[];
   submitLabel?: string;
   onRelationLabel?: (field: string, title?: string) => void;
+  modelPermissionGroups?: boolean;
+  modelRouteProtocols?: readonly string[];
+  onModelPartiallySaved?: () => void;
 };
 
 export function AdminResourceForm(props: AdminResourceFormProps) {
-  const { session, row, prefill, title, onClose } = props;
+  const { session, row, prefill, form, existing, onClose } = props;
+  const t = useSettingsText();
+  const model = isModelEditorPath(form.path);
+  const title = model ? existing ? t('编辑模型', 'Edit model') : t('新建模型', 'Create model') : props.title;
   const load = useCallback((signal: AbortSignal) => prefill ? adminRequest(session, prefill, 'GET', undefined, signal) : Promise.resolve(row),
     [prefill, row, session]);
   const details = useSettingsResource(load, Boolean(prefill));
   const completeRow = prefill ? details.value : row;
   return isRow(completeRow)
-    ? <FormFields {...props} row={completeRow} />
-    : <AdminEditorOverlay title={title} onClose={onClose}><ResourceState error={details.error} retry={details.retry} /></AdminEditorOverlay>;
+    ? <FormFields {...props} title={title} row={completeRow} />
+    : <AdminEditorOverlay title={title} onClose={onClose} side={model} width={model ? modelEditorWidth : undefined}>
+      <ResourceState error={details.error} retry={details.retry} />
+    </AdminEditorOverlay>;
 }
 
 function FormFields({ session, form, row, path, existing, confirm, title, onSubmit, onSaved, onClose, additionalSections,
-  submitLabel, onRelationLabel }: AdminResourceFormProps) {
+  submitLabel, onRelationLabel, modelPermissionGroups, modelRouteProtocols, onModelPartiallySaved }: AdminResourceFormProps) {
   const t = useSettingsText();
   const { width } = useWindowDimensions();
   const { colors, mutedSurface } = useMobileTheme();
-  const [original] = useState(() => createDraft(form, row));
+  const model = isModelEditorPath(form.path);
+  const modelID = model && existing && typeof row.id === 'number' ? row.id : undefined;
+  const editGroups = model && modelPermissionGroups === true && (!existing || modelID !== undefined);
+  const groups = useAdminModelPermissionGroups(session, modelID, editGroups);
+  const [original, setOriginal] = useState(() => {
+    const initial = createDraft(form, row);
+    if (!model) return initial;
+    return {
+      ...initial,
+      vendor: initial.vendor || unknownVendor, status: initial.status || 'active', accessScope: initial.accessScope || 'public',
+      cbPolicyMode: initial.cbPolicyMode || 'default', cbFailureThreshold: initial.cbFailureThreshold || '0',
+      cbDurationMin: initial.cbDurationMin || '0', cbWindowMin: initial.cbWindowMin || '0',
+    };
+  });
   const [draft, setDraft] = useState<AdminDraft>(original);
+  const [iconUploading, setIconUploading] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const presentation = useAdminModelPresentation(session, row, String(draft.vendor ?? ''), model);
+  const overlay = useRef<AdminEditorOverlayHandle>(null);
   const state = useSettingAction();
   const priceMode = form.path === modelPricePath ? String(draft.pricingMode || 'token') : undefined;
-  const canSave = !state.busy && (!existing || JSON.stringify(draft) !== JSON.stringify(original));
+  const draftChanged = JSON.stringify(draft) !== JSON.stringify(original);
+  const busy = state.busy || iconUploading || submitted;
+  const canSave = !busy && (model || !existing || draftChanged);
 
   function save() {
     void state.run(async () => {
-      const values = priceMode ? { ...draft } : draft;
+      const values = priceMode || model ? { ...draft } : draft;
       if (priceMode) {
         for (const [field, mode] of Object.entries(priceNumericFields)) if (mode !== priceMode) values[field] = '0';
         if (priceMode !== 'token') values.imagePricingJSON = '';
         if (priceMode !== 'tiered') values.tieredPricingJSON = '';
       }
+      if (model && !existing && values.displayGroupID === followVendorGroup) values.displayGroupID = '';
       const body = buildBody(form, values, original, existing, t);
-      const result = onSubmit ? await onSubmit(body) : await adminRequest(session, path, form.method, body);
-      onSaved(result);
+      const saveBase = !model || !existing || draftChanged;
+      const result = saveBase
+        ? onSubmit
+          ? await onSubmit(body, model && !existing && editGroups ? groups.groupIDs : undefined)
+          : await adminRequest(session, path, form.method, body)
+        : undefined;
+      if (editGroups && modelID !== undefined && groups.changed) {
+        if (saveBase) setOriginal(draft);
+        try {
+          groups.onSaved(await saveAdminModelPermissionGroups(session, modelID, groups.groupIDs));
+        } catch (error) {
+          if (saveBase) onModelPartiallySaved?.();
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new Error((saveBase
+            ? t('模型已保存，权限组未保存。', 'The model was saved. Permission groups could not be saved.')
+            : t('权限组保存失败。', 'Failed to save permission groups.')) + ' ' + detail);
+        }
+      }
+      if (model && overlay.current) {
+        setSubmitted(true);
+        overlay.current.close(() => onSaved(result));
+      } else onSaved(result);
     });
   }
 
@@ -87,17 +138,23 @@ function FormFields({ session, form, row, path, existing, confirm, title, onSubm
     ? { ...field, choices: field.choices?.filter((value) => value !== 'duration') } : field);
   const { rows, sections, sheetWidth, dialogWidth } = formPresentation(form.path, fields);
   const [expanded, setExpanded] = useState(() => new Set([
-    ...(form.path.startsWith('/admin/llm/models') ? ['Capabilities'] : []),
+    ...(model ? ['Model capabilities'] : []),
     ...(additionalSections?.filter((section) => section.initiallyOpen).map((section) => section.id) ?? []),
   ]));
   const border = colorOpacity(colors.border, .6);
-  const footer = <>
+  const submit = () => confirm ? confirmSetting(title, t('提交本次操作？', 'Submit this action?'), {
+    cancel: t('取消', 'Cancel'), confirm: t('确认', 'Confirm'),
+  }, save) : save();
+  const footer = model ? <>
+      <SettingsButton label={t('取消', 'Cancel')} variant="ghost" disabled={busy}
+        onPress={() => overlay.current?.close()} />
+      <SettingsButton label={busy ? t('保存中…', 'Saving…') : submitLabel ?? t('保存', 'Save')}
+        variant="primary" disabled={!canSave} onPress={submit} />
+    </> : <>
       <AdminAction label={t('取消', 'Cancel')} outline={Boolean(sections)} disabled={state.busy} onPress={onClose} />
       <AdminAction label={submitLabel ?? (existing || form.path.startsWith('/admin/llm/models') ? t('保存', 'Save')
         : sections ? t('创建', 'Create') : t('提交', 'Submit'))} primary disabled={!canSave}
-        onPress={() => confirm ? confirmSetting(title, t('提交本次操作？', 'Submit this action?'), {
-          cancel: t('取消', 'Cancel'), confirm: t('确认', 'Confirm'),
-        }, save) : save()} />
+        onPress={submit} />
   </>;
   function renderRows(rows: readonly FieldShape[][], showAvatar = false) {
     return rows.map((fields, index) => {
@@ -107,10 +164,8 @@ function FormFields({ session, form, row, path, existing, confirm, title, onSubm
         {avatar && <AdminUserAvatar origin={session.origin} publicID={typeof row.publicID === 'string' ? row.publicID : undefined}
           username={String(draft.username || row.username || '')} displayName={String(draft.displayName ?? '')} disabled={state.busy}
           value={String(draft.avatarURL ?? '')} onChange={(value) => setDraft((previous) => ({ ...previous, avatarURL: value }))} />}
-        {fields.map((field) => <View key={field.name} style={rowLayout ? styles.fieldColumn : undefined}>
-        <FieldInput field={field} value={draft[field.name]} session={session}
-          relation={form.relations?.[field.name]} row={row} draft={draft} disabled={state.busy}
-          onChange={(value, selectedTitle) => {
+        {fields.map((field) => {
+          const onChange = (value: DraftValue, selectedTitle?: string) => {
             if (form.relations?.[field.name]) onRelationLabel?.(field.name, selectedTitle);
             if (field.name === 'upstreamID' && draft.upstreamID !== value) onRelationLabel?.('upstreamModelID', undefined);
             setDraft((previous) => ({
@@ -119,39 +174,77 @@ function FormFields({ session, form, row, path, existing, confirm, title, onSubm
               ...(field.name === 'clearAPIKey' && value ? { apiKey: '' } : {}),
               ...(field.name === 'apiKey' && value ? { clearAPIKey: false } : {}),
             }));
-          }} />
-        </View>)}
+          };
+          const value = draft[field.name];
+          if (model) {
+            if (field.name === 'capabilitiesJSON') return <AdminModelCapabilities key={field.name} session={session}
+              value={String(value ?? '')} resourceDraft={draft} resourceRow={row} routeProtocols={modelRouteProtocols}
+              disabled={busy} onChange={onChange} />;
+            return <AdminModelFormField key={field.name} field={field} value={String(value ?? '')} session={session}
+              presentation={presentation} disabled={busy} onChange={onChange} onIconUploadingChange={setIconUploading} />;
+          }
+          return <View key={field.name} style={rowLayout ? styles.fieldColumn : undefined}>
+            <FieldInput field={field} value={value} session={session}
+              relation={form.relations?.[field.name]} row={row} draft={draft} disabled={state.busy} onChange={onChange} />
+          </View>;
+        })}
       </View>;
     });
   }
 
-  const visibleSections = [
-    ...(sections ?? []).map(({ label, rows }) => ({ id: label[1], title: t(...label), content: () => renderRows(rows) })),
-    ...(additionalSections ?? []).map(({ id, title, content }) => ({ id, title, content: () => content })),
+  const visibleSections: { id: string; title: string; content: () => ReactNode; action?: ReactNode }[] = [
+    ...(sections ?? []).map(({ label, rows }) => ({
+      id: label[1], title: t(...label), content: () => {
+        if (model && label[1] === 'Model circuit breaker') return <>
+          <Text style={[styles.circuitNote, { color: colors.muted }]}>
+            {t('为当前模型的各上游来源配置熔断规则。自动熔断开启后生效；各来源独立统计失败并执行熔断，参数为 0 时继承系统默认值。',
+              "Configure circuit-breaker rules for this model's upstream sources. Rules apply when automatic circuit breaking is enabled. Failures and circuit state are tracked independently per source, and 0 inherits the system default.")}
+          </Text>
+          {renderRows(rows)}
+        </>;
+        if (model && editGroups && label[1] === 'Other information') return <>
+          {renderRows(rows.filter((row) => row[0].name === 'accessScope'))}
+          <AdminModelPermissionGroups state={groups} disabled={busy} />
+          {renderRows(rows.filter((row) => row[0].name !== 'accessScope'))}
+        </>;
+        return renderRows(rows);
+      },
+    })),
+    ...(additionalSections ?? []).map(({ id, title, content, action }) => ({ id, title, content: () => content, action })),
   ];
-  return <AdminEditorOverlay title={title} onClose={onClose} disabled={state.busy} side={Boolean(sheetWidth)} width={sheetWidth ?? dialogWidth} footer={footer}>
+  const content = <>
     {renderRows(rows, true)}
     {!!visibleSections.length && <View style={[styles.sections, { borderColor: border }]}>
-      {visibleSections.map(({ id: key, title, content }, index) => {
+      {visibleSections.map(({ id: key, title, content, action }, index) => {
         const visible = expanded.has(key);
+        const Chevron = model ? visible ? ChevronUp : ChevronDown : visible ? ChevronDown : ChevronRight;
         return <View key={key} style={index > 0 && [styles.sectionLine, { borderColor: border }]}>
-          <Pressable accessibilityRole="button" accessibilityState={{ expanded: visible }} onPress={() => setExpanded((previous) => {
-            const next = new Set(previous);
-            if (next.has(key)) next.delete(key);
-            else next.add(key);
-            return next;
-          })} style={({ pressed }) => [styles.sectionTrigger, pressed && { backgroundColor: mutedSurface }]}>
-            <Text style={[styles.sectionTitle, { color: visible ? colors.foreground : colors.subtle }, visible && styles.activeSection]}>
-              {title}
-            </Text>
-            {visible ? <ChevronDown size={16} strokeWidth={1.5} color={colors.subtle} />
-              : <ChevronRight size={16} strokeWidth={1.5} color={colors.subtle} />}
-          </Pressable>
-          {visible && <View pointerEvents={state.busy ? 'none' : 'auto'} style={styles.sectionContent}>{content()}</View>}
+          <View style={styles.sectionHeading}>
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded: visible }} onPress={() => setExpanded((previous) => {
+              const next = new Set(previous);
+              if (next.has(key)) next.delete(key);
+              else next.add(key);
+              return next;
+            })} style={({ pressed }) => [styles.sectionTrigger, pressed && { backgroundColor: mutedSurface }]}>
+              <Text style={[styles.sectionTitle, {
+                color: visible ? colors.foreground : model ? colors.muted : colors.subtle,
+              }, visible && styles.activeSection]}>
+                {title}
+              </Text>
+              <Chevron size={16} strokeWidth={1.5} color={model ? colors.muted : colors.subtle} />
+            </Pressable>
+            {visible && action && <View pointerEvents={busy ? 'none' : 'auto'}>{action}</View>}
+          </View>
+          {visible && <View pointerEvents={busy ? 'none' : 'auto'}
+            style={[styles.sectionContent, model && key === 'Other information' && styles.modelOther]}>{content()}</View>}
         </View>;
       })}
     </View>}
-    <ActionState state={state} />
+    {model ? state.error && <SettingNote error>{state.error}</SettingNote> : <ActionState state={state} />}
+  </>;
+  return <AdminEditorOverlay ref={overlay} title={title} onClose={onClose} disabled={busy}
+    side={Boolean(sheetWidth)} width={sheetWidth ?? dialogWidth} footer={footer}>
+    {model ? <View style={styles.modelContent}>{content}</View> : content}
   </AdminEditorOverlay>;
 }
 
@@ -190,7 +283,7 @@ function FieldInput({ field, row, draft, value, session, relation, disabled, onC
     return <SettingPicker label={label} value={selected} onChange={onChange} disabled={disabled} options={options} />;
   }
   if (supportsStructuredField(field.name)) return <AdminStructuredField name={field.name} value={selected} session={session}
-    resourceDraft={{ ...row, ...draft }} disabled={disabled} onChange={onChange} />;
+    disabled={disabled} onChange={onChange} />;
   const secret = secretField(field.name);
   const raw = field.type === 'object' || field.type === 'array' || /JSON$/.test(field.name) || field.name === 'propsSchema';
   return <SettingsField label={label}>
@@ -332,9 +425,13 @@ const styles = StyleSheet.create({
   fieldRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   fieldColumn: { flex: 1, minWidth: 0 },
   stackedFields: { gap: 12 },
+  modelContent: { gap: 16 },
+  modelOther: { gap: 16 },
+  circuitNote: { fontSize: 12, lineHeight: 20 },
   sections: { borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth },
   sectionLine: { borderTopWidth: StyleSheet.hairlineWidth },
-  sectionTrigger: { minHeight: 44, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  sectionHeading: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  sectionTrigger: { flex: 1, minHeight: 44, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   sectionTitle: { fontSize: 12, lineHeight: 16, flexShrink: 1 },
   activeSection: { fontWeight: '500' },
   sectionContent: { gap: 12, paddingBottom: 16 },

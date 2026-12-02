@@ -14,22 +14,27 @@ import {
   AdminConfigSectionFrame, AdminConfigSelect, AdminConfigSwitch,
 } from './AdminConfigLayout';
 import { AdminImagePriceFields } from './AdminNativeToolPricing';
+import { AdminModelCapabilitiesInline, type AdminModelCapabilitiesProps } from './AdminModelCapabilities';
 import { AdminModelCapabilityPresets } from './AdminModelCapabilityPresets';
 import { AdminModelParameters, applyModelParameters, modelParameters, parametersValid } from './AdminModelParameters';
 import { RelationInput, adminRequest } from './AdminResourceForm';
+import {
+  automaticContextWindow, contextAliases, modelCapabilityProtocols, outputAliases, preferredReasoningDefault,
+  readLimit, reasoningFormats, reasoningLevels, reasoningLevelsForFormat, stringifyModelCapabilities,
+} from './admin-model-capability-data';
 import { asRows, fieldChoices, fieldLabel, isRow, parseChoices } from './admin-resource-data';
 import type { AdminRow, LocalLabel, Relation } from './admin-types';
 
-type EditorName = 'rules' | 'imagePricingJSON' | 'tieredPricingJSON' | 'schedulePricingJSON' | 'capabilitiesJSON' | 'policy' | 'headersJSON' | 'protocolDefaultsJSON';
+type EditorName = 'rules' | 'imagePricingJSON' | 'tieredPricingJSON' | 'schedulePricingJSON' | 'policy' | 'headersJSON' | 'protocolDefaultsJSON';
 export function supportsStructuredField(name: string): name is EditorName {
   return name === 'rules' || name === 'imagePricingJSON' || name === 'tieredPricingJSON' || name === 'schedulePricingJSON' ||
-    name === 'capabilitiesJSON' || name === 'policy' || name === 'headersJSON' || name === 'protocolDefaultsJSON';
+    name === 'policy' || name === 'headersJSON' || name === 'protocolDefaultsJSON';
 }
 
 type EditorProps = { session: SessionHost; value: string; onApply: (value: string) => void };
 
-export function AdminStructuredField({ name, value, session, resourceDraft, disabled, onChange }: {
-  name: EditorName; value: string; session: SessionHost; resourceDraft?: AdminRow; disabled?: boolean; onChange: (value: string) => void;
+export function AdminStructuredField({ name, value, session, disabled, onChange }: {
+  name: EditorName; value: string; session: SessionHost; disabled?: boolean; onChange: (value: string) => void;
 }) {
   const t = useSettingsText();
   const [mode, setMode] = useState<'structured' | 'advanced'>();
@@ -65,13 +70,24 @@ export function AdminStructuredField({ name, value, session, resourceDraft, disa
         {name === 'imagePricingJSON' && <ImageEditor {...props} />}
         {name === 'tieredPricingJSON' && <TierEditor {...props} />}
         {name === 'schedulePricingJSON' && <ScheduleEditor {...props} />}
-        {name === 'capabilitiesJSON' && <CapabilitiesEditor {...props} resourceDraft={resourceDraft} />}
         {name === 'policy' && <ModerationEditor {...props} />}
         {name === 'headersJSON' && <HeadersEditor {...props} />}
         {name === 'protocolDefaultsJSON' && <ProtocolDefaultsEditor {...props} />}
       </>}
     </AdminConfigDialog>}
   </>;
+}
+
+export function AdminModelCapabilities(props: AdminModelCapabilitiesProps) {
+  const t = useSettingsText();
+  const { value, session, resourceDraft, resourceRow, routeProtocols } = props;
+  return <AdminModelCapabilitiesInline {...props} renderVisual={(onApply, onClose) =>
+    <AdminConfigDialog title={t('模型能力配置', 'Model capability configuration')} onClose={onClose} maxWidth={560}>
+      <CapabilitiesEditor session={session} value={value} onApply={onApply} resourceDraft={{
+        ...resourceRow, ...resourceDraft, protocolsJSON: modelCapabilityProtocols(resourceDraft, resourceRow, routeProtocols),
+      }} />
+    </AdminConfigDialog>
+  } />;
 }
 
 function parse(value: string): unknown {
@@ -183,17 +199,6 @@ function ScheduleEditor({ value, onApply }: EditorProps) {
   </>;
 }
 
-const modalityNames: readonly [string, LocalLabel][] = [
-  ['text', ['文本', 'Text']], ['image', ['图片', 'Image']], ['pdf', ['PDF', 'PDF']],
-  ['audio', ['音频', 'Audio']], ['video', ['视频', 'Video']], ['document', ['文档', 'Document']], ['attachment', ['附件', 'Attachment']],
-];
-const reasoningLevels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
-const reasoningFormats = ['openai', 'anthropic_effort', 'anthropic_budget', 'gemini_level', 'gemini_budget', 'qwen', 'toggle'];
-const contextAliases = ['contextWindow', 'context_window', 'contextWindowTokens', 'context_window_tokens'];
-const outputAliases = ['maxOutputTokens', 'max_output_tokens'];
-function readLimit(draft: AdminRow, keys: string[]) {
-  return keys.map((key) => draft[key]).find((value) => Number(value) > 0);
-}
 function CapabilitiesEditor({ session, value, onApply, resourceDraft }: EditorProps & { resourceDraft?: AdminRow }) {
   const t = useSettingsText();
   const [draft, setDraft] = useState(() => objectValue(value));
@@ -201,30 +206,35 @@ function CapabilitiesEditor({ session, value, onApply, resourceDraft }: EditorPr
   const [parametersTouched, setParametersTouched] = useState(false);
   const [toolsTouched, setToolsTouched] = useState(false);
   const [presetOpen, setPresetOpen] = useState(false);
-  const [invalidSource, setInvalidSource] = useState(Boolean(value.trim() && !isRow(parse(value))));
-  const [context, setContext] = useState(() => draft._deeixContextWindowMode === 'auto' ? '' : String(readLimit(draft, contextAliases) ?? ''));
   const [output, setOutput] = useState(() => String(readLimit(draft, outputAliases) ?? ''));
   const [reasoning, setReasoning] = useState<AdminRow | null>(() => isRow(draft.reasoning) ? draft.reasoning : null);
-  const [modalities, setModalities] = useState<string[] | null>(() => Array.isArray(draft.inputModalities) ? parseChoices(draft.inputModalities) : null);
-  const [tab, setTab] = useState('limits');
+  const [tab, setTab] = useState('params');
   const loadNativeTools = useCallback((signal: AbortSignal) =>
     settingRequest<ModelOptionPolicyResponse>(session, '/settings/model-option-policy', 'GET', undefined, signal), [session]);
   const catalog = useSettingsResource(loadNativeTools, tab === 'tools');
   const protocols = parseChoices(resourceDraft?.protocolsJSON ?? resourceDraft?.protocols);
   const promptCacheSupported = !protocols.length || protocols.some((protocol) => protocol === 'openai_chat_completions' || protocol === 'openai_responses') || isRow(draft.promptCache);
-  const isImageModel = parseChoices(resourceDraft?.kindsJSON ?? resourceDraft?.kinds).some((kind) => kind === 'image_gen' || kind === 'image_edit') || isRow(draft.image);
   const promptCache = isRow(draft.promptCache) ? draft.promptCache : {};
   const tools = asRows(draft.nativeTools);
   const levels = parseChoices(reasoning?.levels);
+  const format = String(reasoning?.format ?? '');
   const budgets = isRow(reasoning?.budgets) ? reasoning.budgets : {};
-  const hasBudget = typeof reasoning?.format === 'string' && (reasoning.format.endsWith('_budget') || reasoning.format === 'qwen');
-  const contextValue = Number(context);
+  const hasBudget = format.endsWith('_budget') || format === 'qwen';
+  const availableLevels = reasoningLevelsForFormat(format);
+  const context = automaticContextWindow(draft) ? undefined : readLimit(draft, contextAliases);
   const outputValue = Number(output);
-  const limitsValid = (!context || Number.isSafeInteger(contextValue) && contextValue >= 4096 && contextValue <= 16_000_000) &&
-    (!output || Number.isSafeInteger(outputValue) && outputValue > 0) && (!context || !output || outputValue < contextValue);
-  const reasoningValid = !reasoning || levels.includes(String(reasoning.default)) &&
-    (reasoning.format === 'qwen' || !hasBudget || levels.filter((level) => level !== 'none')
-      .every((level) => Number.isSafeInteger(Number(budgets[level])) && Number(budgets[level]) > 0));
+  const outputChanged = output !== String(readLimit(draft, outputAliases) ?? '');
+  const reasoningChanged = reasoning !== (isRow(draft.reasoning) ? draft.reasoning : null);
+  const limitsValid = !outputChanged || !output || Number.isSafeInteger(outputValue) && outputValue > 0 &&
+    outputValue <= 1_000_000 && (!context || outputValue < context);
+  const reasoningValid = !reasoningChanged || !reasoning || reasoningFormats.some((item) => item === format)
+    && levels.includes(String(reasoning.default)) && levels.every((level) => availableLevels.some((item) => item === level))
+    && (format !== 'toggle' || levels.length === 2 && levels.includes('none'))
+    && (!hasBudget || levels.filter((level) => level !== 'none').every((level) => {
+      const raw = String(budgets[level] ?? '').trim();
+      return raw ? Number.isSafeInteger(Number(raw)) && Number(raw) >= (format === 'anthropic_budget' ? 1024 : 0)
+        && Number(raw) <= 2_147_483_647 : format === 'qwen';
+    }));
   const update = (key: string, next: unknown) => setDraft((previous) => ({ ...previous, [key]: next }));
   function replace(next: string) {
     const parsed = objectValue(next);
@@ -232,11 +242,8 @@ function CapabilitiesEditor({ session, value, onApply, resourceDraft }: EditorPr
     setParameters(modelParameters(parsed));
     setParametersTouched(false);
     setToolsTouched(false);
-    setContext(parsed._deeixContextWindowMode === 'auto' ? '' : String(readLimit(parsed, contextAliases) ?? ''));
     setOutput(String(readLimit(parsed, outputAliases) ?? ''));
     setReasoning(isRow(parsed.reasoning) ? parsed.reasoning : null);
-    setModalities(Array.isArray(parsed.inputModalities) ? parseChoices(parsed.inputModalities) : null);
-    setInvalidSource(false);
     setPresetOpen(false);
   }
   const parametersOK = !parametersTouched || parametersValid(parameters);
@@ -258,62 +265,48 @@ function CapabilitiesEditor({ session, value, onApply, resourceDraft }: EditorPr
       }));
       else delete next.nativeTools;
     }
-    if (context || draft._deeixContextWindowMode !== 'auto') {
-      for (const key of [...contextAliases, '_deeixContextWindowMode']) delete next[key];
-      if (context) next.contextWindow = contextValue;
+    if (outputChanged) {
+      for (const key of outputAliases) delete next[key];
+      if (output) next.maxOutputTokens = outputValue;
     }
-    for (const key of outputAliases) delete next[key];
-    if (output) next.maxOutputTokens = outputValue;
-    if (modalities) next.inputModalities = modalities;
-    else delete next.inputModalities;
-    if (reasoning) next.reasoning = {
-      ...reasoning, budgets: Object.fromEntries(Object.entries(budgets).filter(([key, value]) => levels.includes(key) && Number(value) > 0)
-        .map(([key, value]) => [key, Number(value)])),
-    };
-    else delete next.reasoning;
-    onApply(Object.keys(next).length ? JSON.stringify(next) : '');
+    if (reasoningChanged) {
+      if (reasoning) next.reasoning = {
+        ...reasoning, budgets: Object.fromEntries(Object.entries(budgets).filter(([key, value]) => levels.includes(key)
+          && key !== 'none' && String(value ?? '').trim())
+          .map(([key, value]) => [key, Number(value)])),
+      };
+      else delete next.reasoning;
+    }
+    const serialized = stringifyModelCapabilities(next);
+    onApply(serialized === stringifyModelCapabilities(objectValue(value)) ? value : serialized);
   }
   return <>
-    {invalidSource && <SettingNote error>{t('已保存的能力格式无效，请先通过高级 JSON 修正。', 'Correct the saved capability data in Advanced JSON.')}</SettingNote>}
     <AdminConfigButton label={t('复用模板', 'Reuse template')} icon={Copy} ghost onPress={() => setPresetOpen(true)} />
     {presetOpen && <AdminModelCapabilityPresets session={session} resourceDraft={resourceDraft} onApply={replace} onClose={() => setPresetOpen(false)} />}
     <SettingActions>
-      <SettingButton label={t('模型能力', 'Capabilities')} primary={tab === 'limits'} onPress={() => setTab('limits')} />
       <SettingButton label={t('参数', 'Parameters')} primary={tab === 'params'} onPress={() => setTab('params')} />
       <SettingButton label={t('原生工具', 'Native tools')} primary={tab === 'tools'} onPress={() => setTab('tools')} />
+      <SettingButton label={t('推理与输出', 'Reasoning and output')} primary={tab === 'limits'} onPress={() => setTab('limits')} />
     </SettingActions>
     {tab === 'limits' && <>
-      <SettingInput label={t('上下文窗口（Token）', 'Context window (tokens)')} value={context} onChangeText={setContext}
-        keyboardType="number-pad" placeholder={t('自动', 'Automatic')} />
-      <SettingActions>{[64_000, 128_000, 256_000, 500_000, 1_000_000].map((size) => <SettingButton key={size}
-        label={size === 1_000_000 ? '1M' : `${size / 1000}K`} onPress={() => setContext(String(size))} />)}</SettingActions>
       <SettingInput label={t('最大输出（Token）', 'Maximum output (tokens)')} value={output} onChangeText={setOutput}
         keyboardType="number-pad" placeholder={t('自动', 'Automatic')} />
-      {isImageModel && <SettingSwitch label={t('图像流式调用', 'Image streaming calls')} value={!isRow(draft.image) || draft.image.stream !== false}
-        onChange={(enabled) => setDraft((previous) => {
-          const next = { ...previous };
-          const image = isRow(next.image) ? { ...next.image } : {};
-          if (enabled) delete image.stream;
-          else image.stream = false;
-          if (Object.keys(image).length) next.image = image;
-          else delete next.image;
-          return next;
-        })} />}
-      <SettingSwitch label={t('自定义输入类型', 'Customize input modalities')} value={modalities !== null}
-        onChange={(custom) => setModalities(custom ? ['text'] : null)} />
-      {modalities && modalityNames.map(([key, label]) => <SettingSwitch key={key} label={t(...label)} disabled={key === 'text'}
-        value={modalities.includes(key)} onChange={(enabled) => setModalities(enabled ? [...modalities, key] : modalities.filter((item) => item !== key))} />)}
       <SettingSwitch label={t('自定义推理等级', 'Customize reasoning levels')} value={reasoning !== null}
         onChange={(custom) => setReasoning(custom ? { format: 'openai', levels: ['medium'], default: 'medium' } : null)} />
       {reasoning && <>
-        <SettingPicker label={t('推理协议', 'Reasoning format')} value={String(reasoning.format)} onChange={(format) => setReasoning({ ...reasoning, format })}
+        <SettingPicker label={t('推理协议', 'Reasoning format')} value={format}
+          onChange={(format) => {
+            const supported = reasoningLevelsForFormat(format).filter((level) => levels.includes(level));
+            const next = format === 'toggle' ? ['none', 'high'] : supported.length ? supported : ['medium'];
+            setReasoning({ ...reasoning, format, levels: next, default: preferredReasoningDefault(next, reasoning.default) });
+          }}
           options={reasoningFormats.map((value) => ({ value, label: value.replace(/_/g, ' ') }))} />
-        {reasoningLevels.map((level) => <View key={level}>
+        {(format === 'toggle' ? reasoningLevels.filter((level) => levels.includes(level)) : availableLevels).map((level) => <View key={level}>
           <SettingSwitch label={level} value={levels.includes(level)} onChange={(enabled) => {
             const next = enabled ? [...levels, level] : levels.filter((entry) => entry !== level);
-            setReasoning({ ...reasoning, levels: reasoningLevels.filter((entry) => next.includes(entry)),
-              default: next.includes(String(reasoning.default)) ? reasoning.default : next.includes('medium') ? 'medium' : next.find((entry) => entry !== 'none') ?? next[0] });
-          }} />
+            const ordered = reasoningLevels.filter((entry) => next.includes(entry));
+            setReasoning({ ...reasoning, levels: ordered, default: preferredReasoningDefault(ordered, reasoning.default) });
+          }} disabled={format === 'toggle'} />
           {hasBudget && level !== 'none' && levels.includes(level) && <SettingInput label={t(`${level} 的预算（Token）`, `${level} budget (tokens)`)}
             value={String(budgets[level] ?? '')} keyboardType="number-pad"
             onChangeText={(value) => setReasoning({ ...reasoning, budgets: { ...budgets, [level]: value } })} />}
@@ -339,7 +332,7 @@ function CapabilitiesEditor({ session, value, onApply, resourceDraft }: EditorPr
     {(!limitsValid || !reasoningValid) && <SettingNote error>{t('请检查 Token 限制和推理设置。', 'Check token limits and reasoning settings.')}</SettingNote>}
     {!parametersOK && <SettingNote error>{t('请检查参数路径、选项和锁定参数的默认值。', 'Check parameter paths, options, and default values for locked parameters.')}</SettingNote>}
     {!toolsOK && <SettingNote error>{t('请检查工具标识、工具类型和 Payload JSON。', 'Check tool keys, types, and payload JSON.')}</SettingNote>}
-    <ApplyButton disabled={!limitsValid || !reasoningValid || !parametersOK || !toolsOK || invalidSource} onApply={apply} />
+    <ApplyButton disabled={!limitsValid || !reasoningValid || !parametersOK || !toolsOK} onApply={apply} />
   </>;
 }
 

@@ -2,12 +2,13 @@ import * as SecureStore from 'expo-secure-store';
 import { Check, ChevronDown, X } from 'lucide-react-native';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View,
+  ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
   type TextInputProps,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AndroidSystemBars } from '../system/android-system-bars';
 import { useMobileTheme } from '../theme/mobile-theme';
+import { MobileSwitch } from '../theme/mobile-switch';
 import { messageFor } from './api';
 
 export const SettingsLocale = createContext(false);
@@ -123,10 +124,8 @@ export function SettingInput({ label, ...props }: TextInputProps & { label: stri
 export function SettingSwitch({ label, detail, value, onChange, disabled }: {
   label: string; detail?: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean;
 }) {
-  const { colors } = useMobileTheme();
   return <SettingItem title={label} detail={detail}>
-    <Switch accessibilityLabel={label} value={value} onValueChange={onChange} disabled={disabled}
-      trackColor={{ false: colors.border, true: colors.accent }} />
+    <MobileSwitch label={label} value={value} onChange={onChange} disabled={disabled} />
   </SettingItem>;
 }
 
