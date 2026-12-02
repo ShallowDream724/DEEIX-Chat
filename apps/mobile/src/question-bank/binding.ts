@@ -79,7 +79,8 @@ export async function importQuestionBankBinding(owner: BankOwner) {
   const file = new File(selection.assets[0].uri);
   try {
     if (file.size <= 0 || file.size > 32 * 1024) throw new QuestionBankImportError('请选择移动云盘导出的 JSON 授权文件。');
-    const value = decode(await file.text());
+    // Desktop proxy configs may end the outer object with a trailing comma.
+    const value = decode((await file.text()).replace(/,\s*}\s*$/, '}'));
     const token = typeof value.token === 'string' ? value.token.trim() : '';
     if (!token || token.length > 8192 || !/^[\x20-\x7e]+$/.test(token)) {
       throw new QuestionBankImportError('授权文件缺少有效的移动云盘登录凭据。');
