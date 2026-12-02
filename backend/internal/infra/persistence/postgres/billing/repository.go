@@ -364,7 +364,7 @@ func (r *Repo) UpdatePaymentOrderCheckout(ctx context.Context, orderNo string, e
 	}
 	return dberror.Translate(r.db.WithContext(ctx).
 		Model(&models.PaymentOrder{}).
-		Where("order_no = ?", orderNo).
+		Where("order_no = ? AND checkout_url = '' AND status = ?", orderNo, domainbilling.PaymentStatusPending).
 		Updates(map[string]any{
 			"external_checkout_id": strings.TrimSpace(externalCheckoutID),
 			"checkout_url":         strings.TrimSpace(checkoutURL),
@@ -379,6 +379,12 @@ func (r *Repo) GetPaymentOrderByOrderNo(ctx context.Context, orderNo string) (*d
 	}
 	result := toDomainPaymentOrder(record)
 	return &result, nil
+}
+
+func (r *Repo) ClosePendingPaymentOrder(ctx context.Context, orderNo, status string) error {
+	return dberror.Translate(r.db.WithContext(ctx).Model(&models.PaymentOrder{}).
+		Where("order_no = ? AND status = ?", orderNo, domainbilling.PaymentStatusPending).
+		Update("status", status).Error)
 }
 
 // MarkPaymentOrderPaidAndGrantSubscription 标记支付成功并发放订阅权益，重复回调保持幂等。
@@ -414,7 +420,7 @@ func (r *Repo) MarkPaymentOrderPaidAndGrantSubscription(
 		if order.OrderType != "" && order.OrderType != domainbilling.PaymentOrderTypeSubscription {
 			return repository.ErrInvalidInput
 		}
-		if order.ExpiredAt != nil && order.ExpiredAt.Before(paidAt) {
+		if !domainbilling.PaymentExpiryManagedByProvider(order.OrderNo) && order.ExpiredAt != nil && order.ExpiredAt.Before(paidAt) {
 			if err := tx.Model(&order).Updates(map[string]any{
 				"status": domainbilling.PaymentStatusExpired,
 			}).Error; err != nil {
@@ -859,7 +865,7 @@ func (r *Repo) MarkPaymentOrderPaidAndCreditBalance(
 		if order.Status != domainbilling.PaymentStatusPending || order.OrderType != domainbilling.PaymentOrderTypeTopUp || order.CreditNanousd <= 0 {
 			return repository.ErrInvalidInput
 		}
-		if order.ExpiredAt != nil && order.ExpiredAt.Before(paidAt) {
+		if !domainbilling.PaymentExpiryManagedByProvider(order.OrderNo) && order.ExpiredAt != nil && order.ExpiredAt.Before(paidAt) {
 			if err := tx.Model(&order).Updates(map[string]any{
 				"status": domainbilling.PaymentStatusExpired,
 			}).Error; err != nil {

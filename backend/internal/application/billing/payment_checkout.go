@@ -30,6 +30,7 @@ type StripeCheckoutInput struct {
 	SecretKey  string
 	SuccessURL string
 	CancelURL  string
+	ExpiresAt  int64
 	Order      *domainbilling.PaymentOrder
 	Plan       *domainbilling.Plan
 }
@@ -108,6 +109,7 @@ func (s *PaymentCheckoutService) CreateStripeCheckoutSession(ctx context.Context
 		SecretKey:          input.SecretKey,
 		SuccessURL:         input.SuccessURL,
 		CancelURL:          input.CancelURL,
+		ExpiresAt:          input.ExpiresAt,
 		OrderNo:            input.Order.OrderNo,
 		OrderType:          input.Order.OrderType,
 		UserID:             input.Order.UserID,
