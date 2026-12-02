@@ -9,15 +9,16 @@ import type { SessionHost } from '../session/host';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { settingRequest, useSettingsResource } from './api';
 import {
-  ActionState, ResourceState, SettingActions, SettingButton, SettingDialog, SettingGroup, SettingInput, SettingItem,
+  ActionState, ResourceState, SettingActions, SettingButton, SettingDialog, SettingGroup, SettingItem,
   SettingNote, useSettingAction, useSettingsText, useSettingsToast,
 } from './controls';
 import { useMobileCheckout } from './mobile-checkout';
-import { SettingsSection } from './settings-layout';
+import { useSettingsMessages } from './messages';
+import { colorOpacity, SettingsButton, SettingsSectionHeader, SettingsTextInput } from './settings-layout';
 import { SubscriptionActivity } from './subscription-activity';
 import { defaultPrice, formatPlanCredit, isFreePlan, PaymentSelection, paymentTitle, planRank, PlanSelection, priceLabel,
   type PlanPayment } from './subscription-plans';
-import { BillingAction, BillingDivider, BillingMetricTiles, BillingText } from './subscription-ui';
+import { BillingDivider, BillingMetricTiles, BillingText } from './subscription-ui';
 import { UsageTrend } from './subscription-trend';
 import { UsageLog } from './subscription-usage';
 
@@ -56,48 +57,63 @@ function CheckoutStatus({ payment }: { payment: ReturnType<typeof useMobileCheck
 function RedemptionForm({ session, close, complete, action }: {
   session: SessionHost; close: () => void; complete: () => void; action: ReturnType<typeof useSettingAction>;
 }) {
-  const t = useSettingsText();
+  const { redemption, actions } = useSettingsMessages().subscriptionPage;
   const [code, setCode] = useState('');
+  const redeem = () => {
+    if (action.busy || !code.trim()) return;
+    void action.run(async () => {
+      await settingRequest(session, '/billing/redemptions', 'POST', { code: code.trim() });
+      complete();
+    });
+  };
   return <>
-    <BillingText muted>{t('输入管理员提供的兑换码。', 'Enter the redemption code provided by your administrator.')}</BillingText>
-    <SettingInput label={t('兑换码', 'Redemption code')} value={code} onChangeText={setCode}
-      autoCapitalize="none" autoCorrect={false} editable={!action.busy} />
+    <View style={styles.dialogField}>
+      <BillingText muted>{redemption.code}</BillingText>
+      <SettingsTextInput accessibilityLabel={redemption.code} style={styles.redemptionInput} value={code} onChangeText={setCode}
+        autoCapitalize="none" autoCorrect={false} autoComplete="off" editable={!action.busy}
+        returnKeyType="done" onSubmitEditing={redeem} />
+    </View>
     <ActionState state={action} />
     <View style={styles.dialogActions}>
-      <BillingAction label={t('取消', 'Cancel')} disabled={action.busy} onPress={close} />
-      <BillingAction label={t('兑换', 'Redeem')} primary disabled={action.busy || !code.trim()} onPress={() => void action.run(async () => {
-        await settingRequest(session, '/billing/redemptions', 'POST', { code: code.trim() });
-        complete();
-      })} />
+      <SettingsButton label={actions.cancel} small variant="ghost" disabled={action.busy} onPress={close} />
+      <SettingsButton label={action.busy ? actions.processing : redemption.confirm} small variant="primary"
+        disabled={action.busy || !code.trim()} onPress={redeem} />
     </View>
   </>;
 }
 
 function SubscriptionSummary({ mode, summary, current, display, locale, canPay, paymentAvailable, canChoosePlan, openDialog }: {
-  mode: string; summary: BillingOverviewDataResponse['overview']; current?: BillingPlanResponse | null;
+  mode: BillingConfigDataResponse['config']['mode']; summary: BillingOverviewDataResponse['overview']; current?: BillingPlanResponse | null;
   display: BillingDisplayOptions; locale?: string; canPay: boolean; paymentAvailable: boolean; canChoosePlan: boolean;
   openDialog: (dialog: SubscriptionDialog) => void;
 }) {
-  const { colors } = useMobileTheme();
+  const { colors, mutedSurface } = useMobileTheme();
+  const { width, fontScale } = useWindowDimensions();
   const t = useSettingsText();
+  const messages = useSettingsMessages().subscriptionPage;
+  const { currentSubscription, entitlements: entitlementLabels, periodUsage, periodOverage, usageBilling, selfMode, redemption } = messages;
+  const sectionGap = width >= 1280 ? 32 : width >= 768 ? 28 : 24;
+  const compact = width < 640;
+  const stackPlan = width / fontScale < 240;
+  const cardColor = colorOpacity(mutedSurface, .35);
   const balance = formatBillingDisplayBalanceFromUSD(summary.account?.balanceUSD ?? 0, display);
-  const redeem = <BillingAction icon={Ticket} label={t('兑换', 'Redeem')} onPress={() => openDialog('redeem')} />;
-  const topUp = paymentAvailable && <BillingAction icon={Banknote} label={t('充值', 'Top up')} disabled={!canPay}
+  const redeem = <SettingsButton icon={Ticket} label={redemption.open} onPress={() => openDialog('redeem')} />;
+  const topUp = paymentAvailable && <SettingsButton icon={Banknote} label={usageBilling.topUp} disabled={!canPay}
     onPress={() => openDialog('topup')} />;
-  if (mode === 'usage') return <View style={styles.section}>
-    <View style={styles.row}>
-      <BillingText strong>{t('按量付费', 'Usage billing')}</BillingText>
+  if (mode === 'usage') return <View style={{ gap: width >= 768 ? 20 : 16 }}>
+    <View style={[styles.row, compact && styles.compactRow]}>
+      <BillingText strong>{usageBilling.title}</BillingText>
       <View style={styles.actions}>{redeem}{topUp}</View>
     </View>
     <BillingMetricTiles items={[
-      { label: t('账户余额', 'Account balance'), value: balance, icon: Wallet },
-      { label: t('累计花费', 'Total spent'), value: formatBillingDisplayBalanceFromUSD(summary.totalSpentUSD, display), icon: Coins },
+      { label: usageBilling.balanceLabel, value: balance, icon: Wallet },
+      { label: usageBilling.totalSpentLabel, value: formatBillingDisplayBalanceFromUSD(summary.totalSpentUSD, display), icon: Coins },
     ]} />
   </View>;
-  if (mode !== 'period') return <View style={styles.row}>
-    <BillingText strong>{t('计费模式', 'Billing mode')}</BillingText>
-    <View style={[styles.mode, { backgroundColor: colors.bubble + '65' }]}>
-      <BillingText muted>{t('自用模式', 'Self-use mode')}</BillingText>
+  if (mode !== 'period') return <View style={[styles.row, compact && styles.compactRow]}>
+    <BillingText strong>{selfMode.title}</BillingText>
+    <View style={[styles.mode, { backgroundColor: cardColor }]}>
+      <BillingText muted>{selfMode.value}</BillingText>
     </View>
   </View>;
   const credit = summary.periodCreditUSD ?? current?.periodCreditUSD ?? 0;
@@ -107,64 +123,67 @@ function SubscriptionSummary({ mode, summary, current, display, locale, canPay, 
   const fullDate = new Intl.DateTimeFormat(locale, { year: 'numeric', month: '2-digit', day: '2-digit' });
   const formatDate = (formatter: Intl.DateTimeFormat, date?: string | null) => {
     const value = date ? Date.parse(date) : NaN;
-    return Number.isFinite(value) ? formatter.format(value) : '—';
+    return Number.isFinite(value) ? formatter.format(value) : '-';
   };
   const entitlements = [...(summary.subscriptionEntitlements ?? [])].sort((left, right) =>
     Date.parse(left.currentPeriodStartAt || left.startAt) - Date.parse(right.currentPeriodStartAt || right.startAt) || left.id - right.id);
   const allowance = formatPlanCredit(credit, display);
   const amountUsed = formatPlanCredit(used, display);
-  return <View style={styles.section}>
-    <View style={styles.subscriptionHeader}>
-      <View style={styles.currentPlan}>
-        <BillingText strong>{t('当前订阅', 'Current subscription')}</BillingText>
-        <Text style={[styles.planName, { color: colors.foreground }]}>{current?.name || t('未订阅', 'No subscription')}</Text>
+  return <View style={{ gap: sectionGap }}>
+    <View style={[styles.subscriptionHeader, stackPlan && styles.compactRow]}>
+      <View style={[styles.currentPlan, stackPlan && styles.stackedPlan]}>
+        <BillingText strong>{currentSubscription.title}</BillingText>
+        <Text numberOfLines={1} style={[styles.planName, { color: colors.foreground }]}>{current?.name || currentSubscription.none}</Text>
         <BillingText muted>{current
-          ? priceLabel(defaultPrice(current), display, t) + ' · ' + t(`${allowance} 月额度`, `${allowance} monthly credit`)
-          : t('当前没有可用订阅方案', 'No subscription plan is available.')}</BillingText>
+          ? priceLabel(defaultPrice(current), display, t) + ' · ' + messages.plans.features.monthlyCredit.replace('{credit}', allowance)
+          : currentSubscription.empty}</BillingText>
       </View>
       <View style={styles.actions}>{redeem}
-        <BillingAction icon={Banknote} label={t('订阅', 'Subscribe')} disabled={!canChoosePlan} onPress={() => openDialog('plans')} />
+        <SettingsButton icon={Banknote} label={currentSubscription.subscribe} disabled={!canChoosePlan} onPress={() => openDialog('plans')} />
       </View>
     </View>
     {entitlements.length > 0 && <View style={styles.entitlements}>
-      <BillingText strong>{t('订阅权益', 'Subscription entitlements')}</BillingText>
-      <BillingText muted>{t(`${entitlements.length} 段`, `${entitlements.length} segments`)}</BillingText>
+      <BillingText strong>{entitlementLabels.title}</BillingText>
+      <BillingText muted>{entitlementLabels.count.replace('{count}', String(entitlements.length))}</BillingText>
       {entitlements.map((item) => {
         const start = formatDate(fullDate, item.currentPeriodStartAt || item.startAt);
         const end = formatDate(fullDate, item.currentPeriodEndAt);
         const itemCredit = formatPlanCredit(item.plan.periodCreditUSD, display);
+        const dateRange = entitlementLabels.range.replace('{start}', start).replace('{end}', end);
+        const creditLabel = entitlementLabels.credit.replace('{credit}', itemCredit);
         return <View key={item.id} style={styles.entitlement}>
+          <BillingText muted>/</BillingText>
           <BillingText strong={item.isCurrent} muted={!item.isCurrent}>{item.plan.name || item.plan.code}</BillingText>
-          <BillingText muted>{start} – {end} · {t(`${itemCredit} 额度`, `${itemCredit} credit`)}</BillingText>
+          <BillingText muted>{dateRange} · {creditLabel}</BillingText>
         </View>;
       })}
     </View>}
     <BillingDivider />
-    <View style={[styles.periodCard, { backgroundColor: colors.bubble + '65' }]}>
-      <View style={styles.row}>
-        <View style={{ gap: 3 }}>
-          <BillingText strong>{t('套餐使用情况', 'Plan usage')}</BillingText>
+    <View style={[styles.periodCard, { backgroundColor: cardColor, gap: width >= 768 ? 16 : 12 }]}>
+      <View style={[styles.row, styles.periodHeader]}>
+        <View style={styles.periodDescription}>
+          <BillingText strong>{periodUsage.title}</BillingText>
           <BillingText muted>{summary.periodStartAt && summary.periodEndAt
-            ? formatDate(shortDate, summary.periodStartAt) + ' – ' + formatDate(shortDate, summary.periodEndAt)
-            : t('当前计费周期', 'Current billing period')}</BillingText>
+            ? formatDate(shortDate, summary.periodStartAt) + ' - ' + formatDate(shortDate, summary.periodEndAt)
+            : periodUsage.currentPeriod}</BillingText>
         </View>
         <BillingText strong muted>{Math.round(progress)}%</BillingText>
       </View>
-      <View style={{ gap: 6 }}>
+      <View style={styles.periodCounts}>
         <View style={styles.row}>
-          <BillingText muted>{t(`已使用 ${amountUsed}`, `Used ${amountUsed}`)}</BillingText>
-          <BillingText muted>{t(`总额度 ${allowance}`, `Total ${allowance}`)}</BillingText>
+          <BillingText muted>{periodUsage.used.replace('{value}', amountUsed)}</BillingText>
+          <BillingText muted>{periodUsage.total.replace('{value}', allowance)}</BillingText>
         </View>
-        <View accessibilityRole="progressbar" accessibilityLabel={t('套餐使用情况', 'Plan usage')}
-          accessibilityValue={{ min: 0, max: 100, now: Math.round(progress) }} style={[styles.track, { backgroundColor: colors.bubble }]}>
-          <View style={[styles.track, { width: `${progress}%`, backgroundColor: colors.foreground + 'b3' }]} />
+        <View accessibilityRole="progressbar" accessibilityLabel={periodUsage.title}
+          accessibilityValue={{ min: 0, max: 100, now: Math.round(progress) }} style={[styles.track, { backgroundColor: mutedSurface }]}>
+          <View style={[styles.track, { width: `${progress}%`, backgroundColor: colorOpacity(colors.foreground, .7) }]} />
         </View>
       </View>
     </View>
-    <View style={styles.row}>
+    <View style={[styles.row, compact && styles.compactRow]}>
       <View style={styles.inlineLabels}>
-        <BillingText strong>{t('超额按量', 'Overage billing')}</BillingText>
-        <BillingText muted>{t(`可用余额 ${balance}`, `Available balance ${balance}`)}</BillingText>
+        <BillingText strong>{periodOverage.title}</BillingText>
+        <BillingText muted>{periodOverage.balance.replace('{value}', balance)}</BillingText>
       </View>
       {topUp}
     </View>
@@ -173,6 +192,7 @@ function SubscriptionSummary({ mode, summary, current, display, locale, canPay, 
 
 export function SubscriptionSettings({ session, openPlans = false }: { session: SessionHost; openPlans?: boolean }) {
   const t = useSettingsText();
+  const messages = useSettingsMessages().subscriptionPage;
   const { width } = useWindowDimensions();
   const toast = useSettingsToast();
   const switchAction = useSettingAction();
@@ -211,11 +231,13 @@ export function SubscriptionSettings({ session, openPlans = false }: { session: 
       update();
     }, t('订阅方案已更新', 'Subscription plan updated'));
   };
-  const title = dialog === 'plans' ? t('订阅方案', 'Subscription plans')
-    : dialog === 'redeem' ? t('兑换码', 'Redemption code')
+  const title = dialog === 'plans' ? messages.plans.title
+    : dialog === 'redeem' ? messages.redemption.title
     : dialog ? paymentTitle(dialog, t) : '';
   const wide = width >= 768;
-  return <SettingsSection title={t('订阅', 'Subscription')}>
+  const extraWide = width >= 1280;
+  return <View style={{ paddingHorizontal: extraWide ? 4 : 2, gap: extraWide ? 32 : wide ? 28 : 24 }}>
+    <SettingsSectionHeader title={messages.title} style={!extraWide && styles.headerInset} />
     {!settings ? <ResourceState error={config.error} retry={config.retry} />
       : !summary ? <ResourceState error={overview.error} retry={overview.retry} />
       : <SubscriptionSummary mode={settings.mode} summary={summary} current={current} display={display} locale={session.user.locale || undefined}
@@ -227,7 +249,9 @@ export function SubscriptionSettings({ session, openPlans = false }: { session: 
     <UsageTrend session={session} display={display} wide={wide} />
     <BillingDivider />
     <UsageLog session={session} display={display} />
-    {dialog && <SettingDialog title={title} onClose={closeDialog} maxWidth={dialog === 'plans' ? 1040 : 440}>
+    {dialog && <SettingDialog workspace title={title} onClose={closeDialog}
+      description={dialog === 'redeem' ? messages.redemption.description : undefined}
+      maxWidth={dialog === 'plans' ? extraWide ? 1040 : 560 : 420}>
       {dialog === 'plans' ? !settings ? <ResourceState error={config.error} retry={config.retry} />
         : !summary ? <ResourceState error={overview.error} retry={overview.retry} />
         : <PlanSelection plans={activePlans} plansError={plans.error} retry={plans.retry} current={current}
@@ -248,21 +272,28 @@ export function SubscriptionSettings({ session, openPlans = false }: { session: 
         : settings && <PaymentSelection config={settings} display={display} balance={summary?.account?.balanceUSD ?? 0}
           payment={dialog} close={close} checkout={checkout} />}
     </SettingDialog>}
-  </SettingsSection>;
+  </View>;
 }
 
 const styles = StyleSheet.create({
-  section: { gap: 16 },
-  subscriptionHeader: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between', gap: 9 },
-  currentPlan: { gap: 4, flex: 1, minWidth: 120 },
-  planName: { fontSize: 15, fontWeight: '600', lineHeight: 21 },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, alignItems: 'center' },
+  headerInset: { paddingHorizontal: 2 },
+  subscriptionHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 },
+  currentPlan: { gap: 4, flex: 1, minWidth: 0 },
+  stackedPlan: { width: '100%', flex: 0 },
+  planName: { fontSize: 14, fontWeight: '600', lineHeight: 20 },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  compactRow: { flexDirection: 'column', alignItems: 'flex-start' },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', flexShrink: 0, maxWidth: '100%', gap: 8, alignItems: 'center' },
   inlineLabels: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 3, flexShrink: 1 },
-  periodCard: { borderRadius: 8, padding: 12, gap: 11 },
+  periodCard: { borderRadius: 6, padding: 12 },
+  periodHeader: { alignItems: 'flex-start' },
+  periodDescription: { flexShrink: 1, gap: 4 },
+  periodCounts: { gap: 8 },
   track: { height: 8, borderRadius: 4, overflow: 'hidden' },
   mode: { borderRadius: 7, paddingVertical: 4, paddingHorizontal: 8 },
-  entitlements: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
-  entitlement: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 6, rowGap: 2, alignItems: 'center' },
-  dialogActions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8, paddingTop: 5 },
+  entitlements: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', paddingHorizontal: 4, columnGap: 8, rowGap: 4 },
+  entitlement: { flexDirection: 'row', flexShrink: 1, flexWrap: 'wrap', columnGap: 8, rowGap: 4, alignItems: 'center' },
+  dialogField: { gap: 4 },
+  redemptionInput: { fontFamily: 'monospace' },
+  dialogActions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8 },
 });

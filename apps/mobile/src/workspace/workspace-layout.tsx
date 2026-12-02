@@ -62,14 +62,17 @@ export function WorkspacePanelLayout({ title, navigationLabel, rows, selected, a
   const tabs = useRef<ScrollView>(null);
   const bounds = useRef(new Map<string, { x: number; width: number }>());
   const viewport = useRef(0);
-  const centerAdminTab = useCallback(() => {
+  const scrollOffset = useRef(0);
+  const revealSelectedTab = useCallback(() => {
     const target = selected && bounds.current.get(selected);
-    if (admin && !wide && target && viewport.current) {
-      tabs.current?.scrollTo({ x: Math.max(0, target.x - (viewport.current - target.width) / 2), animated: false });
-    }
+    if (wide || !target || !viewport.current) return;
+    const { x, width } = target;
+    const end = x + width - viewport.current;
+    const next = admin ? x - (viewport.current - width) / 2 : Math.min(x, Math.max(end, scrollOffset.current));
+    tabs.current?.scrollTo({ x: Math.max(0, next), animated: false });
   }, [admin, selected, wide]);
 
-  useEffect(centerAdminTab, [centerAdminTab]);
+  useEffect(revealSelectedTab, [revealSelectedTab]);
 
   const entries = rows.map((row) => {
     const active = row.id === selected;
@@ -77,13 +80,15 @@ export function WorkspacePanelLayout({ title, navigationLabel, rows, selected, a
       <Pressable key={row.id} accessibilityRole="tab" accessibilityState={{ selected: active }}
         onLayout={({ nativeEvent }) => {
           bounds.current.set(row.id, nativeEvent.layout);
-          if (active) centerAdminTab();
+          if (active) revealSelectedTab();
         }}
         onPress={row.open}
         style={({ pressed }) => [panelStyles.tab, wide && panelStyles.wideTab, (active || pressed) && {
           backgroundColor: admin ? sidebar.accent : sidebar.settingsAccent,
         }]}>
-        <Text numberOfLines={1} style={[panelStyles.tabText, { color: active ? sidebar.accentForeground : sidebar.foreground }]}>{row.title}</Text>
+        {({ pressed }) => (
+          <Text numberOfLines={1} style={[panelStyles.tabText, { color: active || pressed ? sidebar.accentForeground : sidebar.foreground }]}>{row.title}</Text>
+        )}
       </Pressable>
     );
   });
@@ -102,7 +107,8 @@ export function WorkspacePanelLayout({ title, navigationLabel, rows, selected, a
       ) : (
         <ScrollView ref={tabs} horizontal showsHorizontalScrollIndicator={false} accessibilityRole="tablist"
           accessibilityLabel={navigationLabel} style={panelStyles.tabsViewport} contentContainerStyle={panelStyles.horizontalTabs}
-          onLayout={({ nativeEvent }) => { viewport.current = nativeEvent.layout.width; centerAdminTab(); }}>
+          onLayout={({ nativeEvent }) => { viewport.current = nativeEvent.layout.width; revealSelectedTab(); }}
+          onScroll={({ nativeEvent }) => { scrollOffset.current = nativeEvent.contentOffset.x; }} scrollEventThrottle={32}>
           {entries}
         </ScrollView>
       ))}

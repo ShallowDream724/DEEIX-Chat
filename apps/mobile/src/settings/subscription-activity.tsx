@@ -1,10 +1,12 @@
 import type { UserDailyActivityItem } from '@deeix/api-contract';
 import { useCallback, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { SessionHost } from '../session/host';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { settingRequest, useSettingsResource } from './api';
 import { ResourceState, useSettingsText } from './controls';
+import { useSettingsMessages } from './messages';
+import { colorOpacity } from './settings-layout';
 import { BillingHeading, BillingMetricTiles, BillingSegments, BillingText } from './subscription-ui';
 
 type ActivityMetric = 'tokens' | 'requests';
@@ -36,7 +38,8 @@ function activityCalendar(items: UserDailyActivityItem[]) {
   }
   const first = days[0] ? new Date(days[0].date + 'T00:00:00').getDay() : 0;
   const cells: (ActivityDay | null)[] = [...Array.from({ length: first }, () => null), ...days];
-  const weeks = Array.from({ length: Math.ceil(cells.length / 7) }, (_, index) => cells.slice(index * 7, index * 7 + 7));
+  const weeks = Array.from({ length: Math.ceil(cells.length / 7) }, (_, index) =>
+    Array.from({ length: 7 }, (_, day) => cells[index * 7 + day] ?? null));
   return {
     peak, total, active, longest, weeks,
     current: days.at(-1)?.requests === 0 ? previousStreak : streak,
@@ -46,7 +49,8 @@ function activityCalendar(items: UserDailyActivityItem[]) {
 
 export function SubscriptionActivity({ session, wide }: { session: SessionHost; wide: boolean }) {
   const t = useSettingsText();
-  const { colors, dark } = useMobileTheme();
+  const { activity: messages } = useSettingsMessages().subscriptionPage;
+  const { colors, dark, mutedSurface } = useMobileTheme();
   const [metric, setMetric] = useState<ActivityMetric>('tokens');
   const [selected, setSelected] = useState<ActivityDay>();
   const [chartWidth, setChartWidth] = useState(640);
@@ -65,7 +69,7 @@ export function SubscriptionActivity({ session, wide }: { session: SessionHost; 
   const number = (value: number) => value.toLocaleString(locale);
   const dayCount = (days: number) => t(`${number(days)} 天`, `${number(days)} ${days === 1 ? 'day' : 'days'}`);
   const legendColor = dark ? '#22c55e' : '#16a34a';
-  const shades = [colors.bubble, legendColor + '40', legendColor + '73', legendColor + 'b3', legendColor];
+  const shades = [mutedSurface, colorOpacity(legendColor, .25), colorOpacity(legendColor, .45), colorOpacity(legendColor, .7), legendColor];
   const level = (day: ActivityDay) => {
     const value = metric === 'tokens' ? Math.ceil(day.tokens / Math.max(1, calendar.peak) * 4) : Math.ceil(day.requests / 5);
     return Math.max(0, Math.min(4, value));
@@ -73,26 +77,26 @@ export function SubscriptionActivity({ session, wide }: { session: SessionHost; 
   const gridWidth = Math.max(640, chartWidth);
   const gap = 3;
   const cellSize = calendar.weeks.length ? (gridWidth - (calendar.weeks.length - 1) * gap) / calendar.weeks.length : 9;
-  return <View style={styles.section}>
+  return <View style={[styles.section, wide && styles.wideSection]}>
     <View style={styles.header}>
-      <BillingHeading>{t('过去一年活跃概览', 'Activity over the past year')}</BillingHeading>
+      <BillingHeading>{messages.title}</BillingHeading>
       <BillingSegments label={t('活跃指标', 'Activity metric')} value={metric} onChange={setMetric}
-        options={[{ value: 'tokens', label: 'Tokens' }, { value: 'requests', label: t('请求', 'Requests') }]} />
+        options={[{ value: 'tokens', label: messages.tokens }, { value: 'requests', label: messages.requests }]} />
     </View>
     {!activity.value ? <ResourceState error={activity.error} retry={activity.retry} /> : <>
       <BillingMetricTiles wide={wide} items={[
-        { label: t('单日最高 Tokens', 'Highest daily tokens'), value: calendar.peak ? number(calendar.peak) : '—' },
-        { label: t('当前连续活跃', 'Current streak'), value: dayCount(calendar.current) },
-        { label: t('最长连续活跃', 'Longest streak'), value: dayCount(calendar.longest) },
-        { label: t('活跃天数', 'Active days'), value: dayCount(calendar.active) },
+        { label: messages.peakDayTokens, value: calendar.peak ? number(calendar.peak) : '-' },
+        { label: messages.currentStreak, value: dayCount(calendar.current) },
+        { label: messages.longestStreak, value: dayCount(calendar.longest) },
+        { label: messages.totalActiveDays, value: dayCount(calendar.active) },
       ]} />
-      <View style={[styles.card, { backgroundColor: colors.bubble + '65' }]}>
+      <View style={[styles.card, { backgroundColor: colorOpacity(mutedSurface, .35) }]}>
         {calendar.total > 0 || calendar.peak > 0 ? <>
           <View onLayout={(event) => setChartWidth(event.nativeEvent.layout.width)}>
             <ScrollView horizontal nestedScrollEnabled>
               <View style={{ width: gridWidth, gap: 4, paddingBottom: 4 }}>
                 <View style={styles.months}>
-                  {months.map((month, index) => <View key={index} style={styles.month}><BillingText muted>{month}</BillingText></View>)}
+                  {months.map((month, index) => <Text key={index} numberOfLines={1} style={[styles.month, { color: colors.muted }]}>{month}</Text>)}
                 </View>
                 <View style={{ flexDirection: 'row', gap }}>
                   {calendar.weeks.map((week, weekIndex) => <View key={weekIndex} style={{ gap }}>
@@ -116,13 +120,13 @@ export function SubscriptionActivity({ session, wide }: { session: SessionHost; 
             <BillingText strong>{formatDate.format(new Date(selected.date + 'T00:00:00'))}</BillingText>
             <BillingText muted>{t('请求', 'Requests')} {number(selected.requests)} · Tokens {number(selected.tokens)}</BillingText>
           </View>}
-        </> : <View style={styles.empty}><BillingText muted>{t('过去一年还没有活跃记录', 'No activity in the past year')}</BillingText></View>}
+        </> : <View style={styles.empty}><BillingText muted>{messages.empty}</BillingText></View>}
         <View style={styles.legend}>
-          <BillingText muted>{t(`过去一年共发起 ${number(calendar.total)} 次模型请求`, `Made ${number(calendar.total)} model requests in the past year`)}</BillingText>
+          <BillingText muted>{messages.totalRequests.replace('{count}', number(calendar.total))}</BillingText>
           <View style={styles.legendScale}>
-            <BillingText muted>{t('较少', 'Less')}</BillingText>
+            <BillingText muted>{messages.less}</BillingText>
             {shades.map((color) => <View key={color} style={[styles.legendCell, { backgroundColor: color }]} />)}
-            <BillingText muted>{t('较多', 'More')}</BillingText>
+            <BillingText muted>{messages.more}</BillingText>
           </View>
         </View>
       </View>
@@ -131,14 +135,15 @@ export function SubscriptionActivity({ session, wide }: { session: SessionHost; 
 }
 
 const styles = StyleSheet.create({
-  section: { gap: 14 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  card: { borderRadius: 8, padding: 12, gap: 10 },
+  section: { gap: 16 },
+  wideSection: { gap: 20 },
+  header: { flexDirection: 'row', minHeight: 36, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  card: { borderRadius: 6, padding: 12, gap: 12 },
   months: { flexDirection: 'row' },
-  month: { flex: 1, minWidth: 0 },
+  month: { flex: 1, minWidth: 0, fontSize: 10, lineHeight: 10 },
   empty: { height: 104, alignItems: 'center', justifyContent: 'center' },
   selection: { gap: 3, paddingVertical: 3 },
-  legend: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 6 },
+  legend: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, paddingHorizontal: 4 },
   legendScale: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   legendCell: { width: 10, height: 10, borderRadius: 2 },
 });

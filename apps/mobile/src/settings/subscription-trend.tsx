@@ -7,6 +7,8 @@ import type { SessionHost } from '../session/host';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { settingRequest, useSettingsResource } from './api';
 import { ResourceState, useSettingsText } from './controls';
+import { useSettingsMessages } from './messages';
+import { colorOpacity } from './settings-layout';
 import { BillingDivider, BillingHeading, BillingMetricTiles, BillingSegments, BillingText } from './subscription-ui';
 
 type TrendView = 'daily' | 'monthly';
@@ -57,8 +59,9 @@ function chartPoints(items: Usage[]) {
 }
 
 export function UsageTrend({ session, display, wide }: { session: SessionHost; display: BillingDisplayOptions; wide: boolean }) {
-  const { colors } = useMobileTheme();
+  const { colors, chart1, mutedSurface } = useMobileTheme();
   const t = useSettingsText();
+  const { usageTrend: messages } = useSettingsMessages().subscriptionPage;
   const locale = session.user.locale || undefined;
   const [view, setView] = useState<TrendView>('daily');
   const [hidden, setHidden] = useState<string[]>([]);
@@ -82,9 +85,9 @@ export function UsageTrend({ session, display, wide }: { session: SessionHost; d
   }, [items]);
   const topModels = modelNames.slice(0, stackColors.length);
   const legend = topModels.map((name, index) => ({ name, label: name, color: stackColors[index] }));
-  if (modelNames.length > topModels.length) legend.push({ name: otherModel, label: t('其他', 'Other'), color: '#64748b' });
+  if (modelNames.length > topModels.length) legend.push({ name: otherModel, label: messages.otherModels, color: '#64748b' });
   const hasModelSeries = legend.length > 0;
-  if (!hasModelSeries) legend.push({ name: 'tokens', label: 'Tokens', color: colors.accent });
+  if (!hasModelSeries) legend.push({ name: 'tokens', label: 'Tokens', color: chart1 });
   const visible = legend.filter(({ name }) => !hidden.includes(name));
   const seriesFor = (model: UsageDailyModelResponse) => {
     const name = model.platformModelName || '—';
@@ -109,29 +112,29 @@ export function UsageTrend({ session, display, wide }: { session: SessionHost; d
   const axis = useMemo(() => new Intl.DateTimeFormat(locale, view === 'monthly' ? { month: 'short' } : { month: '2-digit', day: '2-digit' }), [locale, view]);
   const fullDate = useMemo(() => new Intl.DateTimeFormat(locale, view === 'monthly' ? { year: 'numeric', month: 'long' } : { dateStyle: 'medium' }), [locale, view]);
   const number = (value: number) => value.toLocaleString(locale);
-  const chartHeight = wide ? 185 : 145;
+  const chartHeight = 236;
   const columnWidth = Math.max(view === 'monthly' ? 28 : 14, chartWidth / Math.max(1, items.length));
   const tickStep = Math.max(1, Math.ceil(44 / columnWidth));
   const toggle = (name: string) => setHidden((current) => current.includes(name) ? current.filter((item) => item !== name) : [...current, name]);
 
-  return <View style={trendStyles.section}>
+  return <View style={[trendStyles.section, wide && trendStyles.wideSection]}>
     <View style={trendStyles.header}>
-      <BillingHeading>{view === 'daily' ? t('按天用量趋势', 'Daily usage trend') : t('按月用量趋势', 'Monthly usage trend')}</BillingHeading>
+      <BillingHeading>{view === 'daily' ? messages.dailyTitle : messages.monthlyTitle}</BillingHeading>
       <BillingSegments label={t('统计周期', 'Period')} value={view}
-        options={[{ value: 'daily', label: t('按天', 'Daily') }, { value: 'monthly', label: t('按月', 'Monthly') }]}
+        options={[{ value: 'daily', label: messages.daily }, { value: 'monthly', label: messages.monthly }]}
         onChange={(next) => { setView(next); setSelected(''); setHidden([]); }} />
     </View>
     {!resource.value ? <ResourceState error={resource.error} retry={resource.retry} /> : <>
       <BillingMetricTiles wide={wide} items={[
-        { icon: BadgeDollarSign, label: view === 'daily' ? t('本周期费用', 'Period cost') : t('近 12 个月费用', '12-month cost'), value: usageCost(total.cost, display) },
-        { icon: Braces, label: t('总 Tokens', 'Total tokens'), value: number(total.tokens) },
-        { icon: Activity, label: t('总调用', 'Total calls'), value: number(total.calls) },
-        { icon: Timer, label: t('平均耗时', 'Average latency'), value: total.latency ? latencyLabel(total.latency) : '0' },
+        { icon: BadgeDollarSign, label: view === 'daily' ? messages.metrics.periodCost : messages.metrics.yearCost, value: usageCost(total.cost, display) },
+        { icon: Braces, label: messages.metrics.totalTokens, value: number(total.tokens) },
+        { icon: Activity, label: messages.metrics.totalCalls, value: number(total.calls) },
+        { icon: Timer, label: messages.metrics.averageLatency, value: total.latency ? latencyLabel(total.latency) : '0' },
       ]} />
-      <View style={[trendStyles.card, { backgroundColor: colors.bubble + '65' }]}>
-        <View style={trendStyles.header}>
-          <BillingText strong>{view === 'daily' ? t('每日用量', 'Daily usage') : t('月度用量', 'Monthly usage')}</BillingText>
-          {items.length > 0 && <BillingText muted>{axis.format(items[0].date)} – {axis.format(items[items.length - 1].date)}</BillingText>}
+      <View style={[trendStyles.card, { backgroundColor: colorOpacity(mutedSurface, .35) }]}>
+        <View style={[trendStyles.header, trendStyles.chartHeader]}>
+          <BillingText strong>{view === 'daily' ? messages.dailyUsage : messages.monthlyUsage}</BillingText>
+          {items.length > 0 && <BillingText muted lines={1}>{axis.format(items[0].date)} - {axis.format(items[items.length - 1].date)}</BillingText>}
         </View>
         {hasUsage ? <>
           <View onLayout={(event) => setChartWidth(event.nativeEvent.layout.width)}>
@@ -179,17 +182,19 @@ export function UsageTrend({ session, display, wide }: { session: SessionHost; d
               </View>;
             })}
           </>}
-        </> : <View style={[trendStyles.empty, { height: chartHeight }]}><BillingText muted>{t('暂无用量数据。', 'No usage data.')}</BillingText></View>}
+        </> : <View style={trendStyles.empty}><BillingText muted>{messages.empty}</BillingText></View>}
       </View>
     </>}
   </View>;
 }
 
 const trendStyles = StyleSheet.create({
-  section: { gap: 14 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  card: { borderRadius: 8, padding: 12, gap: 12 },
-  empty: { alignItems: 'center', justifyContent: 'center' },
+  section: { gap: 16 },
+  wideSection: { gap: 20 },
+  header: { flexDirection: 'row', minHeight: 36, alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  chartHeader: { minHeight: 28, paddingHorizontal: 4 },
+  card: { borderRadius: 6, padding: 12, gap: 12 },
+  empty: { height: 220, alignItems: 'center', justifyContent: 'center' },
   legend: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 24, flexShrink: 1 },
   dot: { width: 8, height: 8, borderRadius: 4 },

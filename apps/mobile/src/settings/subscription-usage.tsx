@@ -11,15 +11,17 @@ import {
 import { nanousdToUSD } from '@deeix/core/billing/receipt';
 import { buildBillingServiceItemEntries, type BillingServiceItemEntry } from '@deeix/core/billing/service-billing-snapshot';
 import { isRecord, parseJSON, readFiniteNumber } from '@deeix/core/type-guards';
-import { RefreshCw, Search } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { ArrowDownUp, Check, ChevronLeft, ChevronRight, Funnel, RefreshCw, Search } from 'lucide-react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type LayoutRectangle } from 'react-native';
 import type { SessionHost } from '../session/host';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { settingRequest, useSettingsResource } from './api';
-import { ResourceState, SettingDialog, SettingItem, SettingPicker, useSettingsText } from './controls';
+import { ResourceState, SettingDialog, SettingItem, useSettingsText } from './controls';
+import { useSettingsMessages } from './messages';
+import { colorOpacity, SettingsButton, SettingsDropdown, SettingsPopover, SettingsSectionHeader, SettingsTextInput } from './settings-layout';
 import { latencyLabel } from './subscription-trend';
-import { BillingAction, BillingDivider, BillingHeading, BillingText } from './subscription-ui';
+import { BillingDivider, BillingHeading, BillingText } from './subscription-ui';
 
 type Labels = ReturnType<typeof useSettingsText>;
 type Usage = UsageLedgerResponse;
@@ -161,11 +163,17 @@ function UsageDetails({ row, display, time, close }: {
   </SettingDialog>;
 }
 
-const widths = [155, 154, 106, 106, 128, 76];
+const widths = [168, 160, 112, 112, 128, 80];
+const tableMinimum = widths.reduce((total, width) => total + width, 0);
 
 export function UsageLog({ session, display }: { session: SessionHost; display: BillingDisplayOptions }) {
   const t = useSettingsText();
-  const { colors } = useMobileTheme();
+  const { usageLog: messages } = useSettingsMessages().subscriptionPage;
+  const { colors, mutedSurface } = useMobileTheme();
+  const { width } = useWindowDimensions();
+  const searchTrigger = useRef<View>(null);
+  const [searchAnchor, setSearchAnchor] = useState<LayoutRectangle>();
+  const [tableWidth, setTableWidth] = useState(tableMinimum);
   const [query, setQuery] = useState('');
   const [term, setTerm] = useState('');
   const [status, setStatus] = useState('');
@@ -194,43 +202,68 @@ export function UsageLog({ session, display }: { session: SessionHost; display: 
     return Number.isFinite(timestamp) ? formatter.format(timestamp) : '—';
   };
   const charge = (nanousd: number) => formatBillingDisplayCompactAmountFromUSD(nanousdToUSD(nanousd), display);
-  const headerLabels = [t('时间', 'Time'), t('模型 / 服务', 'Model / service'), t('基础计费', 'Base billing'),
-    t('服务计费', 'Service billing'), t('结算后余额', 'Balance after settlement'), t('耗时', 'Latency')];
-  const searchLabel = t('搜索模型', 'Search models');
-  const pageCount = Math.max(1, Math.ceil((list.value?.total ?? 0) / Number(size)));
+  const { columns } = messages;
+  const headerLabels = [columns.time, columns.model, columns.baseBilling, columns.serviceBilling, columns.balanceAfter, columns.latency];
+  const total = list.value?.total ?? 0;
+  const pageCount = Math.max(1, Math.ceil(total / Number(size)));
+  const toolbarIconsOnly = width < 640;
+  const inlineSearch = width >= 768;
   const submitSearch = () => { setPage(1); setTerm(query.trim()); };
-  const cell = (value: string, index: number, header = false) => <View key={index} style={[styles.cell, { width: widths[index] }]}>
-    <BillingText strong={header || index === 1} muted={!header && (index === 0 || index === 5)}>{value}</BillingText>
+  const setFilter = (value: string) => { setPage(1); setStatus(value); };
+  const setOrder = (value: string) => { setPage(1); setSort(value); };
+  const filterOptions = [
+    { value: '', label: messages.filters.all }, { value: 'free', label: messages.filters.free }, { value: 'billable', label: messages.filters.billable },
+  ];
+  const sortOptions = [
+    { value: 'newest', label: messages.sort.newest }, { value: 'oldest', label: messages.sort.oldest },
+    { value: 'tokens_desc', label: messages.sort.tokensDesc }, { value: 'cost_desc', label: messages.sort.costDesc },
+    { value: 'latency_desc', label: messages.sort.latencyDesc },
+  ];
+  const searchInput = (autoFocus: boolean) => <View>
+    <SettingsTextInput value={query} onChangeText={setQuery} accessibilityLabel={messages.searchModel} placeholder={messages.searchModel}
+      returnKeyType="search" autoFocus={autoFocus} autoCapitalize="none" autoCorrect={false} style={styles.searchInput}
+      onSubmitEditing={() => { submitSearch(); setSearchAnchor(undefined); }} />
+    <View pointerEvents="none" accessible={false} style={styles.searchIcon}>
+      <Search size={14} color={colors.muted} strokeWidth={1.5} />
+    </View>
+  </View>;
+  const cell = (value: string, index: number, header = false) => <View key={index} style={[styles.cell,
+    index === 5 && styles.latencyCell, { width: widths[index] * Math.max(1, tableWidth / tableMinimum) }]}>
+    <BillingText lines={1} strong={header || index === 1 || index === 4} muted={!header && (index === 0 || index === 5)}>{value}</BillingText>
   </View>;
 
   return <View style={styles.section}>
-    <BillingHeading>{t('调用日志', 'Usage logs')}</BillingHeading>
-    <View style={styles.searchRow}>
-      <View style={[styles.searchField, { borderColor: colors.border }]}>
-        <Search size={15} color={colors.subtle} strokeWidth={1.7} accessible={false} />
-        <TextInput value={query} onChangeText={setQuery} accessibilityLabel={searchLabel} placeholder={searchLabel}
-          placeholderTextColor={colors.subtle} returnKeyType="search" onSubmitEditing={submitSearch} autoCapitalize="none"
-          style={[styles.input, { color: colors.foreground }]} />
+    <SettingsSectionHeader title={messages.title} />
+    <View style={styles.toolbar}>
+      {inlineSearch ? <View style={styles.wideSearch}>{searchInput(false)}</View> : (
+        <View ref={searchTrigger} collapsable={false}>
+          <SettingsButton icon={Search} label={messages.searchModel} iconOnly={toolbarIconsOnly} onPress={() =>
+            searchTrigger.current?.measureInWindow((x, y, width, height) => setSearchAnchor({ x, y, width, height }))} />
+        </View>
+      )}
+      <SettingsDropdown icon={Funnel} label={t('筛选', 'Filter')} iconOnly={toolbarIconsOnly}
+        options={filterOptions.map(({ value, label }) => ({ label, icon: value === status ? Check : undefined, action: () => setFilter(value) }))} />
+      <SettingsDropdown icon={ArrowDownUp} label={t('排序', 'Sort')} iconOnly={toolbarIconsOnly}
+        options={sortOptions.map(({ value, label }) => ({ label, icon: value === sort ? Check : undefined, action: () => setOrder(value) }))} />
+      <View style={styles.refresh}>
+        <SettingsButton icon={RefreshCw} label={t('刷新', 'Refresh')} iconOnly disabled={!list.value && !list.error} onPress={list.retry} />
       </View>
-      <BillingAction icon={RefreshCw} label={t('刷新', 'Refresh')} onPress={list.retry} />
     </View>
-    <View style={styles.filters}>
-      <View style={styles.filter}><SettingPicker label={t('类型', 'Type')} value={status} onChange={(value) => { setPage(1); setStatus(value); }} options={[
-        { value: '', label: t('全部', 'All') }, { value: 'free', label: t('免费模型', 'Free models') }, { value: 'billable', label: t('计费模型', 'Billable models') },
-      ]} /></View>
-      <View style={styles.filter}><SettingPicker label={t('排序', 'Sort')} value={sort} onChange={(value) => { setPage(1); setSort(value); }} options={[
-        { value: 'newest', label: t('最新调用', 'Newest calls') }, { value: 'oldest', label: t('最早调用', 'Oldest calls') },
-        { value: 'tokens_desc', label: t('Tokens 最多', 'Most tokens') }, { value: 'cost_desc', label: t('费用最高', 'Highest cost') },
-        { value: 'latency_desc', label: t('耗时最长', 'Longest latency') },
-      ]} /></View>
-    </View>
-    {!list.value ? <ResourceState error={list.error} retry={list.retry} /> : !rows.length
-      ? <BillingText muted>{t('暂无调用日志', 'No usage logs.')}</BillingText> : <>
-      <ScrollView horizontal nestedScrollEnabled>
+    {searchAnchor && !inlineSearch && <SettingsPopover anchor={searchAnchor} minWidth={280} onClose={() => setSearchAnchor(undefined)} style={styles.searchPopover}>
+      {searchInput(true)}
+      {!!query.trim() && <View style={styles.clearSearch}>
+        <SettingsButton label={t('清空搜索', 'Clear search')} variant="ghost" small onPress={() => { setQuery(''); setPage(1); setTerm(''); }} />
+      </View>}
+    </SettingsPopover>}
+    <View onLayout={(event) => setTableWidth(event.nativeEvent.layout.width)}>
+      <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false}>
         <View>
-          <View style={[styles.tableRow, { backgroundColor: colors.bubble + '65', borderColor: colors.border }]}>
+          <View style={[styles.tableRow, { borderColor: colors.border }]}>
             {headerLabels.map((label, index) => cell(label, index, true))}
           </View>
+          {!rows.length && <View style={[styles.tableState, { width: Math.max(120, tableWidth), borderColor: colors.border }]}>
+            {!list.value ? <ResourceState error={list.error} retry={list.retry} /> : <BillingText muted>{messages.empty}</BillingText>}
+          </View>}
           {rows.map((row) => {
             const name = rowName(row, t);
             const base = row.metered ? '—' : charge(row.base.reduce((total, service) => total + service.billedNanousd, 0));
@@ -240,34 +273,39 @@ export function UsageLog({ session, display }: { session: SessionHost; display: 
               accessibilityLabel={values.map((value, index) => headerLabels[index] + ' ' + value).join(', ')}
               accessibilityHint={t('查看调用明细', 'Opens usage details')}
               onPress={() => setDetail(row)} style={({ pressed }) => [styles.tableRow, { borderColor: colors.border,
-                backgroundColor: pressed ? colors.bubble + '65' : colors.background }]}>
+                backgroundColor: pressed ? colorOpacity(mutedSurface, .5) : colors.background }]}>
               {values.map((value, index) => cell(value, index))}
             </Pressable>;
           })}
         </View>
       </ScrollView>
-    </>}
-    {list.value && (rows.length > 0 || page > 1) && <>
-      <SettingPicker label={t('每页记录数', 'Rows per page')} value={size}
-        options={['10', '25', '50', '100'].map((value) => ({ value, label: value }))} onChange={(value) => { setPage(1); setSize(value); }} />
-      <View style={styles.pagination}>
-        <BillingAction label={t('上一页', 'Previous')} disabled={page <= 1} onPress={() => setPage(page - 1)} />
-        <BillingText muted>{page} / {pageCount}</BillingText>
-        <BillingAction label={t('下一页', 'Next')} disabled={page >= pageCount} onPress={() => setPage(page + 1)} />
+    </View>
+    {list.value && <View style={styles.pagination}>
+      <BillingText muted>{t(`共 ${total} 条，第 ${Math.min(page, pageCount)} / ${pageCount} 页`, `${total} total · Page ${Math.min(page, pageCount)} / ${pageCount}`)}</BillingText>
+      <View style={styles.pageControls}>
+        <SettingsButton icon={ChevronLeft} label={t('上一页', 'Previous page')} variant="ghost" iconOnly small disabled={page <= 1} onPress={() => setPage(page - 1)} />
+        <SettingsDropdown label={t(`${size} 条 / 页`, `${size} per page`)}
+          options={['10', '25', '50', '100'].map((value) => ({ label: value, icon: value === size ? Check : undefined, action: () => { setPage(1); setSize(value); } }))} />
+        <SettingsButton icon={ChevronRight} label={t('下一页', 'Next page')} variant="ghost" iconOnly small disabled={page >= pageCount} onPress={() => setPage(page + 1)} />
       </View>
-    </>}
+    </View>}
     {detail && <UsageDetails row={detail} display={display} time={time(detail.item)} close={() => setDetail(undefined)} />}
   </View>;
 }
 
 const styles = StyleSheet.create({
   section: { gap: 12 },
-  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  searchField: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderRadius: 7, paddingHorizontal: 9, minHeight: 36 },
-  input: { fontSize: 13, paddingVertical: 5, flex: 1, minWidth: 0 },
-  filters: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 12 },
-  filter: { flex: 1, minWidth: 155 },
-  tableRow: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, minHeight: 38 },
+  toolbar: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40 },
+  wideSearch: { flex: 1, maxWidth: 320, minWidth: 190 },
+  searchInput: { paddingLeft: 32 },
+  searchIcon: { position: 'absolute', left: 12, top: 0, bottom: 0, justifyContent: 'center' },
+  searchPopover: { padding: 12, gap: 8 },
+  clearSearch: { alignItems: 'flex-end' },
+  refresh: { marginLeft: 'auto' },
+  tableRow: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, minHeight: 40 },
+  tableState: { minHeight: 72, alignItems: 'center', justifyContent: 'center', padding: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   cell: { minWidth: 0, paddingHorizontal: 8, paddingVertical: 6 },
-  pagination: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8 },
+  latencyCell: { alignItems: 'flex-end' },
+  pagination: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 },
+  pageControls: { flexDirection: 'row', alignItems: 'center', gap: 8 },
 });

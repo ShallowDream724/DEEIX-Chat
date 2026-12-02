@@ -6,9 +6,11 @@ import { Check } from 'lucide-react-native';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useMobileTheme } from '../theme/mobile-theme';
-import { ActionState, ResourceState, SettingInput, type useSettingAction, useSettingsText } from './controls';
+import { ActionState, ResourceState, type useSettingAction, useSettingsText } from './controls';
+import { useSettingsMessages } from './messages';
 import type { useMobileCheckout } from './mobile-checkout';
-import { BillingAction, BillingHeading, BillingText } from './subscription-ui';
+import { colorOpacity, SettingsButton, SettingsTextInput } from './settings-layout';
+import { BillingText } from './subscription-ui';
 
 type Plan = BillingPlanResponse;
 type Price = BillingPriceResponse;
@@ -81,55 +83,56 @@ export function PlanSelection({ plans, plansError, retry, current, isCurrent, pr
   canPay: boolean; paymentMessage?: string; onSelect: (choice: PlanPayment) => void;
 }) {
   const t = useSettingsText();
-  const { colors } = useMobileTheme();
+  const { colors, mutedSurface } = useMobileTheme();
   const { width } = useWindowDimensions();
-  const columns = width >= 1100 ? 4 : width >= 720 ? 2 : 1;
-  const actionLabels = {
-    current: t('当前方案', 'Current plan'),
-    unavailable: t('不可用', 'Unavailable'),
-    renew: t('续费', 'Renew'),
-    subscribe: t('订阅', 'Subscribe'),
-    switch: t('切换', 'Switch'),
-    upgrade: t('升级', 'Upgrade'),
-    freeBlocked: t('基础方案', 'Base plan'),
-  };
+  const wide = width >= 1280;
+  const columns = wide ? 4 : 1;
+  const { actions, plans: planMessages } = useSettingsMessages().subscriptionPage;
   if (!plans) return <ResourceState error={plansError} retry={retry} />;
   if (!plans.length) return <BillingText muted>{t('暂无可订阅方案', 'No subscription plans available.')}</BillingText>;
   return <>
-    {Array.from({ length: Math.ceil(plans.length / columns) }, (_, rowIndex) => (
-      <View key={rowIndex} style={styles.planRow}>
-        {plans.slice(rowIndex * columns, (rowIndex + 1) * columns).map((plan) => {
-          const price = defaultPrice(plan);
-          const currentPlan = isCurrent(plan);
-          const highlighted = currentPlan || selected === plan.id;
-          const action = resolvePlanAction(plan, price, currentPlan, current, protectedRank);
-          const primary = action === 'subscribe' || action === 'upgrade' || action === 'renew';
-          const disabled = switchAction.busy || !price || action === 'current' || action === 'freeBlocked' || price.amountCents > 0 && !canPay;
-          return <View key={plan.id} style={[
-            styles.plan, columns === 1 && styles.planCompact,
-            { backgroundColor: colors.bubble + '54', borderColor: highlighted ? colors.foreground : 'transparent' },
-          ]}>
-            <View style={[styles.planTitle, columns === 1 && { flex: 1 }]}>
-              <BillingHeading>{plan.name || plan.code}</BillingHeading>
-              {columns === 1 ? <BillingText muted>{priceLabel(price, display, t)}</BillingText>
-                : <Text style={[styles.planPrice, { color: colors.foreground }]}>{priceLabel(price, display, t)}</Text>}
-            </View>
-            <BillingAction label={switchAction.busy && selected === plan.id ? t('处理中', 'Processing') : actionLabels[action]}
-              disabled={disabled} primary={primary} onPress={() => {
-                if (price) onSelect({ plan, price, action, startsAfterHigher: protectedRank > planRank(plan) });
-              }} />
-            {columns > 1 && <View style={styles.planFeatures}>
-              {planFeatures(plan, display, t).slice(0, 6).map((feature, index) => <View key={index} style={styles.feature}>
-                <Check size={14} strokeWidth={1.6} color={colors.foreground} accessible={false} />
-                <View style={{ flex: 1 }}><BillingText muted>{feature}</BillingText></View>
-              </View>)}
-            </View>}
-          </View>;
-        })}
-        {rowIndex === Math.floor(plans.length / columns) && Array.from({ length: columns - plans.length % columns }, (_, index) =>
-          <View key={'empty-' + index} style={{ flex: 1 }} />)}
-      </View>
-    ))}
+    <View style={[styles.planList, wide && styles.planListWide]}>
+      {Array.from({ length: Math.ceil(plans.length / columns) }, (_, rowIndex) => {
+        const rowPlans = plans.slice(rowIndex * columns, (rowIndex + 1) * columns);
+        return (
+          <View key={rowIndex} style={styles.planRow}>
+            {rowPlans.map((plan) => {
+              const price = defaultPrice(plan);
+              const currentPlan = isCurrent(plan);
+              const highlighted = currentPlan || selected === plan.id;
+              const action = resolvePlanAction(plan, price, currentPlan, current, protectedRank);
+              const primary = action === 'subscribe' || action === 'upgrade' || action === 'renew';
+              const disabled = switchAction.busy || !price || action === 'current' || action === 'freeBlocked' || price.amountCents > 0 && !canPay;
+              return (
+                <View key={plan.id} style={[
+                  styles.plan, wide ? styles.planWide : styles.planCompact,
+                  { backgroundColor: colorOpacity(mutedSurface, .3), borderColor: highlighted ? colors.foreground : 'transparent' },
+                ]}>
+                  <View style={[styles.planTitle, !wide && styles.planTitleCompact]}>
+                    <Text accessibilityRole="header" numberOfLines={1} style={[styles.planName, wide && styles.planNameWide, { color: colors.foreground }]}>
+                      {plan.name || plan.code}
+                    </Text>
+                    {wide ? <Text style={[styles.planPrice, { color: colors.foreground }]}>{priceLabel(price, display, t)}</Text>
+                      : <BillingText muted>{priceLabel(price, display, t)}</BillingText>}
+                  </View>
+                  <SettingsButton label={switchAction.busy && selected === plan.id ? actions.processing : planMessages.actions[action]}
+                    disabled={disabled} variant={primary ? 'primary' : action === 'current' ? 'secondary' : 'outline'} onPress={() => {
+                      if (price) onSelect({ plan, price, action, startsAfterHigher: protectedRank > planRank(plan) });
+                    }} />
+                  {wide && <View style={styles.planFeatures}>
+                    {planFeatures(plan, display, t).slice(0, 6).map((feature, index) => <View key={index} style={styles.feature}>
+                      <Check size={14} strokeWidth={1.6} color={colors.foreground} accessible={false} />
+                      <View style={styles.featureCopy}><BillingText muted>{feature}</BillingText></View>
+                    </View>)}
+                  </View>}
+                </View>
+              );
+            })}
+            {Array.from({ length: columns - rowPlans.length }, (_, index) => <View key={'empty-' + index} style={styles.emptyPlan} />)}
+          </View>
+        );
+      })}
+    </View>
     {!!paymentMessage && plans.some((plan) => (defaultPrice(plan)?.amountCents ?? 0) > 0) && <BillingText muted>{paymentMessage}</BillingText>}
     <ActionState state={switchAction} />
   </>;
@@ -159,9 +162,11 @@ export function PaymentSelection({ config, display, balance, payment, close, che
   config: BillingConfigResponse; display: BillingDisplayOptions; balance: number; payment: PlanPayment | 'topup';
   close: () => void; checkout: ReturnType<typeof useMobileCheckout>;
 }) {
-  const { colors } = useMobileTheme();
+  const { colors, mutedSurface } = useMobileTheme();
   const t = useSettingsText();
+  const messages = useSettingsMessages().subscriptionPage;
   const { action } = checkout;
+  const topUp = payment === 'topup';
   const channels = getPaymentChannels(config, t);
   const channelKey = (channel: PaymentChannel) => channel.provider + ':' + (channel.type ?? '');
   const [choice, setChoice] = useState('');
@@ -182,13 +187,12 @@ export function PaymentSelection({ config, display, balance, payment, close, che
     const payAmount = baseCurrency === currency ? baseAmount : Math.round(baseAmount * rate);
     return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(payAmount / 100);
   };
-  const description = payment === 'topup' ? t('输入充值金额并确认支付方式。', 'Enter a top-up amount and confirm the payment method.')
+  const description = topUp ? messages.topUp.description
     : payment.plan.name + ' · ' + priceLabel(payment.price, display, t);
-  const effect = payment !== 'topup' && (payment.action === 'upgrade'
-    ? t('升级后更高方案立即生效，未用权益会顺延保留。', 'The higher plan takes effect immediately. Unused entitlement time is carried forward.')
+  const effect = !topUp && (payment.action === 'upgrade'
+    ? messages.payment.upgradeDescription
     : payment.action === 'renew' && (payment.startsAfterHigher
-      ? t('已购的更高方案到期后，本次续费的方案生效。', 'The renewed plan takes effect after your higher-tier subscription ends.')
-      : t('续费会追加当前方案的可用时间。', 'Renewal adds time to the current plan.')));
+      ? messages.payment.renewAfterHigherDescription : messages.payment.renewDescription));
   const submit = () => {
     if (!selected || !checkout.canStart || action.busy || payment === 'topup' && !validAmount) return;
     void checkout.start({
@@ -201,48 +205,76 @@ export function PaymentSelection({ config, display, balance, payment, close, che
   };
   const currentBalance = formatBillingDisplayBalanceFromUSD(balance, display);
   return <>
-    <BillingText muted>{description}</BillingText>
-    {effect && <BillingText muted>{effect}</BillingText>}
-    {payment === 'topup' && <>
-      <BillingText muted>{t(`当前余额 ${currentBalance}`, `Current balance ${currentBalance}`)}</BillingText>
-      <SettingInput label={t('充值金额', 'Amount') + ' (' + (inputCurrency === 'CNY' ? '¥' : '$') + ')'}
-        value={amount} onChangeText={setAmount} keyboardType="decimal-pad" editable={!action.busy} />
-    </>}
-    {channels.map((channel) => {
+    <View style={styles.paymentCopy}>
+      <BillingText muted>{description}</BillingText>
+      {effect && <BillingText muted>{effect}</BillingText>}
+    </View>
+    {topUp && <View style={styles.paymentField}>
+      <View style={styles.labelRow}>
+        <BillingText muted>{messages.topUp.amount}</BillingText>
+        <BillingText muted lines={1}>{messages.topUp.currentBalance.replace('{value}', currentBalance)}</BillingText>
+      </View>
+      <View>
+        <SettingsTextInput accessibilityLabel={messages.topUp.amountAria} style={styles.amountInput}
+          value={amount} onChangeText={setAmount} keyboardType="decimal-pad" editable={!action.busy} />
+        <View pointerEvents="none" accessible={false} style={styles.amountPrefix}>
+          <BillingText muted>{inputCurrency === 'CNY' ? '¥' : '$'}</BillingText>
+        </View>
+      </View>
+    </View>}
+    {topUp && channels.length > 0 && <BillingText muted>{messages.payment.method}</BillingText>}
+    <View style={[styles.paymentChannels, topUp && styles.topUpChannels]}>{channels.map((channel) => {
       const checked = selected && channelKey(selected) === channelKey(channel);
       return <Pressable key={channelKey(channel)} accessibilityRole="radio" accessibilityState={{ checked, disabled: action.busy }}
         disabled={action.busy} onPress={() => setChoice(channelKey(channel))}
-        style={({ pressed }) => [styles.channel, {
-          backgroundColor: checked || pressed ? colors.bubble + '54' : colors.background,
+        style={({ pressed }) => [styles.channel, topUp && styles.topUpChannel, {
+          backgroundColor: checked || pressed ? colorOpacity(mutedSurface, .25) : 'transparent',
           borderColor: checked ? colors.foreground : colors.border,
         }]}>
-        <View style={styles.channelLabel}>
-          <BillingText strong>{channel.label}</BillingText>
-          {(payment !== 'topup' || validAmount) && <BillingText muted>{providerAmount(channel.provider)}</BillingText>}
+        <View style={[styles.channelLabel, topUp && styles.topUpChannelLabel]}>
+          <BillingText strong={!topUp || checked} muted={topUp && !checked}>{channel.label}</BillingText>
+          {(!topUp || validAmount) && <BillingText muted>{providerAmount(channel.provider)}</BillingText>}
         </View>
-        {checked && <Check size={16} color={colors.foreground} accessible={false} />}
+        {!topUp && checked && <Check size={16} color={colors.foreground} accessible={false} />}
       </Pressable>;
-    })}
+    })}</View>
     {!channels.length && <BillingText muted>{t('支付渠道未开启', 'Payment methods are disabled.')}</BillingText>}
     <ActionState state={action} />
     <View style={styles.dialogActions}>
-      <BillingAction label={t('取消', 'Cancel')} disabled={action.busy} onPress={close} />
-      <BillingAction primary label={payment === 'topup' ? t('充值', 'Top up') : t('继续支付', 'Continue payment')}
+      <SettingsButton label={messages.actions.cancel} small variant="ghost" disabled={action.busy} onPress={close} />
+      <SettingsButton small variant="primary" label={action.busy ? messages.actions.processing : topUp ? messages.topUp.confirm : messages.payment.continue}
         disabled={action.busy || !checkout.canStart || !selected || payment === 'topup' && !validAmount} onPress={submit} />
     </View>
   </>;
 }
 
 const styles = StyleSheet.create({
-  planRow: { flexDirection: 'row', gap: 8 },
-  plan: { flex: 1, minWidth: 0, gap: 14, borderRadius: 8, borderWidth: 1, padding: 12 },
+  planList: { gap: 8 },
+  planListWide: { paddingTop: 16, gap: 16 },
+  planRow: { flexDirection: 'row', gap: 16 },
+  plan: { flex: 1, minWidth: 0, gap: 12, borderRadius: 6, borderWidth: 1, padding: 12 },
+  planWide: { borderRadius: 8, borderWidth: 2, padding: 20, gap: 24, minHeight: 416 },
   planCompact: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   planTitle: { minWidth: 0, gap: 4 },
-  planPrice: { fontSize: 18, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  planFeatures: { gap: 9 },
-  feature: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
-  channel: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8,
-    borderWidth: 1, borderRadius: 8, paddingHorizontal: 11, paddingVertical: 9 },
-  channelLabel: { flex: 1, minWidth: 0, gap: 3 },
-  dialogActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, paddingTop: 5 },
+  planTitleCompact: { flex: 1 },
+  planName: { fontSize: 14, lineHeight: 20, fontWeight: '500' },
+  planNameWide: { fontSize: 18, lineHeight: 28, fontWeight: '600' },
+  planPrice: { fontSize: 24, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  planFeatures: { gap: 12 },
+  feature: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+  featureCopy: { flex: 1 },
+  emptyPlan: { flex: 1 },
+  paymentCopy: { gap: 4 },
+  paymentField: { gap: 6 },
+  labelRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
+  amountInput: { paddingLeft: 28 },
+  amountPrefix: { position: 'absolute', left: 12, top: 0, bottom: 0, justifyContent: 'center' },
+  paymentChannels: { gap: 8 },
+  topUpChannels: { flexDirection: 'row', flexWrap: 'wrap' },
+  channel: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+    borderWidth: 1, borderRadius: 8, padding: 12 },
+  topUpChannel: { minHeight: 36, width: '48%', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4 },
+  topUpChannelLabel: { alignItems: 'center', gap: 0 },
+  channelLabel: { flex: 1, minWidth: 0, gap: 4 },
+  dialogActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 },
 });

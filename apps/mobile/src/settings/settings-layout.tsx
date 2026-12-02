@@ -14,15 +14,22 @@ export function colorOpacity(color: string, opacity: number) {
 }
 
 export function SettingsSection({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
-  const { colors } = useMobileTheme();
   const { width } = useWindowDimensions();
   return (
     <View style={[styles.section, { gap: width >= 1280 ? 24 : width >= 768 ? 20 : 16 }]}>
-      <View style={[styles.sectionHeader, width >= 768 && styles.sectionHeaderTablet]}>
-        <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.foreground }]}>{title}</Text>
-        {actions ? <View style={styles.actions}>{actions}</View> : null}
-      </View>
+      <SettingsSectionHeader title={title} actions={actions} />
       {children}
+    </View>
+  );
+}
+
+export function SettingsSectionHeader({ title, actions, style }: { title: string; actions?: ReactNode; style?: StyleProp<ViewStyle> }) {
+  const { colors } = useMobileTheme();
+  const { width } = useWindowDimensions();
+  return (
+    <View style={[styles.sectionHeader, width >= 768 && styles.sectionHeaderTablet, style]}>
+      <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.foreground }]}>{title}</Text>
+      {actions ? <View style={styles.actions}>{actions}</View> : null}
     </View>
   );
 }
@@ -100,12 +107,12 @@ export function SettingsButton({ label, icon: Icon, onPress, disabled, variant =
   icon?: LucideIcon;
   onPress: () => void;
   disabled?: boolean;
-  variant?: "outline" | "primary" | "ghost" | "danger";
+  variant?: "outline" | "primary" | "secondary" | "ghost" | "danger";
   small?: boolean;
   iconOnly?: boolean;
 }) {
   const { colors, dark, input, primaryForeground, dangerForeground, controlAccent } = useMobileTheme();
-  const background = variant === "primary" ? colors.accent : variant === "danger" ? dark ? colorOpacity(colors.danger, .6) : colors.danger :
+  const background = variant === "primary" ? colors.accent : variant === "secondary" ? colors.bubble : variant === "danger" ? dark ? colorOpacity(colors.danger, .6) : colors.danger :
     variant === "outline" && dark ? colorOpacity(input, .3) : "transparent";
   const foreground = variant === "primary" ? primaryForeground : variant === "danger" ? dangerForeground : variant === "ghost" ? colors.muted : colors.foreground;
   return (
