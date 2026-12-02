@@ -68,7 +68,7 @@ export async function clearQuestionBankBinding(owner: BankOwner, revision?: stri
 }
 
 export async function openQuestionBankLogin() {
-  await openBrowserAsync('https://yun.139.com/archive-book-h5/');
+  await openBrowserAsync('https://yun.139.com/archive-book-h5/', { createTask: false });
 }
 
 export async function importQuestionBankBinding(owner: BankOwner) {

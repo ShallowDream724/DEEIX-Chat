@@ -16,6 +16,7 @@ function BindingSettings({ owner: { origin, userId }, onBound, onUnbound }: Prop
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const active = useRef(false);
+  const inFlight = useRef(false);
 
   useEffect(() => {
     active.current = true;
@@ -28,30 +29,34 @@ function BindingSettings({ owner: { origin, userId }, onBound, onUnbound }: Prop
   }, [origin, userId]);
 
   const perform = async (action: () => Promise<void>, message: string) => {
-    if (working) return;
+    if (inFlight.current) return;
+    inFlight.current = true;
     setWorking(true);
     setError('');
     try { await action(); }
     catch (reason) { if (active.current) setError(reason instanceof QuestionBankImportError ? reason.message : message); }
-    finally { if (active.current) setWorking(false); }
+    finally {
+      inFlight.current = false;
+      if (active.current) setWorking(false);
+    }
   };
 
   if (bound === undefined) return <ActivityIndicator accessibilityLabel="正在读取题库绑定" color={colors.muted} />;
   return <View style={styles.stack}>
     <Text accessibilityRole="header" style={[styles.title, { color: colors.foreground }]}>移动云盘题库</Text>
     <Text style={[styles.description, { color: colors.muted }]}>
-      {bound ? '已绑定。查询时会将选中的题目裁图发送给移动云盘。' : '登录移动云盘后，选择你从题库工具导出的 JSON 授权文件。'}
+      {bound ? '当前题框由移动云盘查询。' : '用手机号在移动云盘登录。已有题库授权文件，可以导入后直接在这里查题。'}
     </Text>
     {error ? <Text accessibilityLiveRegion="polite" style={[styles.description, { color: colors.danger }]}>{error}</Text> : null}
     <View style={styles.actions}>
-      <TextButton label={bound ? '更换授权文件' : '导入授权文件'} colors={colors} primary disabled={working}
+      {!bound && <TextButton label="登录移动云盘" colors={colors} primary disabled={working}
+        onPress={() => void perform(openQuestionBankLogin, '无法打开移动云盘登录页，请重试。')} />}
+      <TextButton label={bound ? '更换授权文件' : '导入已有授权'} colors={colors} disabled={working}
         onPress={() => void perform(async () => {
           if (!await importQuestionBankBinding({ origin, userId }) || !active.current) return;
           setBound(true);
           onBound?.();
         }, '无法保存授权文件，请重试。')} />
-      <TextButton label="登录移动云盘" colors={colors} disabled={working}
-        onPress={() => void perform(openQuestionBankLogin, '无法打开移动云盘登录页。')} />
       {bound ? <TextButton label="解除绑定" colors={colors} danger disabled={working}
         onPress={() => void perform(async () => {
           await clearQuestionBankBinding({ origin, userId });

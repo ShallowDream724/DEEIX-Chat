@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { uploadComposerAttachment } from '../composer/composer-api';
 import type { ComposerSavedFile } from '../composer/composer-contract';
 import type { ChatLocalAttachment } from '../media/attachments';
-import { isQuestionBankBindingRequired, searchQuestionBank } from '../question-bank';
+import { hasQuestionBankBinding, isQuestionBankBindingRequired, searchQuestionBank } from '../question-bank';
 import type { QuestionBankTiming } from '../question-bank/client';
 import { composeQuestionCrop, isQuestionCropAvailable, proposePageRegions, type QuestionCropResult } from '../question-crop';
 import { detectedProblemId, mergeDetection, orderedRegions, overlap, questionVersion, type CameraProblem, type QuestionRegion } from './camera-problems';
@@ -32,7 +32,7 @@ export type CameraPage = {
 
 type BankCandidates = Awaited<ReturnType<typeof searchQuestionBank>>;
 type BankResult = { version: string; timing?: QuestionBankTiming & { cropMs: number; elapsedMs: number } } & (
-  { kind: 'loading' } | { kind: 'binding' } | { kind: 'answer'; candidates: BankCandidates } |
+  { kind: 'loading' } | { kind: 'answer'; candidates: BankCandidates } |
   { kind: 'empty' } | { kind: 'error'; message: string }
 );
 type ModelResult = { version: string } & (
@@ -48,11 +48,18 @@ function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message.trim() ? error.message : fallback;
 }
 
+export function bankQuestionVersion(problem: CameraProblem) {
+  if (!problem.regions.length) return undefined;
+  // Local and cloud labels can differ for the same crop.
+  return JSON.stringify(problem.regions.map((region) => [region.pageId, ...toCropBox(region)]));
+}
+
 export function useCameraVision(questionMode: boolean, options?: CameraVisionOptions) {
   const [pages, setPages] = useState<CameraPage[]>([]);
   const [problems, setProblems] = useState<CameraProblem[]>([]);
   const [results, setResults] = useState<Record<string, QuestionResults>>({});
   const [busySolving, setBusySolving] = useState(false);
+  const [bankBindingRequired, setBankBindingRequired] = useState(false);
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const live = useRef(true);
@@ -125,8 +132,12 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
     setResults(next);
   }
 
-  function updateResult(id: string, update: Partial<QuestionResults>) {
-    publishResults({ ...resultsRef.current, [id]: { ...resultsRef.current[id], ...update } });
+  function updateBankResult(version: string, bank?: BankResult) {
+    const next = { ...resultsRef.current };
+    for (const problem of problemsRef.current) {
+      if (bankQuestionVersion(problem) === version) next[problem.id] = { ...next[problem.id], bank };
+    }
+    publishResults(next);
   }
 
   function resultKey(id: string, version: string) { return JSON.stringify([id, version]); }
@@ -141,19 +152,24 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
 
   function updateProblems(next: CameraProblem[]) {
     const nextResults: Record<string, QuestionResults> = {};
-    const versions = new Map(next.filter((item) => item.regions.length || item.pageWithoutFrame).map((item) => [item.id, questionVersion(item)]));
-    for (const [id, controller] of bankWork.current) {
-      if (resultsRef.current[id]?.bank?.version !== versions.get(id)) {
+    const bankVersions = new Set(next.map(bankQuestionVersion));
+    const previousBank = new Map<string, BankResult>();
+    for (const { bank } of Object.values(resultsRef.current)) if (bank) previousBank.set(bank.version, bank);
+    for (const [version, controller] of bankWork.current) {
+      if (!bankVersions.has(version)) {
         controller.abort();
-        bankWork.current.delete(id);
+        bankWork.current.delete(version);
       }
     }
-    for (const [id, version] of versions) {
+    for (const problem of next) {
+      const { id } = problem;
+      const bankVersion = bankQuestionVersion(problem);
+      if (!bankVersion && !problem.pageWithoutFrame) continue;
+      const version = questionVersion(problem);
       const previous = resultsRef.current[id];
-      const key = resultKey(id, version);
       nextResults[id] = {
-        bank: previous?.bank?.version === version ? previous.bank : bankCache.current.get(key),
-        model: previous?.model?.version === version ? previous.model : modelCache.current.get(key),
+        bank: bankVersion ? previousBank.get(bankVersion) ?? bankCache.current.get(bankVersion) : undefined,
+        model: previous?.model?.version === version ? previous.model : modelCache.current.get(resultKey(id, version)),
       };
     }
     problemsRef.current = next;
@@ -315,7 +331,7 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
       const entry: PageWork = { controller, upload: { controller: new AbortController() } };
       work.current.set(page.id, entry);
       if (page.attachment.mimeType?.startsWith('video/')) continue;
-      startUpload(page, entry);
+      if (!questionMode) startUpload(page, entry);
       if (singleFrame) {
         const id = `manual:${page.id}`;
         editPage(page.id, [{ id, label: '1', regions: [{ ...singleFrame, id, pageId: page.id, kind: 'stem' }] }]);
@@ -385,21 +401,24 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
     return id;
   }
 
-  async function lookup(id: string, retry = false) {
+  async function lookup(version: string, retry = false) {
     const owner = optionsRef.current?.bankOwner;
-    const problem = problemsRef.current.find((item) => item.id === id && item.regions.length);
-    if (!owner || !problem || !isQuestionCropAvailable || bankWork.current.has(id)) return;
-    const version = questionVersion(problem);
-    const result = resultsRef.current[id]?.bank;
-    if (!retry && result?.version === version) return;
+    if (!live.current || bankBindingRequired || !owner || !isQuestionCropAvailable || bankWork.current.has(version)) return;
+    const problem = problemsRef.current.find((item) => bankQuestionVersion(item) === version);
+    if (!problem || (!retry && resultsRef.current[problem.id]?.bank)) return;
     const lookupStarted = performance.now();
-    freezeProblem(id);
     const controller = new AbortController();
     const { signal } = controller;
-    bankWork.current.set(id, controller);
-    updateResult(id, { bank: { version, kind: 'loading' } });
+    bankWork.current.set(version, controller);
+    updateBankResult(version, { version, kind: 'loading' });
     let crop: QuestionCropResult | undefined;
     try {
+      const bound = await hasQuestionBankBinding(owner);
+      if (signal.aborted) return;
+      if (!bound) {
+        requireBankBinding();
+        return;
+      }
       const cropStarted = performance.now();
       const input = pagesRef.current.flatMap((page) => {
         const regions = problem.regions.filter((region) => region.pageId === page.id).map(toCropBox);
@@ -413,31 +432,33 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
       if (!signal.aborted) {
         const timing = stages && { ...stages, cropMs, elapsedMs: Math.round(performance.now() - lookupStarted) };
         const bank: BankResult = candidates.length ? { version, kind: 'answer', candidates, timing } : { version, kind: 'empty', timing };
-        remember(bankCache.current, resultKey(id, version), bank);
-        updateResult(id, { bank });
+        remember(bankCache.current, version, bank);
+        updateBankResult(version, bank);
       }
     } catch (error) {
-      if (!signal.aborted) updateResult(id, { bank: isQuestionBankBindingRequired(error)
-        ? { version, kind: 'binding' } : { version, kind: 'error', message: errorMessage(error, '题库查询失败') } });
+      if (signal.aborted) return;
+      if (isQuestionBankBindingRequired(error)) requireBankBinding();
+      else updateBankResult(version, { version, kind: 'error', message: errorMessage(error, '题库查询失败') });
     } finally {
       crop?.dispose();
-      if (bankWork.current.get(id) === controller) bankWork.current.delete(id);
+      if (bankWork.current.get(version) === controller) bankWork.current.delete(version);
     }
   }
 
-  function clearBankResults() {
+  function requireBankBinding() {
     bankWork.current.forEach((controller) => controller.abort());
     bankWork.current.clear();
     bankCache.current.clear();
+    setBankBindingRequired(true);
     publishResults(Object.fromEntries(Object.entries(resultsRef.current).map(([id, result]) => [id, { model: result.model }])));
   }
 
-  function cancelLookup(id: string) {
-    const task = bankWork.current.get(id);
+  function cancelLookup(version: string) {
+    const task = bankWork.current.get(version);
     if (!task) return;
     task.abort();
-    bankWork.current.delete(id);
-    if (live.current && resultsRef.current[id]?.bank?.kind === 'loading') updateResult(id, { bank: undefined });
+    bankWork.current.delete(version);
+    if (live.current) updateBankResult(version);
   }
 
   function cancelSolve() {
@@ -527,5 +548,6 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
     return selected.map(({ id, attachment }) => ({ id, attachment, uploaded: work.current.get(id)?.upload.ready }));
   }
 
-  return { pages, problems, results, busySolving, addAttachments, removePages, editPage, freezeProblem, wholePage, questionByNumber, lookup, cancelLookup, clearBankResults, solve, cancelSolve, submitDetails, followUpPages, stop };
+  return { pages, problems, results, busySolving, bankBindingRequired, addAttachments, removePages, editPage, freezeProblem, wholePage, questionByNumber,
+    lookup, cancelLookup, requireBankBinding, resumeBankLookup: () => setBankBindingRequired(false), solve, cancelSolve, submitDetails, followUpPages, stop };
 }

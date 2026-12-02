@@ -3,13 +3,14 @@ import { Camera, ChevronLeft, Crop, Ellipsis } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { Animated, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { QuestionBankBinding } from '../question-bank';
 import type { ChatTheme } from '../theme/mobile-theme';
 import { detectedProblemId, questionVersion, type CameraProblem, type QuestionRegion } from './camera-problems';
 import { CameraQuestionCanvas } from './camera-question-canvas';
 import { CameraQuestionReading, ReadingStatus, readingKey, type AnswerReading, type AnswerSource } from './camera-question-reading';
 import { ReviewButton, ReviewPager } from './camera-review-controls';
 import type { CameraFollowUpInput, CameraVisionOptions } from './camera-vision-api';
-import type { CameraPage, useCameraVision } from './use-camera-vision';
+import { bankQuestionVersion, type CameraPage, type useCameraVision } from './use-camera-vision';
 import { useQuestionSheet, type PaperPosition } from './use-question-sheet';
 
 type DraftPage = { pageId: string; start: CameraProblem[]; problems: CameraProblem[]; active?: string };
@@ -57,6 +58,7 @@ export function CameraQuestionReview(props: Props) {
   const [lastRelease, setLastRelease] = useState(0);
   const dragging = useRef(false);
   const [numberEntry, setNumberEntry] = useState<string>();
+  const [managingBinding, setManagingBinding] = useState(false);
   const [picks, setPicks] = useState(workspace.current.picks);
   const [sources, setSources] = useState(workspace.current.sources);
   const wantedSolve = useRef<string | undefined>(undefined);
@@ -78,22 +80,22 @@ export function CameraQuestionReview(props: Props) {
   const activeProblem = activeFrame && vision.problems.find((problem) => problem.id === activeFrame.id);
   const frameChanged = activeProblem && editing && activeFrame && questionVersion(activeFrame) !== questionVersion(onlyOnPage([activeProblem], page.id)[0] ?? activeProblem);
   const source = activeFrame ? sources[activeFrame.id] ?? 'bank' : 'bank';
+  const bankOwner = options?.bankOwner;
+  const showBinding = source === 'bank' && (managingBinding || vision.bankBindingRequired);
   const activeReading = activeProblem ? readingKey(activeProblem, source) : '';
   const currentRegion = activeFrame?.regions.find(({ id }) => id === edit?.active) ?? activeFrame?.regions[0];
   const previous = vision.pages[index - 1];
   const previousQuestion = previous && onlyOnPage(vision.problems, previous.id).filter((item) => item.regions.length).at(-1);
-  const bankVersion = activeProblem && questionVersion(activeProblem);
+  const bankVersion = activeProblem && bankQuestionVersion(activeProblem);
   const lookup = useRef(vision.lookup);
   lookup.current = vision.lookup;
   const cancelLookup = useRef(vision.cancelLookup);
   cancelLookup.current = vision.cancelLookup;
-  const canLookup = activeProblem && activeProblem.regions.length > 0 &&
-    !(activeProblem.provisional && page.inspection === 'loading' && !activeId);
   useEffect(() => {
-    if (editing || source !== 'bank' || !activeProblem || !canLookup || !options?.bankOwner) return;
-    const timer = setTimeout(() => void lookup.current(activeProblem.id), 160);
-    return () => { clearTimeout(timer); cancelLookup.current(activeProblem.id); };
-  }, [activeProblem?.id, bankVersion, canLookup, editing, source, options?.bankOwner?.origin, options?.bankOwner?.userId]);
+    if (editing || source !== 'bank' || !bankVersion || !bankOwner || showBinding) return;
+    void lookup.current(bankVersion);
+    return () => cancelLookup.current(bankVersion);
+  }, [bankVersion, editing, source, showBinding, bankOwner?.origin, bankOwner?.userId]);
   useEffect(() => {
     if (!activeProblem || wantedSolve.current !== activeProblem.id || source !== 'model' || editing || vision.busySolving) return;
     wantedSolve.current = undefined;
@@ -106,14 +108,18 @@ export function CameraQuestionReview(props: Props) {
       if (numberEntry !== undefined) { setNumberEntry(undefined); return true; }
       if (times) { setTimes(false); return true; }
       if (menu) { setMenu(false); return true; }
+      if (managingBinding) { setManagingBinding(false); return true; }
       return false;
     };
     return () => { reviewBack.current = undefined; };
-  }, [editing, menu, numberEntry, reviewBack, times]);
+  }, [editing, managingBinding, menu, numberEntry, reviewBack, times]);
 
   function pick(id: string, region?: string) {
     setTimes(false);
-    if (activeFrame?.id !== id) wantedSolve.current = undefined;
+    if (activeFrame?.id !== id) {
+      wantedSolve.current = undefined;
+      setManagingBinding(false);
+    }
     setPicks((current) => current[page.id] === id ? current : { ...current, [page.id]: id });
     vision.freezeProblem(id);
     if (region && editing) setDraft((current) => current && current.active !== region ? { ...current, active: region } : current);
@@ -227,6 +233,7 @@ export function CameraQuestionReview(props: Props) {
     if (editing) finishEdit();
     setMenu(false);
     setTimes(false);
+    setManagingBinding(false);
     props.onPage(next);
   }
   const addPage = props.onAdd && (() => { if (editing) finishEdit(); props.onAdd?.(); });
@@ -317,27 +324,35 @@ export function CameraQuestionReview(props: Props) {
             onPress={() => sheet.snap(sheet.position === 'overview' ? 'split' : 'overview')}>
             <View style={[styles.grab, { backgroundColor: colors.border }]} /></Pressable></View> : null}
         {!wide && vision.pages.length > 1 ? <ReviewPager colors={colors} index={index} count={vision.pages.length} onPage={moveToPage} /> : null}
-        {activeProblem && !editingPanel ? <>
+        {activeProblem && !editingPanel ? (
           <View style={[styles.sourceTabs, { backgroundColor: colors.bubble }]}>
             <SourceTab selected={source === 'bank'} label="搜题库" colors={colors} onPress={() => { wantedSolve.current = undefined; setSources((current) => ({ ...current, [activeProblem.id]: 'bank' })); }} />
             <SourceTab selected={source === 'model'} label="AI 答" colors={colors} onPress={() => {
               wantedSolve.current = activeProblem.id;
+              setManagingBinding(false);
               if (editing) finishEdit();
               setSources((current) => ({ ...current, [activeProblem.id]: 'model' }));
             }} />
           </View>
-          {frameChanged ? <View style={styles.empty}><ReadingStatus colors={colors} message="正在调整题框" /></View> :
+        ) : null}
+        {editingPanel ? null : showBinding && bankOwner ? <ScrollView contentContainerStyle={styles.bindingPanel}>
+          <QuestionBankBinding owner={bankOwner} onUnbound={vision.requireBankBinding} onBound={() => {
+            setManagingBinding(false);
+            vision.resumeBankLookup();
+          }} />
+          {managingBinding && !vision.bankBindingRequired ? <ReviewButton label="返回题库结果" colors={colors} onPress={() => setManagingBinding(false)} /> : null}
+        </ScrollView> : activeProblem ? frameChanged ? <View style={styles.empty}><ReadingStatus colors={colors} message="正在调整题框" /></View> :
           <CameraQuestionReading key={activeReading} problem={activeProblem} source={source}
             reading={{ ...reading[activeReading], offset: workspace.current.offsets[activeReading] }} onReading={updateReading}
             onExpand={() => sheet.snap('overview')} onCollapse={() => { if (sheet.position !== 'reading') sheet.snap('reading'); }}
-            colors={colors} vision={vision} options={options} onFollowUp={props.onFollowUp} onAdd={addPage} />}
-        </> : !editingPanel ? <View style={styles.empty}>
+            colors={colors} vision={vision} options={options} onFollowUp={props.onFollowUp} onAdd={addPage}
+            onManageBinding={bankOwner && (() => setManagingBinding(true))} /> : <View style={styles.empty}>
           <ReadingStatus colors={colors} loading={page.inspection === 'loading'} message={inspectText ?? '选一个题框查看答案。'} />
           <ReviewButton colors={colors} label="使用整页" kind="outline" onPress={() => useWholePage()} />
           {options?.onSolve ? <ReviewButton colors={colors} label="按题号解答" onPress={() => setNumberEntry('')} /> : null}
           <ReviewButton colors={colors} label="手动框题" onPress={beginEdit} />
           {addPage ? <ReviewButton colors={colors} label="再拍一页" icon={<Camera color={colors.foreground} size={20} />} onPress={addPage} /> : null}
-        </View> : null}
+        </View>}
         </SafeAreaView></Animated.View> : null}
       {menu ? <Pressable accessibilityRole="button" accessibilityLabel="收起照片操作" onPress={() => { setMenu(false); setTimes(false); }} style={StyleSheet.absoluteFill} /> : null}
       <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, wide && { right: '49%' }]}>{photoHeader}{menuContent}</View>
@@ -401,5 +416,6 @@ const styles = StyleSheet.create({
   sourceTabs: { flexDirection: 'row', marginHorizontal: 15, marginTop: 4, marginBottom: 4, borderRadius: 10, padding: 3 },
   sourceTab: { flex: 1, minHeight: 33, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
   sourceLabel: { fontSize: 14, fontWeight: '700' },
+  bindingPanel: { paddingHorizontal: 17, paddingTop: 14, paddingBottom: 24, gap: 16 },
   empty: { paddingHorizontal: 17, paddingVertical: 12, alignItems: 'flex-start', gap: 8 },
 });

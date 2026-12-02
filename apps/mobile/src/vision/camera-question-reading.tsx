@@ -4,19 +4,19 @@ import { ArrowRight, Camera } from 'lucide-react-native';
 import { MessageMarkdown } from '../chat/ui/message-markdown';
 import { RichReader } from '../chat/ui/rich-reader';
 import { isQuestionCropAvailable } from '../question-crop';
-import { prepareQuestionBankFollowupImages, QuestionBankBinding, QuestionBankResults, questionBankFollowupContext } from '../question-bank';
+import { prepareQuestionBankFollowupImages, QuestionBankResults, questionBankFollowupContext } from '../question-bank';
 import { useMobileTheme, type ChatTheme } from '../theme/mobile-theme';
 import { questionLabel, questionVersion, type CameraProblem } from './camera-problems';
 import { ReviewButton } from './camera-review-controls';
 import type { CameraFollowUpInput, CameraVisionOptions } from './camera-vision-api';
-import type { useCameraVision } from './use-camera-vision';
+import { bankQuestionVersion, type useCameraVision } from './use-camera-vision';
 
 export type AnswerSource = 'bank' | 'model';
 export type AnswerReading = { offset?: number; candidate?: number; workingPrompt?: string; asking?: boolean };
 type Vision = ReturnType<typeof useCameraVision>;
 type FollowUp = Omit<CameraFollowUpInput, 'pages'>;
 
-export function CameraQuestionReading({ problem, source, reading, onReading, onExpand, onCollapse, colors, vision, options, onFollowUp, onAdd }: {
+export function CameraQuestionReading({ problem, source, reading, onReading, onExpand, onCollapse, colors, vision, options, onFollowUp, onAdd, onManageBinding }: {
   problem: CameraProblem;
   source: AnswerSource;
   reading: AnswerReading;
@@ -28,13 +28,13 @@ export function CameraQuestionReading({ problem, source, reading, onReading, onE
   options?: CameraVisionOptions;
   onFollowUp?: (input: FollowUp) => boolean;
   onAdd?: () => void;
+  onManageBinding?: () => void;
 }) {
   const { dark } = useMobileTheme();
   const [richContent, setRichContent] = useState('');
   const [followError, setFollowError] = useState('');
   const [preparingFollowUp, setPreparingFollowUp] = useState(false);
   const followWork = useRef<AbortController | null>(null);
-  const [binding, setBinding] = useState(false);
   const scroll = useRef<ScrollView>(null);
   const scrollY = useRef(reading.offset ?? 0);
   const beginTouch = useRef<{ x: number; y: number; atTop: boolean } | null>(null);
@@ -90,20 +90,15 @@ export function CameraQuestionReading({ problem, source, reading, onReading, onE
 
   const bankSection = () => {
     if (!options?.bankOwner || !isQuestionCropAvailable) return <ReadingStatus colors={colors} message="当前设备无法裁图查题，可以切换到 AI。" />;
-    if (binding || result?.bank?.kind === 'binding') {
-      return <QuestionBankBinding owner={options.bankOwner} onUnbound={vision.clearBankResults} onBound={() => {
-        setBinding(false);
-        if (result?.bank?.kind === 'binding') void vision.lookup(problem.id, true);
-      }} />;
-    }
-    if (!problem.regions.length) return <ReadingStatus colors={colors} message="题库需要题框。展开卷面后可以手选。" action="展开卷面" onAction={onExpand} />;
+    const version = bankQuestionVersion(problem);
+    if (!version) return <ReadingStatus colors={colors} message="题库需要题框。展开卷面后可以手选。" action="展开卷面" onAction={onExpand} />;
     switch (result?.bank?.kind) {
       case 'answer': return <QuestionBankResults candidates={result.bank.candidates} selectedIndex={reading.candidate ?? 0}
         onIndexChange={(candidate) => { onReading({ candidate, offset: 0 }); scroll.current?.scrollTo({ y: 0, animated: false }); }} />;
       case 'loading': return <ReadingStatus loading colors={colors} message="在题库中查找原题" />;
-      case 'error': return <ReadingStatus colors={colors} message={result.bank.message} action="重试查题" onAction={() => void vision.lookup(problem.id, true)} />;
+      case 'error': return <ReadingStatus colors={colors} message={result.bank.message} action="重试查题" onAction={() => void vision.lookup(version, true)} />;
       case 'empty': return <ReadingStatus colors={colors} message="题库未找到匹配题目。" />;
-      default: return <ReadingStatus colors={colors} message={problem.provisional ? '正在定位题目' : '正在准备题目'} />;
+      default: return <ReadingStatus loading colors={colors} message="正在准备查题" />;
     }
   };
 
@@ -148,12 +143,12 @@ export function CameraQuestionReading({ problem, source, reading, onReading, onE
       }}>
       {source === 'bank' ? <View style={styles.solution}>
         {bankSection()}
-        {options?.bankOwner && result?.bank?.kind !== 'binding' ? <View style={styles.binding}>
-          <ReviewButton label={binding ? '返回题库结果' : '管理题库绑定'} colors={colors} onPress={() => setBinding(!binding)} />
+        {onManageBinding ? <View style={styles.binding}>
+          <ReviewButton label="管理题库绑定" colors={colors} onPress={onManageBinding} />
         </View> : null}
       </View> : modelSection()}
     </ScrollView>
-    {(onAdd || onFollowUp) && !binding ? <View style={[styles.followup, { borderColor: colors.border }]}>
+    {onAdd || onFollowUp ? <View style={[styles.followup, { borderColor: colors.border }]}>
       {reading.asking ? <>
         <TextInput value={reading.workingPrompt ?? ''} editable={!preparingFollowUp} onChangeText={(workingPrompt) => { setFollowError(''); onReading({ workingPrompt }); }}
           autoFocus multiline placeholder="想继续问什么？" placeholderTextColor={colors.muted} accessibilityLabel="追问题目"
@@ -181,6 +176,8 @@ export function CameraQuestionReading({ problem, source, reading, onReading, onE
 }
 
 export function readingKey(problem: CameraProblem, source: AnswerSource) {
+  const bankVersion = source === 'bank' && bankQuestionVersion(problem);
+  if (bankVersion) return JSON.stringify([source, bankVersion]);
   return JSON.stringify([problem.id, questionVersion(problem), source]);
 }
 
