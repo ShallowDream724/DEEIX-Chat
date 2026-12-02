@@ -1,7 +1,7 @@
 import { Brain } from "lucide-react-native";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
-import Svg, { Defs, LinearGradient, Path, Rect, Stop } from "react-native-svg";
+import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import type { ControlValue } from "./composer-contract";
 import { controlValueLabel, type ModelControl } from "./composer-model";
 import type { ComposerPalette } from "./composer-theme";
@@ -41,52 +41,68 @@ export function effortTint(levels: ModelControl["options"], index: number, dark:
   return `rgb(${channels.join(",")})`;
 }
 
-const sparks = [
-  { offset: 0.16, y: 5, phase: 0.85, size: 2 },
-  { offset: 0.28, y: 11, phase: 0.25, size: 2 },
-  { offset: 0.24, y: 7, phase: 0.56, size: 3 },
-  { offset: 0.19, y: 15, phase: 0.95, size: 2 },
-  { offset: 0.41, y: 3, phase: 0.08, size: 2 },
-  { offset: 0.32, y: 14, phase: 0.41, size: 3 },
-  { offset: 0.46, y: 10, phase: 0.71, size: 2 },
-  { offset: 0.21, y: 4, phase: 0.62, size: 3 },
-  { offset: 0.38, y: 17, phase: 0.33, size: 2 },
+const particles = [
+  { phase: 0.08, size: 1.5, start: 18, reach: 0.78, y: -4, drift: -3 },
+  { phase: 0.63, size: 1.9, start: 13, reach: 1, y: 2, drift: 2 },
+  { phase: 0.31, size: 1.2, start: 24, reach: 0.9, y: 5, drift: 3 },
+  { phase: 0.85, size: 1.6, start: 16, reach: 0.68, y: -1, drift: -2 },
+  { phase: 0.49, size: 1.3, start: 22, reach: 0.89, y: -6, drift: 1 },
+  { phase: 0.94, size: 1.8, start: 15, reach: 0.8, y: 4, drift: 1 },
+  { phase: 0.22, size: 1.5, start: 30, reach: 1, y: 1, drift: -5 },
+  { phase: 0.74, size: 1.1, start: 20, reach: 0.63, y: -6, drift: -2 },
+  { phase: 0.38, size: 1.9, start: 28, reach: 0.85, y: 4, drift: -3 },
+  { phase: 0.55, size: 1.3, start: 14, reach: 0.64, y: -2, drift: -5 },
+  { phase: 0.04, size: 1.2, start: 32, reach: 0.94, y: 3, drift: 5 },
+  { phase: 0.69, size: 1.7, start: 16, reach: 0.76, y: -5, drift: 2 },
+  { phase: 0.17, size: 1.4, start: 27, reach: 0.98, y: 0, drift: 4 },
+  { phase: 0.8, size: 1.5, start: 23, reach: 0.72, y: 6, drift: 2 },
+  { phase: 0.44, size: 1.3, start: 19, reach: 0.83, y: -3, drift: -2 },
+  { phase: 0.97, size: 1.8, start: 24, reach: 0.91, y: -1, drift: 4 },
 ];
 
-const CometTail = memo(function CometTail({ strength }: { strength: number }) {
+const EffortDust = memo(function EffortDust({ position, strength, width, ahead, tint }: {
+  position: Animated.Value;
+  strength: number;
+  width: number;
+  ahead: boolean;
+  tint: string;
+}) {
   const clock = useRef(new Animated.Value(0)).current;
-  const length = Math.round(23 + strength * 56);
-  const nodes = useMemo(() => sparks.slice(0, 2 + Math.round(strength * 7)).map((spark) => {
-    const phase = Animated.modulo(Animated.add(clock, spark.phase), 1);
-    return {
-      ...spark,
-      translateX: phase.interpolate({ inputRange: [0, 1], outputRange: [7, -5 - strength * 19] }),
-      opacity: phase.interpolate({ inputRange: [0, 0.15, 0.35, 1], outputRange: [0, 0.7, 1, 0] }),
-    };
-  }), [clock, strength]);
+  const nodes = useMemo(() => {
+    const reach = Math.min(width * (0.12 + strength * 0.66), 210);
+    const direction = ahead ? 1 : -1;
+    const peakOpacity = 0.23 + strength * 0.23;
+    return particles.slice(0, 3 + Math.round(strength * 13)).map((particle) => {
+      const phase = Animated.modulo(Animated.add(clock, particle.phase), 1);
+      const distance = reach * particle.reach;
+      return {
+        ...particle,
+        translateX: phase.interpolate({
+          inputRange: [0, 0.24, 0.6, 1],
+          outputRange: [0, 0.38, 0.75, 1].map((progress) => direction * (particle.start + progress * distance)),
+        }),
+        translateY: phase.interpolate({ inputRange: [0, 1], outputRange: [0, particle.drift] }),
+        opacity: phase.interpolate({
+          inputRange: [0, 0.14, 0.32, 0.62, 1],
+          outputRange: [0, 0.82, 1, 0.44, 0].map((alpha) => alpha * peakOpacity),
+        }),
+      };
+    });
+  }, [ahead, clock, strength, width]);
   useEffect(() => {
     clock.setValue(0);
     const loop = Animated.loop(Animated.timing(clock, {
-      toValue: 1, easing: Easing.linear, duration: 2200 - Math.round(strength * 1660), useNativeDriver: true, isInteraction: false,
+      toValue: 1, easing: Easing.linear, duration: 2400 - Math.round(strength * 800), useNativeDriver: true, isInteraction: false,
     }));
     loop.start();
     return () => loop.stop();
   }, [clock, strength]);
-  return <View style={[styles.tail, { width: length, opacity: 0.33 + strength * 0.57 }]}>
-    <Svg width={length} height={railHeight} viewBox="0 0 80 24" preserveAspectRatio="none">
-      <Defs><LinearGradient id="wake" x1="0%" x2="100%" y1="0%" y2="0%">
-        <Stop offset="0" stopColor="white" stopOpacity={0} /><Stop offset=".4" stopColor="white" stopOpacity={0.22} />
-        <Stop offset=".76" stopColor="white" stopOpacity={0.74} /><Stop offset="1" stopColor="white" />
-      </LinearGradient></Defs>
-      <Path d="M0 12 C12 6 58 5 80 6 V18 C43 19 10 18 0 12Z" fill="url(#wake)" opacity={0.12} />
-      <Path d="M0 12 C17 7 58 6 80 7 V17 C43 18 14 17 0 12Z" fill="url(#wake)" opacity={0.25} />
-      <Path d="M0 12 C21 8 58 7 80 8 V16 C43 17 18 16 0 12Z" fill="url(#wake)" opacity={0.48} />
-      <Path d="M0 12 C24 10 58 9 80 9 V15 C43 15 22 14 0 12Z" fill="url(#wake)" opacity={0.44} />
-    </Svg>
-    {nodes.map(({ offset, y, phase, size, opacity, translateX }) => <Animated.View key={phase} style={[styles.spark, {
-      right: length * offset, top: y, width: size, height: size, opacity, transform: [{ translateX }],
+  return <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ translateX: position }] }]}>
+    {nodes.map(({ y, phase, size, opacity, translateX, translateY }) => <Animated.View key={phase} style={[styles.particle, {
+      left: inset - size / 2, top: (railHeight - size) / 2 + y, width: size, height: size,
+      backgroundColor: tint, opacity, transform: [{ translateX }, { translateY }],
     }]} />)}
-  </View>;
+  </Animated.View>;
 });
 
 export function EffortSlider({ control, value, color, onChange }: {
@@ -158,8 +174,10 @@ export function EffortSlider({ control, value, color, onChange }: {
           <Svg width={width} height={railHeight}><Defs><LinearGradient id="tint" x1="0%" x2="100%" y1="0%" y2="0%">
             <Stop offset="0" stopColor={color.surface} stopOpacity={0.17} /><Stop offset="1" stopColor={color.surface} stopOpacity={0} />
           </LinearGradient></Defs><Rect width={width} height={railHeight} fill="url(#tint)" /></Svg>
-          {!reduceMotion && strength > 0 && <CometTail strength={strength} />}
         </Animated.View>}
+        {!reduceMotion && travel > 0 && strength > 0 &&
+          <EffortDust position={position} strength={strength} width={width} ahead={picked === 0}
+            tint={picked === 0 ? tint : "#faf6ff"} />}
         <View style={[styles.outline, { borderColor: color.line }]} />
       </View>
       <View style={styles.stops} pointerEvents="none">
@@ -198,8 +216,7 @@ const styles = StyleSheet.create({
   rail: { height: railHeight, borderRadius: railHeight / 2, overflow: "hidden" },
   outline: { ...StyleSheet.absoluteFill, borderWidth: StyleSheet.hairlineWidth, borderRadius: railHeight / 2 },
   fill: { position: "absolute", left: 0, height: railHeight },
-  tail: { position: "absolute", right: 0, height: railHeight, overflow: "hidden" },
-  spark: { position: "absolute", borderRadius: 3, backgroundColor: "#fff" },
+  particle: { position: "absolute", borderRadius: 1 },
   stops: { position: "absolute", left: 0, right: 0, height: thumbSize, justifyContent: "center" },
   dot: { position: "absolute", width: 4, height: 4, borderRadius: 2 },
   thumb: { position: "absolute", left: 0, width: thumbSize, height: thumbSize, borderRadius: inset, borderWidth: StyleSheet.hairlineWidth,

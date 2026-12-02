@@ -1,0 +1,14 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+android {
+  namespace 'com.deeix.chat.camera'
+}
+
+dependencies {
+  implementation(rootProject.findProject(':expo-camera') == null
+    ? 'host.exp.exponent:expo.modules.camera:56.0.8' : project(':expo-camera'))
+  implementation 'androidx.camera:camera-core:1.6.0'
+}

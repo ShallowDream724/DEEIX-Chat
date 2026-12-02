@@ -1,6 +1,8 @@
+import { requireOptionalNativeModule } from 'expo';
 import { CameraView, useCameraPermissions, useMicrophonePermissions, type CameraType } from 'expo-camera';
+import { Flashlight, Images, RefreshCw, X } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Linking, Modal, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, findNodeHandle, Image, Linking, Modal, Platform, Pressable, StatusBar, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { AndroidSystemBars } from '../system/android-system-bars';
 import { useMobileTheme } from '../theme/mobile-theme';
@@ -20,7 +22,16 @@ type Props = {
 
 const VIDEO_MAX_SECONDS = 30;
 const VIDEO_MAX_BYTES = 20 * 1024 * 1024;
-const cameraBackground = '#111214';
+const cameraBackground = '#000';
+const cameraForeground = '#fff';
+const cameraAccent = '#ffda65';
+const zoomSteps = [1, 2, 3, 4];
+const captureModes = [{ id: 'camera', label: '相机' }, { id: 'problem', label: '拍题' }] as const;
+
+type CameraCapabilities = { maxZoomRatio: number; hasFlash: boolean };
+const nativeCamera = Platform.OS === 'android' ? requireOptionalNativeModule<{
+  getCapabilities(viewTag: number): Promise<CameraCapabilities | null>;
+}>('DeeixCamera') : null;
 
 type VideoHold = {
   view?: CameraView;
@@ -33,6 +44,7 @@ export function CameraComposer({ visible, ...props }: Props) {
   const requestClose = useRef<(() => void) | undefined>(undefined);
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" statusBarTranslucent navigationBarTranslucent
+      supportedOrientations={['portrait', 'landscape']}
       onRequestClose={() => (requestClose.current ?? props.onClose)()}>
       {visible && (
         <SafeAreaProvider style={styles.fill}>
@@ -58,12 +70,17 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
   const [captureMode, setCaptureMode] = useState<'picture' | 'video'>('picture');
   const [ready, setReady] = useState(false);
   const [torch, setTorch] = useState(false);
+  const [capabilities, setCapabilities] = useState<CameraCapabilities | null>(null);
+  const [zoomRatio, setZoomRatio] = useState(1);
+  const [galleryThumbnail, setGalleryThumbnail] = useState<string>();
+  const [previewSpace, setPreviewSpace] = useState({ width: 0, height: 0 });
   const [busy, setBusy] = useState<'photo' | 'video-start' | 'video' | 'stopping' | 'gallery' | 'permission' | null>(null);
   const [reviewIndex, setReviewIndex] = useState<number | null>(null);
   const [photoDraft, setPhotoDraft] = useState('');
   const [error, setError] = useState('');
   const [keyboardInset, setKeyboardInset] = useState(0);
   const camera = useRef<CameraView>(null);
+  const cameraHost = useRef<View>(null);
   const active = useRef(true);
   const owningCapture = useRef(new Set<string>());
   const inFlight = useRef(false);
@@ -77,6 +94,11 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
   const vision = useCameraVision(problem, options);
   const capture = vision.pages;
   const { dark, colors } = useMobileTheme();
+  const { width, height } = useWindowDimensions();
+  const compact = height < 620;
+  const landscape = width > height && width >= 520;
+  const previewRatio = landscape ? 4 / 3 : 3 / 4;
+  const previewWidth = Math.min(previewSpace.width, previewSpace.height * previewRatio);
 
   requestClose.current = () => { if (!reviewBack.current?.()) close(); };
 
@@ -163,6 +185,26 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
       inFlight.current = false;
       if (active.current) setBusy(null);
     }
+  }
+
+  function readCameraCapabilities(view: CameraView) {
+    if (!nativeCamera) return;
+    const tag = findNodeHandle(cameraHost.current);
+    if (tag === null) return;
+    void nativeCamera.getCapabilities(tag).then((result) => {
+      if (camera.current !== view || !active.current || !result) return;
+      setCapabilities(result);
+      setZoomRatio((ratio) => ratio <= result.maxZoomRatio ? ratio : 1);
+      if (!result.hasFlash) setTorch(false);
+    }).catch(() => {});
+  }
+
+  function flipCamera() {
+    setReady(false);
+    setCapabilities(null);
+    setZoomRatio(1);
+    setTorch(false);
+    setFacing(facing === 'back' ? 'front' : 'back');
   }
 
   async function startVideoHold() {
@@ -256,6 +298,8 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
     try {
       const files = await pickImageAttachments({ imagesOnly: problem, multiple: available > 1, limit: available });
       if (files.length && active.current) {
+        const image = files.find((file) => file.mimeType?.startsWith('image/'));
+        if (image) setGalleryThumbnail(image.uri);
         setReady(false);
         const index = replaceIndex.current ?? capture.length;
         replaceIndex.current = undefined;
@@ -308,6 +352,12 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
   const usingCamera = permission?.granted && foreground && !selected && busy !== 'gallery';
   const canAddPage = !problem || capture.length < CAMERA_PAGE_LIMIT;
   const holdingShutter = busy === 'video-start' || busy === 'video' || busy === 'stopping';
+  const showTorch = usingCamera && (capabilities?.hasFlash ?? (Platform.OS === 'ios' && facing === 'back'));
+  const maxZoomRatio = capabilities?.maxZoomRatio ?? 1;
+  const availableZoomSteps = zoomSteps.filter((ratio) => ratio <= maxZoomRatio);
+  const shutterDisabled = !holdingShutter && (!ready || !usingCamera || Boolean(busy) || !canAddPage);
+  const latestPage = capture.at(-1)?.attachment;
+  const thumbnail = galleryThumbnail ?? (latestPage?.mimeType?.startsWith('image/') ? latestPage.uri : undefined);
   if (selected && reviewIndex !== null && (problem || !video)) return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.root, { backgroundColor: colors.background }]}>
       {Platform.OS === 'android' ? <AndroidSystemBars dark={dark} backgroundColor={colors.background} onKeyboardInset={setKeyboardInset} /> : <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />}
@@ -328,122 +378,193 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
     <SafeAreaView style={styles.root}>
       {Platform.OS === 'android' ? <AndroidSystemBars dark backgroundColor={cameraBackground} /> : <StatusBar barStyle="light-content" />}
       <View style={styles.header}>
-        <TextButton label="关闭" onPress={close} />
-        {capture.length ? <Text style={styles.title}>{problem ? '拍题' : '相机'}</Text> : (
-          <View style={styles.modeTabs}>
-            <TextButton label="相机" selected={!problem} disabled={!!busy} onPress={() => onModeChange('camera')} />
-            <TextButton label="拍题" selected={problem} disabled={!!busy} onPress={() => onModeChange('problem')} />
-          </View>
-        )}
-        {usingCamera ? <TextButton label={torch ? '关闭补光' : '补光'} onPress={() => setTorch(!torch)} /> : <View style={styles.headerSpace} />}
+        <CameraIconButton label="关闭相机" onPress={close}><X color={cameraForeground} size={29} strokeWidth={2.2} /></CameraIconButton>
+        <Text accessibilityRole="header" style={styles.headerTitle}>智能相机</Text>
+        {showTorch ? (
+          <CameraIconButton label={torch ? '关闭手电筒' : '开启手电筒'} selected={torch} disabled={!ready && !holdingShutter}
+            onPress={() => setTorch((enabled) => !enabled)}>
+            <Flashlight color={torch ? cameraAccent : cameraForeground} size={26} strokeWidth={2} />
+          </CameraIconButton>
+        ) : <View style={styles.iconButton} />}
       </View>
-      <View style={styles.stage}>
-        {usingCamera && (
-          <CameraView
-            key={`${captureMode}-${facing}`}
-            ref={camera}
-            style={StyleSheet.absoluteFill}
-            facing={facing}
-            mode={captureMode}
-            pictureSize={Platform.OS === 'android' ? '2048x1536' : undefined}
-            videoQuality="720p"
-            enableTorch={torch}
-            onCameraReady={() => {
-              if (captureMode === 'picture') setReady(true);
-              else if (videoHold.current) void recordVideo(videoHold.current);
-            }}
-            onMountError={() => {
-              const hold = videoHold.current;
-              if (hold) resetVideoHold(hold);
-              setError('当前设备无法打开相机，可以从相册选择');
-            }}
-          />
-        )}
-        {selected && video && <View style={styles.center}><Text style={styles.title}>视频已拍摄</Text><Text style={styles.hint}>{selected.attachment.name}</Text></View>}
-        {!selected && !permission?.granted && busy !== 'gallery' && (
-          <View style={styles.center}>
-            <Text style={styles.hint}>启用相机权限后即可拍摄</Text>
-            <TextButton label={permission?.canAskAgain === false ? '打开系统设置' : '启用相机'} onPress={() => {
-              const action = permission?.canAskAgain === false ? Linking.openSettings() : requestPermission();
-              void action.catch(() => setError('无法打开相机权限设置'));
-            }} />
+      <View style={[styles.cameraBody, landscape && styles.landscapeBody]}>
+        <View style={styles.stageSlot} onLayout={({ nativeEvent: { layout } }) => {
+          setPreviewSpace((current) => current.width === layout.width && current.height === layout.height
+            ? current : { width: layout.width, height: layout.height });
+        }}>
+          <View style={[styles.stage, { width: previewWidth, height: previewWidth / previewRatio }]}>
+            {usingCamera && previewWidth > 0 && (
+              <View ref={cameraHost} collapsable={false} style={StyleSheet.absoluteFill}>
+                <CameraView
+                  key={`${captureMode}-${facing}`}
+                  ref={camera}
+                  style={StyleSheet.absoluteFill}
+                  facing={facing}
+                  mode={captureMode}
+                  pictureSize={Platform.OS === 'android' ? '2048x1536' : undefined}
+                  videoQuality="720p"
+                  enableTorch={torch}
+                  zoom={zoomRatio === 1 ? 0 : zoomRatio / maxZoomRatio}
+                  onCameraReady={() => {
+                    if (camera.current) readCameraCapabilities(camera.current);
+                    if (captureMode === 'picture') setReady(true);
+                    else if (videoHold.current) void recordVideo(videoHold.current);
+                  }}
+                  onMountError={() => {
+                    const hold = videoHold.current;
+                    if (hold) resetVideoHold(hold);
+                    setError('当前设备无法打开相机，可以从相册选择');
+                  }}
+                />
+              </View>
+            )}
+            {selected && video && <View style={styles.center}><Text style={styles.title}>视频已拍摄</Text><Text style={styles.hint}>{selected.attachment.name}</Text></View>}
+            {!selected && !permission?.granted && busy !== 'gallery' && (
+              <View style={styles.center}>
+                <Text style={styles.hint}>启用相机权限后即可拍摄</Text>
+                <TextButton label={permission?.canAskAgain === false ? '打开系统设置' : '启用相机'} onPress={() => {
+                  const action = permission?.canAskAgain === false ? Linking.openSettings() : requestPermission();
+                  void action.catch(() => setError('无法打开相机权限设置'));
+                }} />
+              </View>
+            )}
+            {problem && usingCamera && ready && <ProblemViewfinder />}
+            {problem && !selected && capture.length > 0 && (
+              <Pressable accessibilityRole="button" accessibilityLabel={`查看已拍摄的 ${capture.length} 页`} disabled={!!busy}
+                onPress={() => { setReviewIndex(capture.length - 1); setReady(false); }}
+                style={({ pressed }) => [styles.pageBadge, (pressed || busy) && styles.disabled]}>
+                <Text style={styles.pageBadgeText}>已拍 {capture.length} 页</Text>
+              </Pressable>
+            )}
+            {usingCamera && ready && availableZoomSteps.length > 1 && (
+              <View style={styles.zoomStops}>
+                {availableZoomSteps.map((ratio) => (
+                  <Pressable key={ratio} accessibilityRole="button" accessibilityLabel={`${ratio} 倍`}
+                    accessibilityState={{ selected: ratio === zoomRatio, disabled: !!busy }} disabled={!!busy}
+                    onPress={() => setZoomRatio(ratio)}
+                    style={({ pressed }) => [styles.zoomStop, ratio === zoomRatio && styles.zoomSelected, pressed && styles.disabled]}>
+                    <Text style={[styles.zoomLabel, ratio === zoomRatio && styles.activeLabel]}>{ratio}x</Text>
+                  </Pressable>
+                ))}
+              </View>
+            )}
+            {busy === 'video-start' && <Text pointerEvents="none" style={styles.recording}>正在启动录像</Text>}
+            {busy === 'video' && <Text pointerEvents="none" style={styles.recording}>● 正在录制</Text>}
+            {(busy === 'photo' || busy === 'stopping' || busy === 'gallery') && <ActivityIndicator color={cameraForeground} style={StyleSheet.absoluteFill} />}
           </View>
-        )}
-        {!selected && problem && usingCamera && <Text pointerEvents="none" style={styles.problemHint}>请将完整题目拍清楚</Text>}
-        {busy === 'video-start' && <Text pointerEvents="none" style={styles.recording}>正在启动录像</Text>}
-        {busy === 'video' && <Text pointerEvents="none" style={styles.recording}>● 正在录制</Text>}
-        {(busy === 'photo' || busy === 'stopping' || busy === 'gallery') && <ActivityIndicator color="#fff" style={StyleSheet.absoluteFill} />}
-      </View>
-      {error ? (
-        <View style={styles.errorRow}>
-          <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
-          {error.includes('启用麦克风权限') && <TextButton label="打开设置" onPress={() => void Linking.openSettings().catch(() => {})} />}
         </View>
-      ) : null}
-      {selected && reviewIndex !== null ? (
-        <View>
-          {capture.length > 1 && (
-            <View style={styles.pageControls}>
-              <TextButton label="上一页" onPress={() => setReviewIndex(reviewIndex - 1)} disabled={reviewIndex === 0} />
-              <Text style={styles.hint}>{reviewIndex + 1} / {capture.length}</Text>
-              <TextButton label="下一页" onPress={() => setReviewIndex(reviewIndex + 1)} disabled={reviewIndex === capture.length - 1} />
+        <View style={landscape && styles.landscapePanel}>
+          {error ? (
+            <View style={styles.errorRow}>
+              <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
+              {error.includes('启用麦克风权限') && <TextButton label="打开设置" onPress={() => void Linking.openSettings().catch(() => {})} />}
+            </View>
+          ) : null}
+          {selected && reviewIndex !== null ? (
+            <View>
+              {capture.length > 1 && (
+                <View style={styles.pageControls}>
+                  <TextButton label="上一页" onPress={() => setReviewIndex(reviewIndex - 1)} disabled={reviewIndex === 0} />
+                  <Text style={styles.hint}>{reviewIndex + 1} / {capture.length}</Text>
+                  <TextButton label="下一页" onPress={() => setReviewIndex(reviewIndex + 1)} disabled={reviewIndex === capture.length - 1} />
+                </View>
+              )}
+              <View style={styles.footer}>
+                <TextButton label="重选" onPress={() => removeSelection(true)} />
+                <TextButton label={capture.length > 1 ? `使用 ${capture.length} 个文件` : '使用'}
+                  onPress={() => submit(photoDraft.trim() || undefined)} primary />
+              </View>
+            </View>
+          ) : (
+            <View style={styles.controls}>
+              <View style={styles.modeTabs} accessibilityRole="tablist">
+                {captureModes.map(({ id, label }) => {
+                  const selected = mode === id;
+                  const disabled = !!busy || (capture.length > 0 && !selected);
+                  return (
+                    <Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected, disabled }}
+                      disabled={disabled} onPress={() => onModeChange(id)}
+                      style={({ pressed }) => [styles.modeTab, (pressed || (disabled && !selected)) && styles.disabled]}>
+                      <Text style={[styles.modeLabel, selected && styles.activeLabel]}>{label}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <View style={[styles.footer, compact && styles.compactFooter, landscape && styles.landscapeFooter]}>
+                <CameraIconButton label="从相册选择" tile disabled={!!busy || !canAddPage} onPress={() => void openGallery()}>
+                  <Images size={24} color={cameraForeground} strokeWidth={1.7} />
+                  {thumbnail && <Image key={thumbnail} source={{ uri: thumbnail }} resizeMode="cover" style={StyleSheet.absoluteFill} />}
+                </CameraIconButton>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="拍摄"
+                  accessibilityHint={problem ? '轻触拍照' : '轻触拍照，按住录像'}
+                  accessibilityState={{ disabled: shutterDisabled }}
+                  disabled={shutterDisabled}
+                  onPressIn={() => { skipPhoto.current = false; }}
+                  onPress={() => { if (!skipPhoto.current) void takePhoto(); }}
+                  onLongPress={problem ? undefined : () => void startVideoHold()}
+                  onPressOut={stopVideo}
+                  delayLongPress={300}
+                  style={({ pressed }) => [styles.shutter, compact && styles.compactShutter,
+                    (shutterDisabled || (pressed && !holdingShutter)) && styles.disabled]}
+                >
+                  <View style={[styles.shutterCenter, compact && styles.compactShutterCenter,
+                    holdingShutter && styles.videoCenter, busy === 'video' && styles.recordingCenter]} />
+                </Pressable>
+                <CameraIconButton label="翻转相机" tile disabled={!!busy || !usingCamera} onPress={flipCamera}>
+                  <RefreshCw size={25} color={cameraForeground} strokeWidth={2.15} />
+                </CameraIconButton>
+              </View>
+              {!problem && <Text style={styles.videoHint}>{holdingShutter ? '松开结束 · 最长 30 秒' : '轻触拍照，按住录像'}</Text>}
             </View>
           )}
-          <View style={styles.footer}>
-            <TextButton label="重选" onPress={() => removeSelection(true)} />
-            <TextButton
-              label={capture.length > 1 ? `使用 ${capture.length} 个文件` : '使用'}
-              onPress={() => submit(photoDraft.trim() || undefined)}
-              primary
-            />
-          </View>
         </View>
-      ) : (
-        <View style={styles.controls}>
-          <View style={styles.footer}>
-            <TextButton label="相册" disabled={!!busy || !canAddPage} onPress={() => void openGallery()} />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="拍摄"
-              accessibilityHint={problem ? '轻触拍照' : '轻触拍照，按住录像'}
-              disabled={!holdingShutter && (!ready || !usingCamera || Boolean(busy) || !canAddPage)}
-              onPressIn={() => { skipPhoto.current = false; }}
-              onPress={() => { if (!skipPhoto.current) void takePhoto(); }}
-              onLongPress={problem ? undefined : () => void startVideoHold()}
-              onPressOut={stopVideo}
-              delayLongPress={300}
-              style={[styles.shutter, !holdingShutter && (!ready || !usingCamera || !canAddPage) && styles.disabled]}
-            >
-              <View style={[styles.shutterCenter, holdingShutter && styles.videoCenter, busy === 'video' && styles.recordingCenter]} />
-            </Pressable>
-            <TextButton label={problem && capture.length ? `查看 ${capture.length} 页` : '翻转'} disabled={!!busy || (!usingCamera && !capture.length)} onPress={() => {
-              if (problem && capture.length) {
-                setReviewIndex(capture.length - 1);
-                setReady(false);
-                return;
-              }
-              setReady(false);
-              setFacing(facing === 'back' ? 'front' : 'back');
-              setTorch(false);
-            }} />
-          </View>
-          {!problem && <Text style={styles.videoHint}>{holdingShutter ? '松开结束 · 最长 30 秒' : '轻触拍照，按住录像'}</Text>}
-        </View>
-      )}
+      </View>
     </SafeAreaView>
   );
 }
 
-function TextButton({ label, onPress, disabled, primary, selected }: {
+function CameraIconButton({ label, onPress, disabled, selected, tile, children }: {
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  selected?: boolean;
+  tile?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, selected }}
+      disabled={disabled} onPress={onPress}
+      style={({ pressed }) => [styles.iconButton, tile && styles.controlTile, (disabled || pressed) && styles.disabled]}>
+      {children}
+    </Pressable>
+  );
+}
+
+function ProblemViewfinder() {
+  return (
+    <View pointerEvents="none" style={styles.viewfinderSlot}>
+      <View style={styles.viewfinder}>
+        <View style={[styles.viewfinderCorner, styles.topLeft]} />
+        <View style={[styles.viewfinderCorner, styles.topRight]} />
+        <View style={[styles.viewfinderCorner, styles.bottomLeft]} />
+        <View style={[styles.viewfinderCorner, styles.bottomRight]} />
+        <Text style={styles.viewfinderHint}>平行纸面拍照{'\n'}题目放在框内，识别更准</Text>
+      </View>
+    </View>
+  );
+}
+
+function TextButton({ label, onPress, disabled, primary }: {
   label: string;
   onPress: () => void;
   disabled?: boolean;
   primary?: boolean;
-  selected?: boolean;
 }) {
   return (
-    <Pressable accessibilityRole={selected === undefined ? 'button' : 'tab'} accessibilityState={{ disabled, selected }} disabled={disabled} onPress={onPress}
-      style={({ pressed }) => [styles.button, selected && styles.selected, primary && styles.primary, (disabled || pressed) && styles.disabled]}>
+    <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
+      style={({ pressed }) => [styles.button, primary && styles.primary, (disabled || pressed) && styles.disabled]}>
       <Text style={[styles.buttonText, primary && styles.primaryText]}>{label}</Text>
     </Pressable>
   );
@@ -452,28 +573,56 @@ function TextButton({ label, onPress, disabled, primary, selected }: {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: cameraBackground },
   fill: { flex: 1 },
-  header: { minHeight: 54, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  headerSpace: { width: 62 },
-  modeTabs: { flexDirection: 'row', gap: 2 },
-  stage: { flex: 1, backgroundColor: '#08090b', overflow: 'hidden' },
-  title: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  header: { minHeight: 60, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  headerTitle: { color: cameraForeground, fontSize: 23, fontWeight: '700' },
+  iconButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  controlTile: { width: 52, height: 52, borderRadius: 14, backgroundColor: '#1b1b1b', overflow: 'hidden' },
+  cameraBody: { flex: 1 },
+  landscapeBody: { flexDirection: 'row' },
+  landscapePanel: { width: 196, justifyContent: 'center' },
+  stageSlot: { flex: 1, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  stage: { backgroundColor: '#08090b', overflow: 'hidden' },
+  title: { color: cameraForeground, fontSize: 16, fontWeight: '600' },
   hint: { color: '#c7c9cd', fontSize: 14, textAlign: 'center' },
   center: { flex: 1, padding: 24, alignItems: 'center', justifyContent: 'center', gap: 12 },
-  problemHint: { position: 'absolute', bottom: 20, alignSelf: 'center', color: '#fff', backgroundColor: '#1a1b1fcc', overflow: 'hidden', borderRadius: 16, paddingHorizontal: 12, paddingVertical: 7 },
-  controls: { gap: 6, paddingTop: 10 },
+  viewfinderSlot: { ...StyleSheet.absoluteFill, justifyContent: 'center', paddingHorizontal: 16 },
+  viewfinder: { height: '33%', minHeight: 66, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 },
+  viewfinderCorner: { position: 'absolute', borderColor: cameraForeground, width: '13.5%', height: '28%' },
+  topLeft: { top: 0, left: 0, borderTopWidth: 2, borderLeftWidth: 2, borderTopLeftRadius: 24 },
+  topRight: { top: 0, right: 0, borderTopWidth: 2, borderRightWidth: 2, borderTopRightRadius: 24 },
+  bottomLeft: { bottom: 0, left: 0, borderBottomWidth: 2, borderLeftWidth: 2, borderBottomLeftRadius: 24 },
+  bottomRight: { bottom: 0, right: 0, borderBottomWidth: 2, borderRightWidth: 2, borderBottomRightRadius: 24 },
+  viewfinderHint: { color: cameraForeground, fontSize: 16, lineHeight: 25, textAlign: 'center',
+    textShadowColor: '#000a', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 4 },
+  pageBadge: { position: 'absolute', top: 8, left: 8, minHeight: 44, justifyContent: 'center', paddingHorizontal: 12,
+    borderRadius: 10, backgroundColor: '#0009' },
+  pageBadgeText: { color: cameraForeground, fontSize: 13, fontWeight: '600' },
+  zoomStops: { position: 'absolute', bottom: 10, alignSelf: 'center', flexDirection: 'row', gap: 4 },
+  zoomStop: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  zoomSelected: { backgroundColor: '#0007' },
+  zoomLabel: { color: cameraForeground, fontSize: 15, fontWeight: '700', textShadowColor: '#000c',
+    textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 4 },
+  controls: { gap: 5, paddingTop: 5, paddingBottom: 10 },
+  modeTabs: { flexDirection: 'row', justifyContent: 'center', gap: 2 },
+  modeTab: { minHeight: 44, minWidth: 68, justifyContent: 'center', alignItems: 'center' },
+  modeLabel: { color: cameraForeground, fontSize: 15, fontWeight: '700' },
+  activeLabel: { color: cameraAccent },
   pageControls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12 },
-  footer: { minHeight: 80, flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', paddingHorizontal: 16 },
+  footer: { minHeight: 86, flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', paddingHorizontal: 16 },
+  compactFooter: { minHeight: 66 },
+  landscapeFooter: { paddingHorizontal: 6 },
   button: { minWidth: 58, minHeight: 44, paddingHorizontal: 10, justifyContent: 'center', alignItems: 'center', borderRadius: 12 },
   buttonText: { color: '#f4f4f5', fontSize: 14, fontWeight: '600' },
-  selected: { backgroundColor: '#27292d' },
   primary: { backgroundColor: '#f5f5f6', paddingHorizontal: 22 },
   primaryText: { color: '#151618' },
-  shutter: { width: 66, height: 66, borderRadius: 33, borderWidth: 3, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' },
-  shutterCenter: { width: 52, height: 52, borderRadius: 26, backgroundColor: '#fff' },
+  shutter: { width: 78, height: 78, borderRadius: 39, borderWidth: 3.5, borderColor: cameraForeground, alignItems: 'center', justifyContent: 'center' },
+  shutterCenter: { width: 65, height: 65, borderRadius: 33, backgroundColor: cameraForeground },
+  compactShutter: { width: 64, height: 64, borderRadius: 32 },
+  compactShutterCenter: { width: 52, height: 52, borderRadius: 26 },
   videoCenter: { backgroundColor: '#fb585d' },
   recordingCenter: { width: 28, height: 28, borderRadius: 8 },
-  recording: { position: 'absolute', top: 14, alignSelf: 'center', color: '#fff', backgroundColor: '#ad272b', overflow: 'hidden', borderRadius: 10, paddingHorizontal: 9, paddingVertical: 4, fontSize: 12 },
-  videoHint: { textAlign: 'center', color: '#c7c9cd', fontSize: 12, paddingBottom: 10 },
+  recording: { position: 'absolute', top: 14, alignSelf: 'center', color: cameraForeground, backgroundColor: '#ad272b', overflow: 'hidden', borderRadius: 10, paddingHorizontal: 9, paddingVertical: 4, fontSize: 12 },
+  videoHint: { textAlign: 'center', color: '#c7c9cd', fontSize: 12 },
   errorRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap' },
   error: { textAlign: 'center', color: '#ff9a96', margin: 10, fontSize: 13 },
   disabled: { opacity: 0.45 },

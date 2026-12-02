@@ -2,11 +2,11 @@ import type { ChatFilePolicyResponse, FileObjectResponse, NativeToolDefinitionRe
 import * as SecureStore from "expo-secure-store";
 import {
   ArrowUp, BookOpen, CirclePlus, FileText, Images,
-  Mic, Paperclip, Square, Sparkles, Wrench, X,
+  Paperclip, Square, Sparkles, Wrench, X,
 } from "lucide-react-native";
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ActivityIndicator, BackHandler, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, BackHandler, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from "react-native";
 import { CameraComposer, pickFileAttachments, pickImageAttachments, useVoiceComposer } from "../media";
 import { deleteCapture } from "../media/attachments";
@@ -28,6 +28,9 @@ import { VoiceHoldOverlay, VoiceSurface } from "./voice-hold-overlay";
 export type { ChatComposerHandle, ChatComposerProps, ComposerAttachment, ComposerGenerationSettings, ComposerModel, ComposerSavedFile, ComposerSendInput } from "./composer-contract";
 
 const placeholder = "发消息或按住说话";
+const inputIconWidth = 40;
+const inputTapHeight = 44;
+const inputRowGap = 1;
 const emptyModels: ComposerModel[] = [];
 const emptyOptions: Record<string, unknown> = {};
 const emptyControls: ControlSelections = {};
@@ -180,13 +183,14 @@ export function ChatComposer({
   const request = useMemo<typeof fetch>(() => fetcher ?? ((url, init) => fetch(new URL(String(url), origin).href, init)), [fetcher, origin]);
   const input = useRef<TextInput>(null);
   const [editing, setEditing] = useState(false);
-  const [voiceMode, setVoiceMode] = useState(false);
+  const [voiceSelected, setVoiceMode] = useState(false);
+  const voiceMode = voiceEnabled && voiceSelected;
   const [voiceHeld, setVoiceHeld] = useState(false);
   const [voiceCancel, setVoiceCancel] = useState(false);
   const [inputHeight, setInputHeight] = useState(24);
   const minimumHeight = heightPreference === "loose" ? 48 : 24;
   const maximumHeight = heightPreference === "compact" ? 62 : heightPreference === "loose" ? 156 : 103;
-  const displayedHeight = Math.min(maximumHeight, Math.max(minimumHeight, inputHeight));
+  const displayedHeight = Math.min(maximumHeight, Math.max(minimumHeight, value ? inputHeight : inputTapHeight));
   const [selection, setSelection] = useState<DraftSelection>(() => ({ start: value.length, end: value.length }));
   const [forcedSelection, setForcedSelection] = useState<DraftSelection>();
   const [dismissed, setDismissed] = useState("");
@@ -254,7 +258,6 @@ export function ChatComposer({
   const preserveFiles = preserveDrafts && !temporary && savedDraftFiles !== undefined && restoredFilesScope === scopeKey;
   const persistence = useRef({ enabled: preserveFiles, update: onSavedDraftFilesChange });
   persistence.current = { enabled: preserveFiles, update: onSavedDraftFilesChange };
-  const composing = editing || value.length > 0;
   const canSend = value.trim().length > 0 || attachments.length > 0;
   const followUpFromCamera = useRef(continueCameraQuestion);
   followUpFromCamera.current = continueCameraQuestion;
@@ -439,10 +442,18 @@ export function ChatComposer({
   const focusPending = useRef(false);
   const releaseSelectionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
-    if (!editing || !focusPending.current) return;
-    input.current?.focus();
+    if (Platform.OS !== "android") return;
+    const subscription = Keyboard.addListener("keyboardDidHide", () => {
+      // Android Back can leave the empty input focused after dismissing the IME.
+      if (!valueRef.current) input.current?.blur();
+    });
+    return () => subscription.remove();
+  }, []);
+  useLayoutEffect(() => {
+    if (voiceMode || !focusPending.current) return;
     focusPending.current = false;
-  }, [editing]);
+    if (!disabled) input.current?.focus();
+  }, [disabled, voiceMode]);
   useImperativeHandle(ref, () => ({
     attachAndFocus(attachment) {
       addAttachments([attachment]);
@@ -476,11 +487,12 @@ export function ChatComposer({
   }
 
   function focusInput() {
+    if (disabled) return;
     setVoiceMode(false);
     setAttachmentTray(false);
     setModelPanel(null);
     if (input.current) input.current.focus();
-    else { focusPending.current = true; setEditing(true); }
+    else focusPending.current = true;
   }
 
   function onDraftChange(next: string) {
@@ -738,6 +750,7 @@ export function ChatComposer({
 
   function switchVoiceMode() {
     if (voiceMode) { focusInput(); return; }
+    focusPending.current = false;
     setVoiceMode(true);
     setEditing(false);
     setAttachmentTray(false);
@@ -797,9 +810,9 @@ export function ChatComposer({
   const selectKeys = new Set(selectionChips.map((command) => command.key));
   for (const entry of attachments) if (entry.saved) selectKeys.add(`file:${entry.saved.fileID}`);
   if (activeID) selectKeys.add(`model:${activeID}`);
-  const showTextInput = composing && !voiceMode;
   const voiceDisabled = !voiceEnabled || disabled || submitting || busy || voice.status === "transcribing";
-  const showVoiceSurface = voiceActive || !showTextInput || (!value && !voiceDisabled);
+  const showVoiceSurface = voiceActive || voiceMode || (!value && !voiceDisabled);
+  const showVoiceLabel = showVoiceSurface && (voiceActive || voiceMode || !editing);
   const voiceTint = voiceCancel ? palette.cancel : palette.active;
   const voicePrompt = voiceCancel ? "松手取消" : voice.atLimit ? "已达录音上限，松手发送" : "松手发送，上移取消";
   const voiceLabel = voice.status === "recording" ? voicePrompt : voice.status === "transcribing" ? "正在转写"
@@ -852,29 +865,30 @@ export function ChatComposer({
             <InputGlyph kind="camera" color={palette.ink} />
           </ComposerIcon>
           <View style={styles.draftField}>
-          {showTextInput ? (
-            <TextInput ref={input} editable={!disabled} multiline value={value} placeholder={placeholder} placeholderTextColor={palette.muted}
-              accessibilityLabel={placeholder} importantForAccessibility={voiceActive ? "no" : "auto"} autoCapitalize="none" underlineColorAndroid="transparent"
-              submitBehavior={submitWithEnter ? "submit" : "newline"} returnKeyType={submitWithEnter ? "send" : "default"}
-              onSubmitEditing={submitWithEnter ? () => void send() : undefined}
-              selection={forcedSelection} onChangeText={onDraftChange}
-              onKeyPress={(event) => { if (event.nativeEvent.key === "Escape") closeCommands(); }}
-              onFocus={() => { setEditing(true); setModelPanel(null); setAttachmentTray(false); }}
-              onBlur={() => { setEditing(false); setBrowseKind(undefined); }}
-              onSelectionChange={(event) => {
-                const next = event.nativeEvent.selection;
-                if (forcedSelection && (next.start !== forcedSelection.start || next.end !== forcedSelection.end)) return;
-                selectionRef.current = next;
-                setSelection(next);
-              }}
-              onContentSizeChange={(event) => setInputHeight(Math.min(156, Math.max(24, event.nativeEvent.contentSize.height)))}
-              style={[styles.textInput, { color: palette.ink, height: displayedHeight }]} />
-          ) : null}
-          <VoiceSurface key={scopeKey} label={voiceLabel} held={voiceHeld} handlesTouch={showVoiceSurface}
-            accessible={voiceActive || !showTextInput}
-            disabled={voiceDisabled}
-            color={voiceActive ? voice.status === "recording" ? "transparent" : voiceTint : voiceMode ? palette.ink : palette.muted}
-            onTap={voiceMode ? undefined : focusInput} onStart={startVoice} onEnd={endVoice} onCancelChange={setVoiceCancel} />
+            {!voiceMode ? (
+              <TextInput key={scopeKey} ref={input} editable={!disabled} multiline value={value}
+                placeholder={showVoiceLabel ? undefined : voiceDisabled ? "发消息" : placeholder} placeholderTextColor={palette.muted}
+                accessibilityLabel="发消息" accessibilityElementsHidden={showVoiceLabel}
+                importantForAccessibility={showVoiceLabel ? "no" : "auto"} autoCapitalize="none" underlineColorAndroid="transparent"
+                submitBehavior={submitWithEnter ? "submit" : "newline"} returnKeyType={submitWithEnter ? "send" : "default"}
+                onSubmitEditing={submitWithEnter ? () => void send() : undefined}
+                selection={forcedSelection} onChangeText={onDraftChange}
+                onKeyPress={(event) => { if (event.nativeEvent.key === "Escape") closeCommands(); }}
+                onFocus={() => { setEditing(true); setModelPanel(null); setAttachmentTray(false); }}
+                onBlur={() => { setEditing(false); setBrowseKind(undefined); }}
+                onSelectionChange={(event) => {
+                  const next = event.nativeEvent.selection;
+                  if (forcedSelection && (next.start !== forcedSelection.start || next.end !== forcedSelection.end)) return;
+                  selectionRef.current = next;
+                  setSelection(next);
+                }}
+                onContentSizeChange={(event) => setInputHeight(Math.min(156, Math.max(24, event.nativeEvent.contentSize.height)))}
+                style={[styles.textInput, { color: palette.ink, height: displayedHeight }]} />
+            ) : null}
+            <VoiceSurface key={scopeKey} label={voiceLabel} held={voiceHeld} handlesTouch={showVoiceSurface} accessible={showVoiceLabel}
+              centerInset={voiceMode ? inputIconWidth + inputRowGap : undefined} disabled={voiceDisabled}
+              color={voiceActive ? voice.status === "recording" ? "transparent" : voiceTint : voiceMode ? palette.ink : palette.muted}
+              onTap={voiceMode ? undefined : focusInput} onStart={startVoice} onEnd={endVoice} onCancelChange={setVoiceCancel} />
           </View>
           {busy && onStop ? (
             <ComposerIcon label="停止生成" onPress={onStop} primary={palette}><Square size={14} fill={palette.inverse} color={palette.inverse} /></ComposerIcon>
@@ -885,7 +899,7 @@ export function ChatComposer({
               <ArrowUp size={20} strokeWidth={2.25} color={palette.inverse} />
             </ComposerIcon>
           ) : (
-            <ComposerIcon label={voiceMode ? "切换到键盘" : "切换到按住说话"} disabled={disabled || voiceActive} onPress={switchVoiceMode}>
+            <ComposerIcon label={voiceMode ? "切换到键盘" : "切换到按住说话"} disabled={!voiceEnabled || disabled || voiceActive} onPress={switchVoiceMode}>
               <InputGlyph kind={voiceMode ? "keyboard" : "voice"} color={palette.ink} />
             </ComposerIcon>
           )}
@@ -947,8 +961,8 @@ function TrayItem({ icon, label, palette, onPress }: { icon: ReactNode; label: s
 const styles = StyleSheet.create({
   wrap: { width: "100%", maxWidth: 720, alignSelf: "center", paddingHorizontal: 12, paddingBottom: 7, zIndex: 4 },
   card: { borderWidth: 1, borderRadius: 15, shadowOpacity: 0.08, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 2 },
-  inputRow: { flexDirection: "row", alignItems: "center", minHeight: 47, gap: 1, paddingHorizontal: 3 },
-  icon: { width: 40, height: 44, alignItems: "center", justifyContent: "center", flexShrink: 0 },
+  inputRow: { flexDirection: "row", alignItems: "center", minHeight: 47, gap: inputRowGap, paddingHorizontal: 3 },
+  icon: { width: inputIconWidth, height: inputTapHeight, alignItems: "center", justifyContent: "center", flexShrink: 0 },
   primaryIcon: { width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center" },
   rotated: { transform: [{ rotate: "45deg" }] },
   disabled: { opacity: 0.4 },

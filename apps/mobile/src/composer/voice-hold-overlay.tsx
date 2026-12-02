@@ -4,9 +4,10 @@ import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
 
 const cancelDistance = 56;
 const holdDelay = 250;
+const textInset = 2;
 
-export function VoiceSurface({ label, color, disabled, held, handlesTouch, accessible, onTap, onStart, onEnd, onCancelChange }: {
-  label: string; color: string; disabled: boolean; held: boolean; handlesTouch: boolean; accessible: boolean;
+export function VoiceSurface({ label, color, disabled, held, handlesTouch, accessible, centerInset, onTap, onStart, onEnd, onCancelChange }: {
+  label: string; color: string; disabled: boolean; held: boolean; handlesTouch: boolean; accessible: boolean; centerInset?: number;
   onTap?: () => void; onStart: () => boolean; onEnd: (cancel: boolean) => void; onCancelChange: (canceled: boolean) => void;
 }) {
   const track = useRef<{ x: number; y: number; identifier: string; began: boolean; canceled: boolean; moved: boolean } | null>(null);
@@ -29,7 +30,7 @@ export function VoiceSurface({ label, color, disabled, held, handlesTouch, acces
 
   return (
     <View accessible={accessible} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
-      importantForAccessibility={accessible ? "yes" : "no-hide-descendants"}
+      accessibilityElementsHidden={!accessible} importantForAccessibility={accessible ? "yes" : "no-hide-descendants"}
       accessibilityHint={held ? "可发送语音或取消录音" : onTap ? "轻点输入，长按开始录音" : "轻点或长按开始录音"}
       accessibilityActions={held ? [{ name: "activate", label: "结束录音并发送" }, { name: "cancelRecording", label: "取消录音" }]
         : [{ name: "activate" }, { name: "longpress", label: "开始录音" }]}
@@ -63,8 +64,8 @@ export function VoiceSurface({ label, color, disabled, held, handlesTouch, acces
       }}
       onResponderRelease={(event) => finish(false, event)} onResponderTerminate={() => finish(true)}
       onResponderTerminationRequest={() => !track.current?.began}
-      style={[styles.surface, !onTap && styles.centered]}>
-      {accessible ? <Text numberOfLines={1} style={[styles.label, !onTap && styles.bold, { color }]}>{label}</Text> : null}
+      style={[styles.surface, centerInset === undefined ? undefined : [styles.centered, { paddingStart: textInset + centerInset }]]}>
+      {accessible ? <Text pointerEvents="none" numberOfLines={1} style={[styles.label, !onTap && styles.bold, { color }]}>{label}</Text> : null}
     </View>
   );
 }
@@ -125,7 +126,7 @@ export function VoiceHoldOverlay({ tint, label, labelColor, live, hasLevel, leve
 }
 
 const styles = StyleSheet.create({
-  surface: { ...StyleSheet.absoluteFill, flexDirection: "row", alignItems: "center", paddingHorizontal: 2 },
+  surface: { ...StyleSheet.absoluteFill, flexDirection: "row", alignItems: "center", paddingStart: textInset, paddingEnd: textInset },
   centered: { justifyContent: "center" },
   label: { flexShrink: 1, fontSize: 15, includeFontPadding: false },
   bold: { fontWeight: "600", fontSize: 14 },

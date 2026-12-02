@@ -13,7 +13,7 @@ export function InputGlyph({ kind, color, size = 28 }: { kind: Glyph; color: str
         <Circle cx={14} cy={14} r={11.35} stroke={color} strokeWidth={2.05} />
         {kind === "voice" ? <>
           <Circle cx={9.6} cy={14} r={1.05} fill={color} />
-          <Path d="M12.4 11.4a4.1 4.1 0 0 1 0 5.2m2.8-8a8.1 8.1 0 0 1 0 10.8M18.1 6a12.2 12.2 0 0 1 0 16"
+          <Path d="M12.4 11.4a4.1 4.1 0 0 1 0 5.2m2.8-8a8.1 8.1 0 0 1 0 10.8"
             stroke={color} strokeWidth={1.65} strokeLinecap="round" />
         </> : <>
           <Path d="M9.8 10.1h.01m4.19 0h.01m4.19 0h.01M9.8 14h.01m4.19 0h.01m4.19 0h.01"
