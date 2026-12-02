@@ -17,10 +17,12 @@ import type { ChatTheme } from './theme';
 
 const PREVIEW_LINES = 10;
 const PREVIEW_CHARACTERS = 2400;
+const SITE_GAP = 6;
+const SITE_MIN_HEIGHT = 29;
 export type TraceAssetAccess = { session: MobileSession; previewEnabled: boolean };
 
-function InlineAction({ label, colors, onPress }: { label: string; colors: ChatTheme; onPress: () => void }) {
-  return <Pressable accessibilityRole="button" onPress={onPress} hitSlop={5} style={styles.action}>
+function InlineAction({ label, colors, onPress, expanded }: { label: string; colors: ChatTheme; onPress: () => void; expanded?: boolean }) {
+  return <Pressable accessibilityRole="button" accessibilityState={expanded === undefined ? undefined : { expanded }} onPress={onPress} hitSlop={5} style={styles.action}>
     <Text style={[styles.actionText, { color: colors.accent }]}>{label}</Text>
   </Pressable>;
 }
@@ -68,38 +70,43 @@ function shortArticleTitle(url: string, hostname: string) {
   try { return decodeURIComponent(path).replace(/[-_]+/g, ' '); } catch { return hostname; }
 }
 
-function SearchSites({ sites, colors, width, readyIcons }: { sites: ToolSearchSite[]; colors: ChatTheme; width: number; readyIcons: string[] }) {
+function SearchSites({ sites, colors, readyIcons }: { sites: ToolSearchSite[]; colors: ChatTheme; readyIcons: string[] }) {
   const [all, setAll] = useState(false);
   const [selected, setSelected] = useState('');
+  const [width, setWidth] = useState(0);
   const [positions, setPositions] = useState<Record<string, number>>({});
   if (!sites.length) return null;
-  const rows = [...new Set(sites.flatMap((site) => positions[site.hostname] ?? []))].sort((left, right) => left - right);
+  const tops = sites.flatMap(({ hostname }) => positions[hostname] ?? []);
+  const rows = [...new Set(tops)].sort((left, right) => left - right);
   const rowLimit = toolSearchSiteRowLimit(width);
   const cutoff = rows[rowLimit];
-  const visible = all || cutoff === undefined ? sites : sites.filter((site) => (positions[site.hostname] ?? 0) < cutoff);
-  const selectedSite = visible.find((site) => site.hostname === selected);
+  const visibleCount = cutoff === undefined ? sites.length : tops.filter((top) => top < cutoff).length;
+  const selectedSite = sites.find(({ hostname }) => hostname === selected && (all || cutoff === undefined || (positions[hostname] ?? Infinity) < cutoff));
+  const maxHeight = cutoff !== undefined ? cutoff - SITE_GAP : tops.length < sites.length ? rowLimit * (SITE_MIN_HEIGHT + SITE_GAP) - SITE_GAP : undefined;
+  const maxWidth = width > 0 ? Math.min(220, width, Math.max(144, (width - SITE_GAP) / 2)) : '100%';
   const resultCount = sites.reduce((count, site) => count + site.sources.length, 0);
   return <View style={styles.stack}>
     <Text style={[styles.sectionLabel, { color: colors.muted }]}>搜索结果 · {sites.length} 个站点 · {resultCount} 篇</Text>
-    <View style={[styles.sites, { overflow: 'hidden' }, !all && { maxHeight: cutoff === undefined ? rowLimit * 35 - 6 : cutoff - 6 }]}>
+    <View style={[styles.sites, { overflow: 'hidden' }, !all && { maxHeight }]} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
       {sites.map((site) => {
         const group = site.sources.length > 1;
-        const hidden = !all && cutoff !== undefined && (positions[site.hostname] ?? 0) >= cutoff;
+        const hidden = !all && cutoff !== undefined && (positions[site.hostname] ?? Infinity) >= cutoff;
         const icon = site.iconURL && (site.iconURL.startsWith('data:') || readyIcons.includes(site.iconURL)) ? site.iconURL : undefined;
+        const label = toolSearchSiteLabel(site);
         return <Pressable key={site.hostname} accessibilityRole={group ? 'button' : 'link'} accessibilityState={group ? { expanded: selected === site.hostname } : undefined}
           accessibilityElementsHidden={hidden} importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'} pointerEvents={hidden ? 'none' : 'auto'}
-          accessibilityLabel={group ? `${toolSearchSiteLabel(site)}，${site.sources.length} 篇` : toolSearchSiteLabel(site)}
+          accessibilityLabel={group ? `${label}，${site.sources.length} 篇` : label}
           onPress={() => group ? setSelected(selected === site.hostname ? '' : site.hostname) : openTraceLink(site.sources[0].url)}
           onLayout={(event) => { const y = Math.round(event.nativeEvent.layout.y); setPositions((current) => current[site.hostname] === y ? current : { ...current, [site.hostname]: y }); }}
-          style={[styles.site, { maxWidth: width > 0 ? Math.min(width, 230) : '100%', borderColor: colors.border, backgroundColor: selected === site.hostname ? colors.bubble : colors.surface }]}>
-          {icon && <Image source={{ uri: icon, cache: 'force-cache' }} style={styles.icon} />}
-          <Text numberOfLines={1} style={[styles.siteTitle, { color: colors.foreground }]}>{toolSearchSiteLabel(site)}</Text>
+          style={({ pressed }) => [styles.site, { maxWidth, borderColor: colors.border, backgroundColor: pressed || selected === site.hostname ? colors.bubble : colors.surface }]}>
+          {icon && <Image source={{ uri: icon, cache: 'force-cache' }} fadeDuration={0} style={styles.icon} />}
+          <Text numberOfLines={1} style={[styles.siteTitle, { color: colors.foreground }]}>{label}</Text>
           {group && <Text style={[styles.count, { color: colors.muted }]}>{site.sources.length}</Text>}
           {group && <ChevronDown size={12} color={colors.muted} style={{ transform: [{ rotate: selected === site.hostname ? '180deg' : '0deg' }] }} />}
         </Pressable>;
       })}
     </View>
-    {cutoff !== undefined && <InlineAction label={all ? '收起站点' : `展开其余 ${sites.length - visible.length} 个站点`} colors={colors} onPress={() => setAll(!all)} />}
+    {cutoff !== undefined && <InlineAction label={all ? '收起站点' : `展开其余 ${sites.length - visibleCount} 个站点`} expanded={all} colors={colors} onPress={() => setAll(!all)} />}
     {selectedSite && <View style={[styles.articles, { borderColor: colors.border }]}>
       <Text style={[styles.sectionLabel, { color: colors.muted }]}>{selectedSite.label}</Text>
       {selectedSite.sources.map(({ url, title }) => <PageLink key={url} url={url} title={title || shortArticleTitle(url, selectedSite.hostname)} colors={colors} />)}
@@ -117,15 +124,16 @@ function ToolOmissions({ detail, colors }: { detail: ConversationToolCallDetailR
   return omitted.map((entry) => entry && <Text key={entry[0]} style={[styles.label, { color: colors.muted }]}>{entry[0]}原文过大 · {Number(entry[1]).toLocaleString()} 字节</Text>);
 }
 
-export function ToolTraceContent({ call, detail, category, fallback, width, colors, onImage, readyIcons, assetAccess }: {
+export function ToolTraceContent({ call, detail, category, fallback, colors, onImage, readyIcons, assetAccess }: {
   call: ToolTraceCall; detail?: ConversationToolCallDetailResponse; category: ToolResultCategory;
-  fallback?: string; width: number; colors: ChatTheme; onImage: (uri: string, name: string) => void;
+  fallback?: string; colors: ChatTheme; onImage: (uri: string, name: string) => void;
   readyIcons: string[]; assetAccess: TraceAssetAccess;
 }) {
   const rawInput = detail?.inputJSON || toolTraceInput(call);
   const rawOutput = detail?.outputJSON || toolTraceOutput(call);
   const input = useMemo(() => toolPresentationInput(parseToolPayload(rawInput), toolTraceCallID(call)), [call, rawInput]);
   const output = useMemo(() => parseToolPayload(rawOutput), [rawOutput]);
+  const sites = useMemo(() => category === 'web_search' ? toolTraceSearchSites(call, detail?.outputJSON) : [], [call, category, detail?.outputJSON]);
   const error = detail?.errorJSON || call.error || '';
   const presentation = isToolPayloadRecord(call.output_presentation) ? call.output_presentation : {};
   const narrative = readToolPayloadString(presentation.text);
@@ -134,11 +142,10 @@ export function ToolTraceContent({ call, detail, category, fallback, width, colo
   switch (category) {
     case 'web_search': {
       const queries = collectToolSearchQueries(input, output);
-      const sites = toolTraceSearchSites(call, detail?.outputJSON);
       body = <>
         {queries.length > 0 ? <TraceText label="搜索词" value={queries.join('\n')} colors={colors} />
           : rawInput ? <TraceText label="搜索参数" value={rawInput} colors={colors} /> : null}
-        <SearchSites sites={sites} width={width} colors={colors} readyIcons={readyIcons} />
+        <SearchSites sites={sites} colors={colors} readyIcons={readyIcons} />
         {!sites.length && <TraceText label="搜索结果" value={narrative || rawOutput} colors={colors} />}
       </>;
       break;
@@ -204,8 +211,8 @@ const styles = StyleSheet.create({
   label: { flex: 1, fontSize: 12, fontWeight: '500', lineHeight: 17 },
   sectionLabel: { fontSize: 12, fontWeight: '500', lineHeight: 17 },
   text: { fontSize: 13, lineHeight: 20 }, monospace: { fontFamily: Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' }) },
-  sites: { flexDirection: 'row', flexWrap: 'wrap', alignContent: 'flex-start', gap: 6 },
-  site: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 29, borderWidth: StyleSheet.hairlineWidth, borderRadius: 15, paddingHorizontal: 8 },
+  sites: { flexDirection: 'row', flexWrap: 'wrap', alignContent: 'flex-start', gap: SITE_GAP },
+  site: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: SITE_MIN_HEIGHT, borderWidth: StyleSheet.hairlineWidth, borderRadius: 15, paddingHorizontal: 8 },
   siteTitle: { flexShrink: 1, minWidth: 0, fontSize: 12 }, count: { fontSize: 11, fontVariant: ['tabular-nums'] },
   icon: { width: 13, height: 13, borderRadius: 3 },
   articles: { maxWidth: '100%', borderLeftWidth: StyleSheet.hairlineWidth, paddingLeft: 8, gap: 3 },

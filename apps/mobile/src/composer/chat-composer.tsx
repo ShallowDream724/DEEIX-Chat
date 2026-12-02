@@ -18,7 +18,7 @@ import { CommandMenu } from "./command-menu";
 import { InputGlyph } from "./input-glyph";
 import { composerAttachmentScope, composerRequest, prepareComposerAttachment, uploadComposerAttachment, type AttachmentPreparation } from "./composer-api";
 import { useComposerCommands, type CommandTab, type ComposerCommand } from "./composer-commands";
-import type { ChatComposerProps, ComposerAttachment, ComposerGenerationSettings, ComposerModel, ComposerSavedFile, ComposerSendInput, ControlSelections, ControlValue } from "./composer-contract";
+import type { ChatComposerProps, ComposerAttachment, ComposerGenerationSettings, ComposerModel, ComposerPictureFollowUp, ComposerSavedFile, ComposerSendInput, ControlSelections, ControlValue } from "./composer-contract";
 import { modelNativeTools, selectedControls, toggleTool, type ComposerTool } from "./composer-model";
 import { useComposerPalette, type ComposerPalette as Palette } from "./composer-theme";
 import { followDraftEdit, replaceDraftRange, resolveComposerTrigger, type DraftSelection } from "./draft-selection";
@@ -457,10 +457,8 @@ export function ChatComposer({
     if (!disabled) input.current?.focus();
   }, [disabled, voiceMode]);
   useImperativeHandle(ref, () => ({
-    attachAndFocus(attachment) {
-      addAttachments([attachment]);
-      focusInput();
-    },
+    sendPictureFollowUp,
+    draftPictureFollowUp,
     reuseMediaFile(file, nextModel, replace) {
       if (temporary || busy || disabled || uploadController.current || voiceActive) return false;
       const attachment = attachedFile(file);
@@ -507,6 +505,34 @@ export function ChatComposer({
     setDismissed("");
     setBrowseKind(undefined);
     onChangeText(next);
+  }
+
+  function canFollowUpFromPicture(scope: string) {
+    return scope === conversationKey && currentExtras.current.scopeKey === scopeKey
+      && !disabled && !busy && !uploadController.current && !voiceActive && !voiceAttempt.current;
+  }
+
+  function sendPictureFollowUp({ text, file }: ComposerPictureFollowUp, scope: string, current: () => boolean) {
+    if (!canFollowUpFromPicture(scope) || !text.trim() || (temporary && "fileID" in file)) return Promise.resolve(false);
+    const attachment = "fileID" in file ? attachedFile(file) : withLocalAttachments([], [file])[0];
+    return send(text.trim(), [attachment], undefined, current);
+  }
+
+  function draftPictureFollowUp({ text, file }: ComposerPictureFollowUp, scope: string) {
+    if (!canFollowUpFromPicture(scope) || (temporary && "fileID" in file)) return undefined;
+    if ("fileID" in file) {
+      updateAttachments((current) => current.some((entry) => entry.saved?.fileID === file.fileID) ? current : [...current, attachedFile(file)]);
+    } else {
+      addAttachments([file], undefined, temporary ? undefined : new Set([file]));
+    }
+    const prompt = text.trim();
+    if (prompt) {
+      const current = valueRef.current;
+      const next = current ? `${current}\n\n${prompt}` : prompt;
+      setDraft(next, next.length, false);
+    }
+    const generation = lifecycle.current;
+    return () => { if (generation === lifecycle.current) focusInput(); };
   }
 
   function closeCommands() {
@@ -644,14 +670,14 @@ export function ChatComposer({
     };
   }
 
-  async function uploadDraftAttachment(entry: DraftAttachment, signal: AbortSignal, preparation: AttachmentPreparation) {
+  async function uploadDraftAttachment(entry: DraftAttachment, signal: AbortSignal, preparation: AttachmentPreparation, trackDraft = true) {
     const saved = entry.saved ?? completedUploads.current.get(entry.key);
     if (saved) return saved;
     if (!entry.local) throw new Error("无法读取附件");
     const pending = await entry.pendingUpload?.catch(() => undefined);
     if (!preparation.current()) throw new Error("附件上传已取消");
     const file = pending ?? savedReference(await uploadComposerAttachment(origin, request, entry.local, signal, preparation));
-    if (preparation.current()) {
+    if (trackDraft && preparation.current()) {
       completedUploads.current.set(entry.key, file);
       failedEagerUploads.current.delete(entry.key);
       updateAttachments((current) => current.map((item) => item.key === entry.key ? {
@@ -661,26 +687,28 @@ export function ChatComposer({
     return file;
   }
 
-  async function send(draft = valueRef.current, outgoing = attachments, voiceCurrent?: () => boolean) {
+  async function send(draft = valueRef.current, outgoing = attachments, voiceCurrent?: () => boolean, pictureCurrent?: () => boolean) {
     if ((!draft.trim() && !outgoing.length) || uploadController.current || busy || disabled
       || (voiceCurrent ? !voiceCurrent() : voiceActive || voiceAttempt.current)) return false;
     const maxFiles = temporary ? filePolicy?.temporaryChatMaxAttachments : filePolicy?.maxMessageFiles;
     if (maxFiles !== undefined && maxFiles > 0 && outgoing.length > maxFiles) {
+      if (pictureCurrent) throw new Error(`每条消息最多可添加 ${maxFiles} 个附件`);
       setNotice(`每条消息最多可添加 ${maxFiles} 个附件`);
       return false;
     }
     const controller = new AbortController();
     const generation = lifecycle.current;
     const included = new Set(outgoing.map((item) => item.key));
-    const isCurrent = () => generation === lifecycle.current && !controller.signal.aborted && (voiceCurrent?.() ?? true);
+    const isCurrent = () => generation === lifecycle.current && !controller.signal.aborted
+      && (voiceCurrent?.() ?? true) && (pictureCurrent?.() ?? true);
     const preparation: AttachmentPreparation = { preparationScope, current: isCurrent, temporary, policy: filePolicy };
     uploadController.current = controller;
     setSubmitting(true);
-    setNotice(undefined);
+    if (!pictureCurrent) setNotice(undefined);
     try {
       const local: ComposerAttachment[] = [];
       const saved = new Map<string, ComposerSavedFile>();
-      if (!voiceCurrent) await eagerUpload.current?.promise.catch(() => undefined);
+      if (!voiceCurrent && !pictureCurrent) await eagerUpload.current?.promise.catch(() => undefined);
       for (const attachment of outgoing) {
         if (!isCurrent()) return false;
         if (attachment.saved) saved.set(attachment.saved.fileID, attachment.saved);
@@ -689,7 +717,7 @@ export function ChatComposer({
           local.push(prepared.attachment);
         }
         else if (attachment.local) {
-          const file = await uploadDraftAttachment(attachment, controller.signal, preparation);
+          const file = await uploadDraftAttachment(attachment, controller.signal, preparation, !pictureCurrent);
           saved.set(file.fileID, file);
         }
       }
@@ -708,10 +736,10 @@ export function ChatComposer({
           fileKind: file.mimeType?.startsWith("image/") ? "image" : "file",
         })),
         fileIDs: [...saved.keys()],
-        keepDraft: Boolean(voiceCurrent),
+        keepDraft: Boolean(voiceCurrent || pictureCurrent),
       };
       const accepted = await onSend(input);
-      if (!isCurrent() || voiceCurrent) return accepted !== false;
+      if (!isCurrent() || voiceCurrent || pictureCurrent) return accepted !== false;
       if (accepted === false && restoreDraftOnFailure) return false;
       if (valueRef.current.trim() === draft) setDraft("", 0, false);
       for (const key of included) completedUploads.current.delete(key);
@@ -720,6 +748,7 @@ export function ChatComposer({
       closeCommands();
       return accepted !== false;
     } catch (error) {
+      if (pictureCurrent && isCurrent()) throw error;
       if (isCurrent()) setNotice(error instanceof Error ? error.message : "发送失败");
       return false;
     } finally {

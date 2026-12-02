@@ -90,24 +90,33 @@ export function isScreenshotMessage(message: ChatMessage) {
 
 export function LatestConversationScreenshot({ messages, title, session, colors, temporary, hasEarlier, earlierCursor, loadingEarlier, onLoadEarlier, onClose }: {
   messages: readonly ChatMessage[]; title: string; session: MobileSession; colors: ChatTheme; temporary: boolean;
-  hasEarlier: boolean; earlierCursor?: number; loadingEarlier: boolean; onLoadEarlier: () => void; onClose: () => void;
+  hasEarlier: boolean; earlierCursor?: number; loadingEarlier: boolean; onLoadEarlier: () => Promise<void>; onClose: () => void;
 }) {
   const [capture, setCapture] = useState<ChatMessage[] | null>(null);
-  const requestedBoundary = useRef<number | undefined>(undefined);
+  const [attempt, setAttempt] = useState(0);
+  const [completed, setCompleted] = useState<{ cursor: number; attempt: number }>();
+  const requested = useRef<typeof completed>(undefined);
   const available = useMemo(() => messages.filter(isScreenshotMessage), [messages]);
   useEffect(() => {
     if (capture || loadingEarlier) return;
-    if (hasEarlier && earlierCursor !== undefined && available.length < maxScreenshotMessages && requestedBoundary.current !== earlierCursor) {
-      requestedBoundary.current = earlierCursor;
-      onLoadEarlier();
-    } else {
+    if (!hasEarlier || earlierCursor === undefined || available.length >= maxScreenshotMessages) {
       setCapture(available.slice(-maxScreenshotMessages));
+      return;
     }
-  }, [available, capture, earlierCursor, hasEarlier, loadingEarlier, onLoadEarlier]);
+    if (requested.current?.cursor === earlierCursor && requested.current.attempt === attempt) return;
+    const page = { cursor: earlierCursor, attempt };
+    requested.current = page;
+    const finish = () => setCompleted(page);
+    void onLoadEarlier().then(finish, finish);
+  }, [attempt, available, capture, earlierCursor, hasEarlier, loadingEarlier, onLoadEarlier]);
   if (capture) return <ScreenshotPreview messages={capture} title={title} session={session} colors={colors} temporary={temporary}
     onClose={onClose} />;
+  const loadFailed = !loadingEarlier && hasEarlier && completed?.cursor === earlierCursor && completed?.attempt === attempt;
   return <Panel title="对话截图" colors={colors} onClose={onClose}>
-    <ActivityIndicator accessibilityLabel="正在加载消息" style={styles.activity} color={colors.muted} />
+    {loadFailed ? <>
+      <Text accessibilityRole="alert" style={[styles.notice, { color: colors.danger }]}>更早的消息加载失败。</Text>
+      <TextButton label="重试" colors={colors} onPress={() => setAttempt((value) => value + 1)} />
+    </> : <ActivityIndicator accessibilityLabel="正在加载消息" style={styles.activity} color={colors.muted} />}
   </Panel>;
 }
 

@@ -15,8 +15,14 @@ export interface ComposerSavedFile {
   sizeBytes?: number;
 }
 
+export interface ComposerPictureFollowUp {
+  text: string;
+  file: ComposerSavedFile | ComposerAttachment;
+}
+
 export interface ChatComposerHandle {
-  attachAndFocus: (attachment: ComposerAttachment) => void;
+  sendPictureFollowUp: (input: ComposerPictureFollowUp, scope: string, current: () => boolean) => Promise<boolean>;
+  draftPictureFollowUp: (input: ComposerPictureFollowUp, scope: string) => (() => void) | undefined;
   reuseMediaFile: (file: ComposerSavedFile, modelID: string, replace: boolean) => boolean;
   hasPendingContent: () => boolean;
   cancelVoice: () => void;

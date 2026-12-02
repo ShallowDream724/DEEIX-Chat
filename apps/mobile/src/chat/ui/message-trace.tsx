@@ -38,8 +38,8 @@ function SiteIcons({ sites, width, onLoad }: { sites: ToolSearchSite[]; width: n
   if (!candidates.length) return null;
   const appended = ready.flatMap((key) => candidates.find((candidate) => candidate.key === key) ?? []);
   const pending = candidates.filter(({ key }) => !ready.includes(key));
-  return <View accessible={false} pointerEvents="none" style={styles.siteIcons}>
-    {[...appended, ...pending].map(({ key, url }) => <Image key={key} source={{ uri: url }} accessibilityIgnoresInvertColors
+  return <View accessible={false} importantForAccessibility="no-hide-descendants" pointerEvents="none" style={styles.siteIcons}>
+    {[...appended, ...pending].map(({ key, url }) => <Image key={key} source={{ uri: url, cache: 'force-cache' }} accessibilityIgnoresInvertColors fadeDuration={0}
       style={[styles.siteIcon, !ready.includes(key) && styles.pendingIcon]}
       onLoad={() => { setReady((current) => current.includes(key) ? current : [...current, key]); onLoad(url); }}
       onError={() => setFailed((current) => current.includes(key) ? current : [...current, key])} />)}
@@ -74,8 +74,8 @@ function DetailStatus({ failed, retry, colors }: { failed: boolean; retry: () =>
   </View>;
 }
 
-function ToolDetail({ step, category, runID, width, colors, load, onImage, readyIcons, onDiscoveredSites, assetAccess }: {
-  step: ToolStep; category: ToolResultCategory; runID: string; width: number; colors: ChatTheme;
+function ToolDetail({ step, category, runID, colors, load, onImage, readyIcons, onDiscoveredSites, assetAccess }: {
+  step: ToolStep; category: ToolResultCategory; runID: string; colors: ChatTheme;
   load: TraceLoaders['getToolCallDetail']; onImage: (url: string, name: string) => void;
   readyIcons: string[]; assetAccess: TraceAssetAccess;
   onDiscoveredSites: (sites: ToolSearchSite[]) => void;
@@ -100,7 +100,7 @@ function ToolDetail({ step, category, runID, width, colors, load, onImage, ready
     }
   }, [category, detail, onDiscoveredSites, step.call]);
   return <>
-    <ToolTraceContent call={step.call} detail={detail} category={category} fallback={step.text} width={width} colors={colors} onImage={onImage} readyIcons={readyIcons} assetAccess={assetAccess} />
+    <ToolTraceContent call={step.call} detail={detail} category={category} fallback={step.text} colors={colors} onImage={onImage} readyIcons={readyIcons} assetAccess={assetAccess} />
     {canLoad && !detail && <DetailStatus failed={failed} retry={() => setAttempt((value) => value + 1)} colors={colors} />}
   </>;
 }
@@ -126,7 +126,7 @@ function ToolRow({ step, message, display, colors, width, temporary, load, onIma
   return <TraceDisclosure title={title} status={statusText} duration={formatDuration(call.latency_ms)} colors={colors} icon={icons[category]}
     expanded={open} change={() => setOpenOverride(!open)} adornment={sites.length > 0 ? <SiteIcons sites={sites} width={width}
       onLoad={(url) => setReadyIcons((current) => current.includes(url) ? current : [...current, url])} /> : undefined}>
-    <ToolDetail key={runID} step={step} category={category} runID={runID} width={Math.max(0, width - 21)} colors={colors} load={load} onImage={onImage}
+    <ToolDetail key={runID} step={step} category={category} runID={runID} colors={colors} load={load} onImage={onImage}
       readyIcons={readyIcons} onDiscoveredSites={setDiscoveredSites} assetAccess={assetAccess} />
   </TraceDisclosure>;
 }

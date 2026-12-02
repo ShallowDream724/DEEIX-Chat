@@ -40,7 +40,8 @@ export type ChatScreenProps = {
   initialConversationId?: string; initialConversationProject?: ConversationProjectResponse; initialProject?: ConversationProjectResponse;
 };
 type Popup = { kind: 'menu'; message: ChatMessage; anchor: React.RefObject<View | null> } | { kind: 'details'; message: ChatMessage; anchor: React.RefObject<View | null> } | { kind: 'reader'; content: string }
-  | { kind: 'file'; attachment: ChatMessageAttachment } | { kind: 'picture'; source: PictureSource; generated?: { file: ChatMessageAttachment; model: string } }
+  | { kind: 'file'; attachment: ChatMessageAttachment }
+  | { kind: 'picture'; source: PictureSource; scope: string; sessionID: string; generated?: { file: ChatMessageAttachment; model: string } }
   | { kind: 'debug'; details: UpstreamDebug; requestID?: string }
   | { kind: 'conversation-menu'; stage: 'menu' | 'transfer'; getAnchor: () => View | null }
   | { kind: 'screenshot-latest'; scope: string }
@@ -159,8 +160,8 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
   const { entries, ready: draftsReady, preserve: preserveDrafts, setText: saveDraftText, setFiles: saveDraftFiles, move: moveDraft, discard: discardDraft, consume: consumeDraft, flush: flushDrafts } = useChatDrafts(session, active, preserve);
   const audio = useReplyAudio(session, scope, setLocalError);
   const { enabled: completionNotifications } = useNativeCompletionNotifications(session);
-  const latest = useRef({ runtime, session, audio, scope });
-  latest.current = { runtime, session, audio, scope };
+  const latest = useRef({ runtime, session, audio, scope, active });
+  latest.current = { runtime, session, audio, scope, active };
   const { conversation, messages, streamingMessage, busy, temporary, project } = runtime;
   const screenshotSelected = screenshotSelection?.scope === scope ? screenshotSelection.selected : undefined;
   const selectingScreenshots = screenshotSelected !== undefined;
@@ -173,6 +174,7 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
   const stopScreenshotSelection = useCallback(() => setScreenshotSelection(undefined), []);
   const stopEdit = useCallback(() => setEditID(undefined), []);
   const activateScope = useCallback((name: string, key: string) => {
+    latest.current.scope = name;
     scopeDraftKeys.current.set(name, key);
     setScope(name);
     setDraftKey(key);
@@ -242,6 +244,11 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
     if (continuation) void logic.continueMessage(message, input);
     else void logic.retryMessage(message, input);
   }, []);
+  const showPicture = useCallback((source: PictureSource, generated?: { file: ChatMessageAttachment; model: string }) => {
+    const { scope, session } = latest.current;
+    Keyboard.dismiss();
+    setPopup({ kind: 'picture', source, scope, sessionID: session.sessionID, generated });
+  }, []);
   const actions = useMemo<RowActions>(() => ({
     details: (message, anchor) => setPopup({ kind: 'details', message, anchor }),
     menu: (message, anchor) => { Keyboard.dismiss(); setPopup({ kind: 'menu', message, anchor }); },
@@ -249,10 +256,10 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
     read: (message) => latest.current.audio.read(message),
     select: (id) => { if (id) { stopEdit(); void latest.current.runtime.selectVersion(id); } },
     rich: (message) => setPopup({ kind: 'reader', content: message.content }),
-    image: (uri, name, frame) => setPopup({ kind: 'picture', source: { uri, name, frame } }),
+    image: (uri, name, frame) => showPicture({ uri, name, frame }),
     file: (attachment, frame, message) => isImageAttachment(attachment)
-      ? setPopup({ kind: 'picture', source: { attachment, frame },
-        generated: attachment.fileID && message?.role === 'assistant' && message.status === 'success' ? { file: attachment, model: message.platformModelName } : undefined })
+      ? showPicture({ attachment, frame },
+        attachment.fileID && message?.role === 'assistant' && message.status === 'success' ? { file: attachment, model: message.platformModelName } : undefined)
       : setPopup({ kind: 'file', attachment }),
     getMessageTrace: (id, signal) => latest.current.runtime.getMessageTrace(id, signal),
     getToolCallDetail: (runID, callID, signal) => latest.current.runtime.getToolCallDetail(runID, callID, signal),
@@ -280,7 +287,7 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
       if (resend) moveToLatest();
       return logic.reviseMessage(message, { ...composerRef.current?.generationSettings(), content, fileIDs, attachments, temporaryAttachments, model: logic.selectedModel }, { resend, expectedContent });
     },
-  }), [retry, stopEdit]);
+  }), [retry, showPicture, stopEdit]);
 
   const environment = useMemo<RowEnvironment>(() => ({ actions, colors, session, onEditEnd: stopEdit, display, temporary }),
     [actions, colors, display, session, stopEdit, temporary]);
@@ -465,7 +472,9 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
   const error = localError || runtime.error;
   const failure = localError ? undefined : runtime.errorContext;
   const debug = failure?.debug;
-  const generatedImage = popup?.kind === 'picture' ? popup.generated : undefined;
+  const picture = active && popup?.kind === 'picture' && popup.scope === scope && popup.sessionID === session.sessionID ? popup : undefined;
+  const pictureCurrent = () => picture && latest.current.active && picture.scope === latest.current.scope && picture.sessionID === latest.current.session.sessionID;
+  const generatedImage = picture?.generated;
   const imageEditor = generatedImage && !temporary && !busy ? imageEditModel(runtime.models, generatedImage.model, runtime.selectedModel) : undefined;
   const reuseMedia = (file: ChatMessageAttachment, model: string, replace: boolean) => {
     if (file.fileID && !composerRef.current?.reuseMediaFile({
@@ -566,7 +575,7 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
         actions={runtime} session={session} canShare={sharing} colors={colors} dark={dark} onClose={closePopup}
         onChanged={(id, _, change) => { if (change === 'delete') discardDeletedConversation(id); }}
         onCurrentRemoved={leaveRemovedConversation} onScreenshot={canScreenshot ? screenshot : undefined}
-        defaultBranchIDs={!runtime.hasEarlier ? messages.filter((item) => item.id > 0 && item.status !== 'pending' && item.publicID).map((item) => item.publicID) : undefined} />
+        defaultBranchIDs={messages.filter((item) => item.id > 0 && item.status !== 'pending' && item.publicID.trim()).map((item) => item.publicID.trim())} />
       : canScreenshot ? <AnchoredMenu getAnchor={popup.getAnchor} stage="screenshot" dark={dark} colors={colors} onClose={closePopup}>
         <ScreenshotMenuRows colors={colors} onSelect={screenshot} />
       </AnchoredMenu> : null)}
@@ -577,9 +586,13 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
     {popup?.kind === 'debug' && <UpstreamDebugPanel details={popup.details} requestID={popup.requestID} colors={colors} onClose={closePopup} />}
     {popup?.kind === 'reader' && <RichReader content={popup.content} colors={colors} dark={dark} onClose={closePopup} />}
     {popup?.kind === 'file' && <AttachmentViewer attachment={popup.attachment} session={session} colors={colors} onClose={closePopup} onWorkspace={openWorkspace} />}
-    {popup?.kind === 'picture' && <PictureViewer source={popup.source} session={session} onClose={closePopup}
-      onAsk={(attachment) => composerRef.current?.attachAndFocus(attachment)}
-      onModelEdit={generatedImage && imageEditor ? () => reuseMedia(generatedImage.file, imageEditor.platformModelName, false) : undefined} />}
+    {picture && <PictureViewer source={picture.source} session={session} onClose={() => setPopup((current) => current === picture ? undefined : current)}
+      followUp={{
+        temporary, busy, disabled: runtime.loading || !draftsReady,
+        onSend: (input, current) => composerRef.current?.sendPictureFollowUp(input, picture.scope, () => Boolean(pictureCurrent() && current())) ?? Promise.resolve(false),
+        onDraft: (input) => pictureCurrent() ? composerRef.current?.draftPictureFollowUp(input, picture.scope) : undefined,
+      }}
+      onModelEdit={generatedImage && imageEditor ? () => { if (pictureCurrent()) reuseMedia(generatedImage.file, imageEditor.platformModelName, false); } : undefined} />}
   </View>;
 }
 

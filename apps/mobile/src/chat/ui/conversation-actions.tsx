@@ -226,7 +226,7 @@ export function ConversationActions({ item, getAnchor, projects, actions, canSha
     {stage === 'share' && canShare ? <>
       <MenuRow icon={ArrowLeft} label="分享此对话" colors={colors} disabled={busy} onPress={onBack} />
       <ChatShare conversation={item} request={session.request} origin={session.origin} colors={colors} defaultBranchIDs={defaultBranchIDs}
-        onBusyChange={onShareBusy}
+        onBusyChange={onShareBusy} onClose={close}
         onShareChange={(share) => {
           setLatestShareActive(share.status === 'active' && Boolean(share.shareID?.trim()));
           void actions.refreshConversation(id).then((updated) => { if (updated) onChanged(id, updated, 'share'); });

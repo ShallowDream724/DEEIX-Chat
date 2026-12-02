@@ -1,16 +1,17 @@
 import { Directory, EncodingType, File } from 'expo-file-system';
 import { shareAsync } from 'expo-sharing';
-import { Check, Download, MessageSquarePlus, Pencil, Share2, Undo2, WandSparkles, X } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
+import { ArrowUp, Check, Download, Pencil, Share2, Undo2, WandSparkles } from 'lucide-react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Image, Modal, Platform, Pressable,
-  StatusBar, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent,
+  AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable,
+  StatusBar, StyleSheet, Text, TextInput, View, useWindowDimensions, type GestureResponderEvent,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Image as SvgImage, Path } from 'react-native-svg';
-import type { ChatLocalAttachment } from '../chat/runtime/types';
 import { IconButton, TextButton } from '../chat/ui/controls';
 import type { ChatTheme } from '../chat/ui/theme';
+import type { ComposerPictureFollowUp } from '../composer/composer-contract';
+import { fileIDFromContentURL } from '../chat/ui/message-attachment-source';
 import type { MobileSession } from '../session/types';
 import { AndroidSystemBars } from '../system/android-system-bars';
 import { createSessionCacheFile, discardSessionCacheFile } from '../workspace/session-cache';
@@ -21,7 +22,17 @@ export type { PictureFrame, PictureSource } from './picture-file';
 
 type LoadedPicture = Awaited<ReturnType<typeof loadPicture>> & { width: number; height: number };
 type Stroke = { color: string; path: string; width: number };
-type Action = 'share' | 'save' | 'ask';
+type Action = 'share' | 'save' | 'send' | 'draft';
+
+type PictureFollowUp = {
+  temporary: boolean;
+  busy: boolean;
+  disabled: boolean;
+  onSend: (input: ComposerPictureFollowUp, current: () => boolean) => Promise<boolean>;
+  onDraft: (input: ComposerPictureFollowUp) => (() => void) | undefined;
+};
+
+const toolSize = 46;
 
 const colors: ChatTheme = {
   background: '#131313', surface: '#222220', foreground: '#f7f6f1', muted: '#e3e2dc',
@@ -52,8 +63,8 @@ function captureCanvas(svg: Svg, width: number, height: number): Promise<string>
   });
 }
 
-export function PictureViewer({ source, session, onClose, onAsk, onModelEdit }: {
-  source: PictureSource; session: MobileSession; onClose: () => void; onAsk?: (attachment: ChatLocalAttachment) => void;
+export function PictureViewer({ source, session, onClose, followUp, onModelEdit }: {
+  source: PictureSource; session: MobileSession; onClose: () => void; followUp?: PictureFollowUp;
   onModelEdit?: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -63,7 +74,12 @@ export function PictureViewer({ source, session, onClose, onAsk, onModelEdit }: 
   const [picture, setPicture] = useState<LoadedPicture>();
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<Action>();
+  const [prompt, setPrompt] = useState('');
+  const [keyboardInset, setKeyboardInset] = useState(0);
+  const [promptHeight, setPromptHeight] = useState(toolSize);
+  const [followUpError, setFollowUpError] = useState('');
+  const [footerHeight, setFooterHeight] = useState(0);
   const [painting, setPainting] = useState(false);
   const [ink, setInk] = useState(brushes[0].color);
   const [strokes, setStrokes] = useState<Stroke[]>([]);
@@ -73,6 +89,9 @@ export function PictureViewer({ source, session, onClose, onAsk, onModelEdit }: 
   const [overlay] = useState(() => new Animated.Value(0));
   const [imageMotion] = useState(() => new Animated.Value(0));
   const closing = useRef(false);
+  const onKeyboardInset = useCallback((height: number) => {
+    if (!closing.current) setKeyboardInset(height);
+  }, []);
   const mounted = useRef(true);
   const preparingAnnotation = useRef(false);
   const working = useRef(false);
@@ -82,7 +101,8 @@ export function PictureViewer({ source, session, onClose, onAsk, onModelEdit }: 
   const markFile = useRef<File>(undefined);
   const initialLandscape = useRef(window.width > window.height);
   const frameSize = available ?? window;
-  const top = insets.top + 52, bottom = insets.bottom + 64;
+  const top = insets.top + 52;
+  const bottom = insets.bottom + 12 + (painting || followUp ? footerHeight || 54 : 0);
   const viewport = {
     x: insets.left + 10, y: top, width: Math.max(1, frameSize.width - insets.left - insets.right - 20),
     height: Math.max(1, frameSize.height - top - bottom),
@@ -92,6 +112,10 @@ export function PictureViewer({ source, session, onClose, onAsk, onModelEdit }: 
   const start = frame ? pictureOrigin(frame, sourceFrame, frameSize) : undefined;
   const toolbarOpacity = overlay.interpolate({ inputRange: [0, 0.56, 1], outputRange: [0, 1, 1] });
   const title = picture?.name ?? pictureName(source);
+  const busy = Boolean(action);
+  const toolsDisabled = !imageReady || busy;
+  const followUpDisabled = toolsDisabled || followUp?.busy || followUp?.disabled;
+  const sendDisabled = followUpDisabled || !prompt.trim();
 
   useEffect(() => {
     mounted.current = true;
@@ -141,18 +165,23 @@ export function PictureViewer({ source, session, onClose, onAsk, onModelEdit }: 
     motion(imageMotion, 1, reduceMotion, 255).start();
   }, [imageMotion, imageReady, reduceMotion]);
 
-  function close(then?: () => void) {
+  const close = useCallback((then?: () => void) => {
     if (closing.current) return;
     closing.current = true;
+    Keyboard.dismiss();
     Animated.parallel([
       motion(imageMotion, 0, reduceMotion ?? true, 220),
       motion(overlay, 0, reduceMotion ?? true, 230),
     ]).start(({ finished }) => {
-      if (!finished) return;
+      if (!finished || !mounted.current) return;
       onClose();
       if (then) requestAnimationFrame(then);
     });
-  }
+  }, [imageMotion, onClose, overlay, reduceMotion]);
+
+  useEffect(() => {
+    if (action === 'send' && followUp?.busy) close();
+  }, [action, close, followUp?.busy]);
 
   async function startPainting() {
     if (!picture || !imageReady || preparingAnnotation.current || closing.current) return;
@@ -214,70 +243,100 @@ export function PictureViewer({ source, session, onClose, onAsk, onModelEdit }: 
     if (commit && completed) setStrokes((previous) => [...previous, { color: completed.color, path: completed.path, width: completed.width }]);
   }
 
-  async function run(action: Action) {
+  async function run(nextAction: Action) {
     if (!picture || !imageReady || working.current || closing.current) return;
+    const asking = nextAction === 'send' || nextAction === 'draft';
+    if (asking && (!followUp || followUpDisabled || (nextAction === 'send' && sendDisabled))) return;
     working.current = true;
-    setBusy(true);
+    setAction(nextAction);
+    if (asking) setFollowUpError('');
     let output: File | undefined;
     let keep = false;
+    const current = () => mounted.current && !closing.current;
     try {
       let name = picture.name;
       let mimeType = picture.mimeType;
+      const original = 'attachment' in source ? source.attachment : undefined;
+      const fileURL = 'uri' in source ? source.uri : original?.fileURL;
+      const fileID = asking && !followUp?.temporary && !strokes.length
+        ? original?.fileID || (fileURL && fileIDFromContentURL(session.origin, fileURL)) : undefined;
+      const saved = fileID ? {
+        fileID,
+        fileName: original?.fileName || name,
+        mimeType: mimeType.startsWith('image/') ? mimeType : 'image/png',
+        sizeBytes: original?.sizeBytes,
+      } : undefined;
       if (strokes.length) {
         const draw = canvas.current;
         if (!draw || !annotationReady) throw new Error('标注正在准备，请稍后重试。');
         name = `${picture.name.replace(/\.[a-z\d]{1,9}$/i, '')}-标注.png`;
         mimeType = 'image/png';
         const encoded = await captureCanvas(draw, picture.width, picture.height);
-        if (!mounted.current || closing.current) return;
+        if (!current()) return;
         output = createSessionCacheFile(session.sessionID, name);
         output.create();
         output.write(encoded, { encoding: EncodingType.Base64 });
-      } else {
+      } else if (!saved) {
         output = await copyNamedPicture(session.sessionID, picture.file, name);
       }
-      if (!mounted.current || closing.current) return;
-      if (action === 'ask' && onAsk) {
-        const attachment = pictureAttachment(output, name, mimeType);
-        keep = true;
-        close(() => onAsk(attachment));
-      } else if (action === 'save' && Platform.OS === 'android') {
+      if (!current()) return;
+      if (asking && followUp) {
+        const file = saved ?? (output && pictureAttachment(output, name, mimeType));
+        if (!file) throw new Error('无法读取图片。');
+        const input = { text: prompt, file };
+        if (nextAction === 'draft') {
+          const focus = followUp.onDraft(input);
+          if (!focus) throw new Error('暂时无法加入草稿，请重试。');
+          keep = true;
+          close(focus);
+        } else {
+          const accepted = await followUp.onSend(input, current);
+          if (!accepted) throw new Error('追问未发送，请重试。');
+          keep = followUp.temporary;
+          if (current()) close();
+        }
+      } else if (output && nextAction === 'save' && Platform.OS === 'android') {
         const directory = await Directory.pickDirectoryAsync();
         await output.copy(directory);
         if (mounted.current) Alert.alert('图片已保存');
-      } else {
+      } else if (output) {
         await shareAsync(output.uri, { mimeType, dialogTitle: name });
         keep = true;
       }
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : '';
-      if (mounted.current && !closing.current && !/picker was cancel/i.test(message)) {
-        Alert.alert('图片操作失败', message || '请重试。');
+      if (current() && !/picker was cancel/i.test(message)) {
+        if (asking) setFollowUpError(message || '图片追问失败，请重试。');
+        else Alert.alert('图片操作失败', message || '请重试。');
       }
     } finally {
       if (!keep) discardSessionCacheFile(output);
-      if (mounted.current) setBusy(false);
+      if (mounted.current) setAction(undefined);
       working.current = false;
     }
   }
 
-  function showActions() {
-    if (busy || !imageReady) return;
-    const ask = onAsk ? [{ text: '就这张图追问', onPress: () => void run('ask') }] : [];
+  function showPictureActions() {
+    if (toolsDisabled || closing.current) return;
+    Keyboard.dismiss();
     Alert.alert(title, undefined, [
       { text: '取消', style: 'cancel' },
-      { text: '保存', onPress: () => void run('save') },
-      { text: '分享', onPress: () => void run('share') },
-      ...Platform.OS === 'ios' ? ask : [],
+      { text: '保存图片', onPress: () => void run('save') },
+      { text: '分享图片', onPress: () => void run('share') },
     ]);
   }
 
   return (
     <Modal transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={() => close()}>
-      {Platform.OS === 'android' ? <AndroidSystemBars dark /> : <StatusBar barStyle="light-content" translucent />}
-      <View style={styles.full} onLayout={({ nativeEvent }) => setAvailable(nativeEvent.layout)} accessibilityViewIsModal>
-        <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: colors.background, opacity: overlay }]} />
-        <Pressable style={StyleSheet.absoluteFill} onPress={() => close()} accessible={false} />
+      <View style={styles.full} collapsable={false}>
+      {Platform.OS === 'android' ? <AndroidSystemBars dark onKeyboardInset={followUp ? onKeyboardInset : undefined} /> : <StatusBar barStyle="light-content" translucent />}
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: colors.background, opacity: overlay }]} />
+      <KeyboardAvoidingView style={[styles.full, { marginBottom: keyboardInset }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <View style={styles.full} accessibilityViewIsModal onLayout={({ nativeEvent }) => {
+        if (!closing.current) setAvailable(nativeEvent.layout);
+      }}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={() => close()} accessible={!imageReady || painting}
+          accessibilityLabel="关闭图片" accessibilityRole="button" onAccessibilityEscape={() => close()} />
 
         {picture && frame && start && (
           <Animated.View style={[styles.picture, {
@@ -307,19 +366,20 @@ export function PictureViewer({ source, session, onClose, onAsk, onModelEdit }: 
             )}
             {painting ? (
               <View style={StyleSheet.absoluteFill} accessible accessibilityLabel="图片标注画布"
+                onAccessibilityEscape={() => close()}
                 onStartShouldSetResponder={() => Boolean(annotationReady && !busy)}
                 onResponderGrant={beginStroke} onResponderMove={moveStroke}
                 onResponderRelease={() => endStroke(true)} onResponderTerminate={() => endStroke(false)} />
             ) : (
               <Pressable style={StyleSheet.absoluteFill} accessibilityRole="imagebutton"
-                accessibilityLabel={`${title}，点按关闭，长按显示操作`}
-                onPress={() => close()} onLongPress={showActions} />
+                accessibilityLabel={title} accessibilityHint="点按关闭，长按显示图片操作"
+                onPress={() => close()} onLongPress={showPictureActions} onAccessibilityEscape={() => close()} />
             )}
           </Animated.View>
         )}
 
         {(!imageReady || error) && (
-          <Animated.View pointerEvents={error ? 'auto' : 'none'} style={[styles.notice, { top, bottom, opacity: overlay }]}>
+          <Animated.View pointerEvents={error ? 'box-none' : 'none'} style={[styles.notice, { top, bottom, opacity: overlay }]}>
             {error ? <>
               <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
               <TextButton colors={colors} label="重试" onPress={() => { setError(''); setImageReady(false); setPicture(undefined); setLoadAttempt((value) => value + 1); }} />
@@ -327,15 +387,22 @@ export function PictureViewer({ source, session, onClose, onAsk, onModelEdit }: 
           </Animated.View>
         )}
 
-        <Animated.View style={[styles.top, { top: insets.top, left: insets.left, right: insets.right, opacity: toolbarOpacity }]}>
-          <IconButton colors={colors} icon={X} label="关闭图片" size={46} onPress={() => close()} />
-          <Text numberOfLines={1} style={styles.title}>{title}</Text>
-          {busy ? <ActivityIndicator color={colors.foreground} style={styles.activity} /> :
-            <IconButton colors={colors} icon={Share2} label="分享图片" size={46} disabled={!imageReady} onPress={() => void run('share')} />}
+        <Animated.View pointerEvents="box-none" style={[styles.top, { top: insets.top, left: insets.left, right: insets.right, opacity: toolbarOpacity }]}>
+          <Text numberOfLines={1} ellipsizeMode="middle" accessible={false} style={styles.title}>{title}</Text>
+          {(action === 'share' || action === 'save') && <ActivityIndicator color={colors.muted} />}
+          {onModelEdit && <IconButton colors={colors} icon={WandSparkles} label="在模型中编辑原图" size={toolSize} iconSize={22}
+            disabled={toolsDisabled} onPress={() => close(onModelEdit)} />}
+          <IconButton colors={colors} icon={Pencil} label={painting ? '结束标注' : '标注图片'} size={toolSize} iconSize={22}
+            color={painting ? colors.foreground : undefined} accessibilityState={{ selected: painting }} disabled={toolsDisabled}
+            onPress={() => painting ? setPainting(false) : void startPainting()} />
+          <IconButton colors={colors} icon={Download} label="保存图片" size={toolSize} iconSize={22} disabled={toolsDisabled} onPress={() => void run('save')} />
+          <IconButton colors={colors} icon={Share2} label="分享图片" size={toolSize} iconSize={22} disabled={toolsDisabled} onPress={() => void run('share')} />
         </Animated.View>
 
-        <Animated.View style={[styles.bottom, { bottom: insets.bottom + 6, left: insets.left, right: insets.right, opacity: toolbarOpacity }]}>
-          {painting ? <>
+        {(painting || followUp) && <Animated.View pointerEvents="box-none"
+          style={[styles.bottom, { bottom: insets.bottom + 6, left: insets.left, right: insets.right, opacity: toolbarOpacity }]}
+          onLayout={({ nativeEvent }) => { if (!closing.current) setFooterHeight(nativeEvent.layout.height); }}>
+          {painting ? <View style={styles.palette}>
             {brushes.map((brush) => (
               <Pressable key={brush.color} accessibilityRole="button" accessibilityLabel={brush.label}
                 accessibilityState={{ selected: brush.color === ink }} onPress={() => setInk(brush.color)} style={styles.brush}>
@@ -345,20 +412,26 @@ export function PictureViewer({ source, session, onClose, onAsk, onModelEdit }: 
               </Pressable>
             ))}
             <IconButton colors={colors} icon={Undo2} label="撤销上一笔" disabled={!strokes.length || busy} onPress={() => setStrokes((previous) => previous.slice(0, -1))} />
-            <IconButton colors={colors} icon={Check} label="完成标注" onPress={() => setPainting(false)} />
-          </> : <>
-            <IconButton colors={colors} icon={Pencil} label="标注图片" size={46} disabled={!imageReady || busy} onPress={() => void startPainting()} />
-            <IconButton colors={colors} icon={Download} label="保存图片" size={46} disabled={!imageReady || busy} onPress={() => void run('save')} />
-            {onModelEdit && <IconButton colors={colors} icon={WandSparkles} label="在模型中编辑原图" size={46} disabled={!imageReady || busy} onPress={() => close(onModelEdit)} />}
-            {onAsk && (
-              <Pressable accessibilityRole="button" disabled={!imageReady || busy} onPress={() => void run('ask')}
-                style={({ pressed }) => [styles.ask, { opacity: !imageReady || busy ? 0.4 : pressed ? 0.75 : 1 }]}>
-                <MessageSquarePlus size={17} strokeWidth={1.8} color={colors.inverse} />
-                <Text style={styles.askText}>就这张图追问</Text>
+            <IconButton colors={colors} icon={Check} label="完成标注" disabled={busy} onPress={() => setPainting(false)} />
+          </View> : <View style={styles.composer}>
+            {followUpError ? <Text accessibilityRole="alert" style={styles.followUpError}>{followUpError}</Text> : null}
+            <View style={styles.composerRow}>
+              <TextInput multiline style={[styles.prompt, { height: promptHeight }]} accessibilityLabel="就这张图追问"
+                placeholder="就这张图追问" placeholderTextColor={colors.subtle} selectionColor={colors.accent}
+                keyboardAppearance="dark" editable={!busy && !followUp?.disabled} value={prompt}
+                onContentSizeChange={({ nativeEvent }) => setPromptHeight(Math.max(toolSize, Math.min(100, nativeEvent.contentSize.height)))}
+                onChangeText={(text) => { setPrompt(text); setFollowUpError(''); }} />
+              <TextButton colors={colors} label="加入草稿" disabled={followUpDisabled} onPress={() => void run('draft')} />
+              <Pressable accessibilityRole="button" accessibilityLabel="发送追问" accessibilityState={{ disabled: sendDisabled, busy: action === 'send' }}
+                disabled={sendDisabled} onPress={() => void run('send')}
+                style={({ pressed }) => [styles.send, { opacity: sendDisabled && action !== 'send' ? 0.4 : pressed ? 0.8 : 1 }]}>
+                {action === 'send' ? <ActivityIndicator color={colors.inverse} /> : <ArrowUp size={20} strokeWidth={2} color={colors.inverse} />}
               </Pressable>
-            )}
-          </>}
-        </Animated.View>
+            </View>
+          </View>}
+        </Animated.View>}
+      </View>
+      </KeyboardAvoidingView>
       </View>
     </Modal>
   );
@@ -369,12 +442,16 @@ const styles = StyleSheet.create({
   picture: { position: 'absolute' },
   notice: { position: 'absolute', left: 20, right: 20, justifyContent: 'center', alignItems: 'center', gap: 8 },
   error: { color: colors.foreground, textAlign: 'center', fontSize: 14 },
-  top: { position: 'absolute', height: 50, paddingHorizontal: 6, flexDirection: 'row', alignItems: 'center' },
-  title: { flex: 1, fontSize: 14, fontWeight: '600', textAlign: 'center', color: colors.foreground },
-  activity: { width: 46 },
-  bottom: { position: 'absolute', minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8, gap: 4 },
-  ask: { minHeight: 44, paddingHorizontal: 13, borderRadius: 22, backgroundColor: colors.foreground, marginLeft: 5, alignItems: 'center', flexDirection: 'row', gap: 7 },
-  askText: { fontSize: 14, fontWeight: '600', color: colors.inverse },
+  top: { position: 'absolute', height: 50, paddingLeft: 14, paddingRight: 6, flexDirection: 'row', alignItems: 'center' },
+  title: { flex: 1, minWidth: 0, paddingRight: 8, fontSize: 12, color: colors.subtle },
+  bottom: { position: 'absolute', alignItems: 'center', paddingHorizontal: 12 },
+  palette: { minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  composer: { alignSelf: 'stretch', maxWidth: 600, width: '100%', marginHorizontal: 'auto', borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: 6, paddingVertical: 3 },
+  composerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 3 },
+  prompt: { flex: 1, minWidth: 0, color: colors.foreground, fontSize: 16, lineHeight: 22, paddingHorizontal: 7, paddingVertical: 10, textAlignVertical: 'center' },
+  followUpError: { fontSize: 13, color: colors.danger, paddingHorizontal: 7, paddingTop: 5 },
+  send: { backgroundColor: colors.foreground, width: 42, height: 42, marginBottom: 2, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
   brush: { width: 43, height: 44, alignItems: 'center', justifyContent: 'center' },
   swatch: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5 },
   swatchColor: { width: 19, height: 19, borderRadius: 10 },
