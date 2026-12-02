@@ -1,0 +1,170 @@
+diff --git a/android/src/main/java/expo/modules/audio/AudioStream.kt b/android/src/main/java/expo/modules/audio/AudioStream.kt
+index 8ecdcc126876853204ba8b92ec4ccfaef6faadb0..4561e1ecc1635011080929c1231bc04434ab9d79 100644
+--- a/android/src/main/java/expo/modules/audio/AudioStream.kt
++++ b/android/src/main/java/expo/modules/audio/AudioStream.kt
+@@ -1,9 +1,12 @@
+ package expo.modules.audio
+ 
+ import android.Manifest
++import android.media.AudioDeviceInfo
+ import android.media.AudioFormat
++import android.media.AudioManager
+ import android.media.AudioRecord
+ import android.media.MediaRecorder
++import android.os.Build
+ import androidx.annotation.RequiresPermission
+ import expo.modules.kotlin.AppContext
+ import expo.modules.kotlin.jni.NativeArrayBuffer
+@@ -39,6 +42,7 @@ class AudioStream(
+   val id: String = java.util.UUID.randomUUID().toString()
+ 
+   private var audioRecord: AudioRecord? = null
++  private var bluetoothAudioManager: AudioManager? = null
+   private var captureJob: Job? = null
+   private val coroutineScope = CoroutineScope(Dispatchers.IO)
+ 
+@@ -58,15 +62,15 @@ class AudioStream(
+     }
+ 
+     val config = resolveAudioConfig()
+-    val recorder = createAudioRecord(config)
+-
+-    try {
+-      recorder.startRecording()
+-    } catch (e: IllegalStateException) {
+-      recorder.release()
+-      throw AudioStreamInitializationException(
+-        "Failed to start the audio stream. The microphone is likely held by another app or by the system"
+-      )
++    val recorder = if (requestBluetoothInput()) {
++      try {
++        startRecorder(config, MediaRecorder.AudioSource.VOICE_COMMUNICATION)
++      } catch (e: Exception) {
++        releaseBluetoothInput()
++        startRecorder(config, MediaRecorder.AudioSource.MIC)
++      }
++    } else {
++      startRecorder(config, MediaRecorder.AudioSource.MIC)
+     }
+ 
+     sampleRate = config.sampleRate
+@@ -84,10 +88,64 @@ class AudioStream(
+     isStreaming = false
+     captureJob?.cancel()
+     captureJob = null
+-    audioRecord?.stop()
+-    audioRecord?.release()
++    val recorder = audioRecord
+     audioRecord = null
+-    emitStatus()
++    try {
++      recorder?.stop()
++    } finally {
++      recorder?.release()
++      releaseBluetoothInput()
++      emitStatus()
++    }
++  }
++
++  private fun requestBluetoothInput(): Boolean {
++    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
++    val manager = appContext?.reactContext?.getSystemService(AudioManager::class.java) ?: return false
++    if (manager.mode != AudioManager.MODE_NORMAL) return false
++
++    // Keep Android's normal recording route when a wired or USB microphone is connected.
++    val hasWiredInput = manager.getDevices(AudioManager.GET_DEVICES_INPUTS).any {
++      it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
++        it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
++        it.type == AudioDeviceInfo.TYPE_USB_DEVICE
++    }
++    if (hasWiredInput) return false
++
++    val headset = manager.availableCommunicationDevices.firstOrNull {
++      it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
++    } ?: return false
++
++    var modeRequested = false
++    try {
++      manager.mode = AudioManager.MODE_IN_COMMUNICATION
++      modeRequested = true
++      if (manager.setCommunicationDevice(headset)) {
++        bluetoothAudioManager = manager
++        return true
++      }
++    } catch (_: IllegalArgumentException) {
++      // The selected device may have disconnected since it was enumerated.
++    } catch (_: SecurityException) {
++      // Android may restrict changes to the communication route.
++    } finally {
++      if (modeRequested && bluetoothAudioManager == null) {
++        manager.mode = AudioManager.MODE_NORMAL
++      }
++    }
++    return false
++  }
++
++  private fun releaseBluetoothInput() {
++    val manager = bluetoothAudioManager ?: return
++    bluetoothAudioManager = null
++    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++      try {
++        manager.clearCommunicationDevice()
++      } finally {
++        manager.mode = AudioManager.MODE_NORMAL
++      }
++    }
+   }
+ 
+   private fun resolveAudioConfig(): ResolvedAudioConfig {
+@@ -137,9 +195,9 @@ class AudioStream(
+   }
+ 
+   @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+-  private fun createAudioRecord(config: ResolvedAudioConfig): AudioRecord {
++  private fun startRecorder(config: ResolvedAudioConfig, source: Int): AudioRecord {
+     val recorder = AudioRecord(
+-      MediaRecorder.AudioSource.MIC,
++      source,
+       config.sampleRate,
+       config.channelConfig,
+       config.audioEncoding,
+@@ -155,6 +213,15 @@ class AudioStream(
+       )
+     }
+ 
++    try {
++      recorder.startRecording()
++    } catch (e: IllegalStateException) {
++      recorder.release()
++      throw AudioStreamInitializationException(
++        "Failed to start the audio stream. The microphone is likely held by another app or by the system"
++      )
++    }
++
+     return recorder
+   }
+ 
+diff --git a/ios/AudioStream.swift b/ios/AudioStream.swift
+index f938eff05ed5f2f21692fc686e36877b120281fa..3e6c0f91236d0d0091a25901109ea5e5113d3d10 100644
+--- a/ios/AudioStream.swift
++++ b/ios/AudioStream.swift
+@@ -30,8 +30,17 @@ class AudioStream: SharedObject {
+     guard !isStreaming else { return }
+ 
+     let session = AVAudioSession.sharedInstance()
+-    try session.setCategory(.record, mode: .measurement)
+-    try session.setPreferredSampleRate(requestedSampleRate)
++    let options: AVAudioSession.CategoryOptions
++#if os(tvOS)
++    options = []
++#elseif compiler(>=6.2) // Xcode 26
++    options = .allowBluetoothHFP
++#else
++    options = .allowBluetooth
++#endif
++    try session.setCategory(.record, mode: .measurement, options: options)
++    // The input route may require its own hardware rate. The converter handles the difference.
++    try? session.setPreferredSampleRate(requestedSampleRate)
+     try session.setActive(true)
+ 
+     let engine = AVAudioEngine()

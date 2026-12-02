@@ -11,4 +11,5 @@ onlyBuiltDependencies:
 
 patchedDependencies:
   expo@56.0.24: patches/expo@56.0.24.patch
+  expo-audio@56.0.13: patches/expo-audio@56.0.13.patch
   react-native-webview@13.16.1: patches/react-native-webview@13.16.1.patch

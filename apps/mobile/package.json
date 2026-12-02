@@ -3,6 +3,11 @@
   "version": "0.4.6",
   "private": true,
   "main": "index.ts",
+  "expo": {
+    "autolinking": {
+      "buildFromSource": ["^expo-audio$"]
+    }
+  },
   "scripts": {
     "start": "pnpm render:prepare && expo start",
     "check": "node ../../scripts/sync-version.mjs --check mobile && pnpm render:prepare && tsc --noEmit --pretty false",
