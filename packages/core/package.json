@@ -7,6 +7,10 @@
   "types": "./src/index.ts",
   "exports": {
     "./auth/provider-icons": "./src/auth/provider-icons.ts",
+    "./model-controls/*.json": "./src/model-controls/*.json",
+    "./model-controls/labels": "./src/model-controls/labels.ts",
+    "./chat/tool-result-presentation": "./src/chat/tool-result-presentation.ts",
+    "./chat/tool-detail-cache": "./src/chat/tool-detail-cache.ts",
     "./type-guards": "./src/type-guards.ts",
     "./billing/*": "./src/billing/*.ts",
     ".": {

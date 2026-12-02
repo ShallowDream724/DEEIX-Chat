@@ -17,7 +17,9 @@ import { createSecureUUID } from "@/shared/lib/secure-id";
 import { readSessionID } from "@/shared/auth/session";
 import { captureMessageActionScope } from "@/features/chat/model/message-action-scope";
 import { resolveErrorMessage } from "@/features/chat/utils/chat-runtime";
-import { deleteConversationMessage, forkConversationFromMessage, updateMessage } from "@/shared/api/conversation";
+import { deleteConversationMessage, forkConversationFromMessage, listMessagesPage, updateMessage } from "@/shared/api/conversation";
+import { ApiError } from "@/shared/api/http-client";
+import { currentEditValue } from "@/shared/lib/conversation-edit-conflict";
 import type { ConversationDTO, ConversationOptions, MessageDTO } from "@/shared/api/conversation-types";
 import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
 
@@ -141,15 +143,19 @@ export function useChatMessageActions({
         return false;
       }
       try {
-        const updated = await updateMessage(token, messagePublicID, { content: nextContent });
+        const updated = await updateMessage(token, messagePublicID, { content: nextContent, expectedContent: message.content });
         if (isCurrentScope()) replaceMessage(updated);
         return true;
-      } catch {
+      } catch (error) {
+        if (isCurrentScope() && currentEditValue(error, "content") !== undefined) {
+          reload();
+          throw error;
+        }
         if (isCurrentScope()) toast.error(t(failureKey), { description: t("retryLater") });
         return false;
       }
     },
-    [captureScope, replaceMessage, t],
+    [captureScope, reload, replaceMessage, t],
   );
 
   const onEditUserMessage = React.useCallback(
@@ -172,6 +178,19 @@ export function useChatMessageActions({
             }
             return true;
           } catch (error) {
+            if (isCurrentScope() && error instanceof ApiError && error.errorCode === "message.edit_state_invalid") {
+              const conversationID = conversationIDRef.current;
+              if (conversationID && message.serverMessageID) {
+                const page = await listMessagesPage(token, conversationID, { beforeID: message.serverMessageID + 1, pageSize: 1, trace: "summary" }).catch(() => null);
+                const current = page?.results[0];
+                if (isCurrentScope() && current?.publicID === messagePublicID) {
+                  replaceMessage(current);
+                  if (current.content !== message.content) {
+                    throw new ApiError(error.message, 409, { currentContent: current.content }, "message.content_conflict");
+                  }
+                }
+              }
+            }
             if (isCurrentScope()) toast.error(t("editMessageFailed"), { description: resolveErrorMessage(error, t("retryLater")) });
             return false;
           }
@@ -193,7 +212,7 @@ export function useChatMessageActions({
       });
       return ok;
     },
-    [captureScope, reload, saveMessageInPlace, setBranchSelections, submitMessage, t],
+    [captureScope, conversationIDRef, reload, replaceMessage, saveMessageInPlace, setBranchSelections, submitMessage, t],
   );
 
   const onEditAssistantMessage = React.useCallback(

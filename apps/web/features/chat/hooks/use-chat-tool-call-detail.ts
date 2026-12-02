@@ -1,73 +1,46 @@
 "use client";
 
+import { createToolDetailCache } from "@deeix/core/chat/tool-detail-cache";
 import * as React from "react";
 
 import { getConversationToolCallDetail } from "@/shared/api/conversation";
 import type { ConversationToolCallDetailDTO } from "@/shared/api/conversation-types";
 import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
+import { readSessionID } from "@/shared/auth/session";
 
-/** Lazily loads the full tool-call result the first time its dialog opens. */
-export function useChatToolCallDetail({
-  open,
-  runID,
-  toolCallID,
-}: {
-  open: boolean;
-  runID: string;
-  toolCallID: string;
-}) {
-  const [detail, setDetail] = React.useState<ConversationToolCallDetailDTO | null>(null);
-  const [loading, setLoading] = React.useState(false);
-  const [loadFailed, setLoadFailed] = React.useState(false);
+const toolDetails = createToolDetailCache();
+
+export function useChatToolCallDetail({ open, runID, toolCallID }: { open: boolean; runID: string; toolCallID: string }) {
+  const [state, setState] = React.useState<{ key: string; detail?: ConversationToolCallDetailDTO; failed?: boolean }>();
+  const [attempt, setAttempt] = React.useState(0);
+  const key = JSON.stringify([runID, toolCallID]);
+  const current = state?.key === key ? state : undefined;
 
   React.useEffect(() => {
-    setDetail(null);
-    setLoadFailed(false);
-  }, [runID, toolCallID]);
-
-  React.useEffect(() => {
-    if (!open || detail) {
-      return;
-    }
-
+    if (!open || !runID || !toolCallID) return;
     const controller = new AbortController();
-    setLoading(true);
-    setLoadFailed(false);
     void (async () => {
       try {
         const accessToken = await resolveAccessToken();
-        if (!accessToken) {
-          throw new Error("missing access token");
-        }
-        const result = await getConversationToolCallDetail(
-          accessToken,
-          runID,
-          toolCallID,
-          controller.signal,
-        );
-        if (!controller.signal.aborted) {
-          setDetail(result);
-        }
+        if (controller.signal.aborted) return;
+        if (!accessToken) throw new Error("Missing access token");
+        const sessionID = readSessionID();
+        const cacheKey = JSON.stringify([sessionID, runID, toolCallID]);
+        const cached = sessionID ? toolDetails.get(cacheKey) : undefined;
+        const detail = cached ?? await getConversationToolCallDetail(accessToken, runID, toolCallID, controller.signal);
+        if (controller.signal.aborted) return;
+        if (sessionID && sessionID === readSessionID() && !cached) toolDetails.set(cacheKey, detail);
+        setState({ key, detail });
       } catch {
-        if (!controller.signal.aborted) {
-          setLoadFailed(true);
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false);
-        }
+        if (!controller.signal.aborted) setState({ key, failed: true });
       }
     })();
-
     return () => controller.abort();
-  }, [detail, open, runID, toolCallID]);
+  }, [attempt, key, open, runID, toolCallID]);
 
-  // Called once the dialog finished closing, so the next open re-fetches a fresh result.
-  const reset = React.useCallback(() => {
-    setDetail(null);
-    setLoading(false);
-    setLoadFailed(false);
+  const retry = React.useCallback(() => {
+    setState(undefined);
+    setAttempt((value) => value + 1);
   }, []);
-
-  return { detail, loading, loadFailed, reset };
+  return { detail: current?.detail ?? null, loading: open && !current, loadFailed: Boolean(current?.failed), retry };
 }

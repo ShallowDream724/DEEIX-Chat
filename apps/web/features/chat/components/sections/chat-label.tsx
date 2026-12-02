@@ -1,5 +1,6 @@
 "use client";
 
+import { currentEditValue } from "@/shared/lib/conversation-edit-conflict";
 import * as React from "react";
 import { ChevronDown, PencilLine, Star, StarOff, Trash } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -35,10 +36,11 @@ import { cn } from "@/lib/utils";
 
 type ChatLabelProps = {
   title: string;
+  storedTitle?: string;
   starred?: boolean;
   className?: string;
   onToggleStar?: () => void | Promise<void>;
-  onRename?: (title: string) => void | Promise<void>;
+  onRename?: (title: string, expectedTitle: string) => Promise<boolean>;
   onAutoRename?: () => void | Promise<void>;
   labels?: string[];
   onUpdateLabels?: (labels: string[]) => void | Promise<void>;
@@ -64,6 +66,7 @@ type ChatLabelProps = {
 
 export function ChatLabel({
   title,
+  storedTitle = title,
   starred = false,
   className,
   onToggleStar,
@@ -87,29 +90,43 @@ export function ChatLabel({
   const [renameDialogOpen, setRenameDialogOpen] = React.useState(false);
   const [labelsDialogOpen, setLabelsDialogOpen] = React.useState(false);
   const [renameValue, setRenameValue] = React.useState(title);
+  const [expectedTitle, setExpectedTitle] = React.useState(title);
+  const [currentTitle, setCurrentTitle] = React.useState<string>();
+  const [renameFailed, setRenameFailed] = React.useState(false);
   const [renaming, setRenaming] = React.useState(false);
+  const renamePending = React.useRef(false);
   const [autoRenaming, setAutoRenaming] = React.useState(false);
 
-  React.useEffect(() => {
-    if (renameDialogOpen) {
-      setRenameValue(title);
+  function changeRenameDialog(open: boolean) {
+    if (renamePending.current) return;
+    if (open) {
+      setRenameValue(storedTitle);
+      setExpectedTitle(storedTitle);
+      setCurrentTitle(undefined);
+      setRenameFailed(false);
     }
-  }, [renameDialogOpen, title]);
+    setRenameDialogOpen(open);
+  }
 
   const commitRename = React.useCallback(async () => {
     const nextTitle = renameValue.trim();
-    if (!onRename || !nextTitle || nextTitle === title || renaming || autoRenaming) {
-      setRenameDialogOpen(false);
-      return;
-    }
+    if (!onRename || !nextTitle || renamePending.current || autoRenaming) return;
+    if (nextTitle === expectedTitle && currentTitle === undefined) { setRenameDialogOpen(false); return; }
+    renamePending.current = true;
+    setRenameFailed(false);
     setRenaming(true);
     try {
-      await onRename(nextTitle);
-      setRenameDialogOpen(false);
+      if (await onRename(nextTitle, currentTitle ?? expectedTitle)) setRenameDialogOpen(false);
+      else setRenameFailed(true);
+    } catch (error) {
+      const current = currentEditValue(error, "title");
+      if (current !== undefined) setCurrentTitle(current);
+      else setRenameFailed(true);
     } finally {
+      renamePending.current = false;
       setRenaming(false);
     }
-  }, [autoRenaming, onRename, renameValue, title, renaming]);
+  }, [autoRenaming, currentTitle, expectedTitle, onRename, renameValue]);
 
   const autoRename = React.useCallback(async () => {
     if (!onAutoRename || autoRenaming || renaming) {
@@ -119,8 +136,9 @@ export function ChatLabel({
     try {
       await onAutoRename();
       setRenameDialogOpen(false);
-    } catch {
-      return;
+    } catch (error) {
+      const current = currentEditValue(error, "title");
+      if (current !== undefined) setCurrentTitle(current);
     } finally {
       setAutoRenaming(false);
     }
@@ -182,7 +200,7 @@ export function ChatLabel({
               }
               setMenuOpen(false);
               requestAnimationFrame(() => {
-                setRenameDialogOpen(true);
+                changeRenameDialog(true);
               });
             }}
           >
@@ -239,7 +257,7 @@ export function ChatLabel({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <Dialog open={renameDialogOpen} onOpenChange={setRenameDialogOpen}>
+      <Dialog open={renameDialogOpen} onOpenChange={changeRenameDialog}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("rename")}</DialogTitle>
@@ -256,6 +274,7 @@ export function ChatLabel({
               <Input
                 autoFocus
                 value={renameValue}
+                disabled={renaming || autoRenaming}
                 className={onAutoRename ? "pr-10" : undefined}
                 onChange={(event) => setRenameValue(event.target.value)}
                 placeholder={t("renamePlaceholder")}
@@ -280,6 +299,8 @@ export function ChatLabel({
                 </button>
               ) : null}
             </div>
+            {currentTitle !== undefined && <p role="alert" className="break-words text-sm text-destructive">{t("renameConflict", { title: currentTitle })}</p>}
+            {renameFailed && <p role="alert" className="text-sm text-destructive">{t("renameFailed")}</p>}
             <DialogFooter>
               <Button
                 type="button"
@@ -287,10 +308,10 @@ export function ChatLabel({
                 onClick={() => setRenameDialogOpen(false)}
                 disabled={renaming || autoRenaming}
               >
-                {common("cancel")}
+                {currentTitle === undefined ? common("cancel") : t("renameConflictKeep")}
               </Button>
               <Button type="submit" disabled={renaming || autoRenaming}>
-                {renaming ? <SpinnerLabel>{common("saving")}</SpinnerLabel> : common("save")}
+                {renaming ? <SpinnerLabel>{common("saving")}</SpinnerLabel> : currentTitle === undefined ? common("save") : t("renameConflictSave")}
               </Button>
             </DialogFooter>
           </form>

@@ -61,12 +61,14 @@ export type ProcessTraceLabels = {
     };
     names: {
       webSearch: string;
+      webRead: string;
       codeInterpreter: string;
       imageGeneration: string;
       shell: string;
       generic: string;
       activity: string;
     };
+    progress: (name: "webSearch" | "webRead" | "codeInterpreter" | "imageGeneration" | "shell", state: "active" | "done") => string;
     detail: {
       nameLabel: string;
       request: string;
@@ -74,6 +76,17 @@ export type ProcessTraceLabels = {
       error: string;
       argumentsTitle: string;
       resultTitle: string;
+      queries: string;
+      siteCount: (count: number) => string;
+      moreSites: (count: number) => string;
+      lessSites: string;
+      pageContent: string;
+      prompt: string;
+      targetModel: string;
+      wrap: string;
+      unwrap: string;
+      expandText: string;
+      collapseText: string;
       copy: string;
       copied: string;
       copyFailed: string;
@@ -231,12 +244,14 @@ export function useChatTraceLabels(): ProcessTraceLabels {
         },
         names: {
           webSearch: t("tool.names.webSearch"),
+          webRead: t("tool.names.webRead"),
           codeInterpreter: t("tool.names.codeInterpreter"),
           imageGeneration: t("tool.names.imageGeneration"),
           shell: t("tool.names.shell"),
           generic: t("tool.names.generic"),
           activity: t("tool.names.activity"),
         },
+        progress: (name, state) => t(`tool.progress.${name}.${state}`),
         detail: {
           nameLabel: t("tool.detail.nameLabel"),
           request: t("tool.detail.request"),
@@ -244,6 +259,17 @@ export function useChatTraceLabels(): ProcessTraceLabels {
           error: t("tool.detail.error"),
           argumentsTitle: t("tool.detail.argumentsTitle"),
           resultTitle: t("tool.detail.resultTitle"),
+          queries: t("tool.detail.queries"),
+          siteCount: (count) => t("tool.detail.siteCount", { count }),
+          moreSites: (count) => t("tool.detail.moreSites", { count }),
+          lessSites: t("tool.detail.lessSites"),
+          pageContent: t("tool.detail.pageContent"),
+          prompt: t("tool.detail.prompt"),
+          targetModel: t("tool.detail.targetModel"),
+          wrap: t("tool.detail.wrap"),
+          unwrap: t("tool.detail.unwrap"),
+          expandText: t("tool.detail.expandText"),
+          collapseText: t("tool.detail.collapseText"),
           copy: t("tool.detail.copy"),
           copied: t("tool.detail.copied"),
           copyFailed: t("tool.detail.copyFailed"),

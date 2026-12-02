@@ -76,12 +76,12 @@ import { ProjectDialog } from "@/features/shell/components/navigation/project-di
 import { SidebarConversationItem } from "@/features/shell/components/navigation/sidebar-conversation-item";
 import { SidebarConversationSkeleton } from "@/features/shell/components/navigation/sidebar-conversation-skeleton";
 import { useShellActiveConversation } from "@/features/shell/hooks/use-shell-active-conversation";
+import { useShellTitleDraft } from "@/features/shell/hooks/use-shell-title-draft";
 import { useShellProjectConversations } from "@/features/shell/hooks/use-shell-project-conversations";
 import { useShellSidebarNavigation } from "@/features/shell/hooks/use-shell-sidebar-navigation";
 import type { ProjectDraft } from "@/features/shell/types/project";
 import type {
   SidebarConversationDeleteTarget,
-  SidebarConversationRenameTarget,
 } from "@/features/shell/types/navigation";
 import { useSettingsChatPreferences } from "@/features/settings";
 import { useLocalizedErrorMessage } from "@/i18n/use-localized-error";
@@ -419,7 +419,7 @@ export function NavProjects() {
   const [deleteTarget, setDeleteTarget] = React.useState<ProjectActionTarget | null>(null);
   const [deleteProjectConversations, setDeleteProjectConversations] = React.useState(false);
   const [deleteProjectFiles, setDeleteProjectFiles] = React.useState(false);
-  const [conversationRenameTarget, setConversationRenameTarget] = React.useState<SidebarConversationRenameTarget>(null);
+  const renameDraft = useShellTitleDraft(renameByPublicID);
   const [labelsTarget, setLabelsTarget] = React.useState<ConversationLabelsTarget | null>(null);
   const [conversationDeleteTarget, setConversationDeleteTarget] = React.useState<SidebarConversationDeleteTarget>(null);
   const [deleteConversationFiles, setDeleteConversationFiles] = React.useState(false);
@@ -427,7 +427,6 @@ export function NavProjects() {
     publicID: string;
     title: string;
   } | null>(null);
-  const [renameValue, setRenameValue] = React.useState("");
   const [autoRenamingConversationID, setAutoRenamingConversationID] = React.useState<string | null>(null);
   const [openProjectMenuID, setOpenProjectMenuID] = React.useState<string | null>(null);
   const [hoveredProjectMenuID, setHoveredProjectMenuID] = React.useState<string | null>(null);
@@ -481,28 +480,7 @@ export function NavProjects() {
     setDraft(null);
   }, []);
 
-  const onRenameConversation = React.useCallback((publicID: string, currentTitle: string) => {
-    setConversationRenameTarget({ publicID, currentTitle });
-    setRenameValue(currentTitle);
-  }, []);
-
-  const onRenameConversationCancel = React.useCallback(() => {
-    setConversationRenameTarget(null);
-    setRenameValue("");
-  }, []);
-
-  const onRenameConversationCommit = React.useCallback(
-    async (publicID: string, currentTitle: string) => {
-      const nextTitle = renameValue.trim();
-      if (!nextTitle || nextTitle === currentTitle) {
-        onRenameConversationCancel();
-        return;
-      }
-      await renameByPublicID(publicID, nextTitle);
-      onRenameConversationCancel();
-    },
-    [onRenameConversationCancel, renameByPublicID, renameValue],
-  );
+  const { target: conversationRenameTarget, value: renameValue, setValue: setRenameValue, open: onRenameConversation, close: onRenameConversationCancel, commit: onRenameConversationCommit } = renameDraft;
 
   const onAutoRenameConversation = React.useCallback(
     async (publicID: string) => {
@@ -910,6 +888,7 @@ export function NavProjects() {
                                                 item={{
                                                   publicID: conversation.publicID,
                                                   title,
+                                                  storedTitle: conversation.title,
                                                   url: `/chat?conversation_id=${conversation.publicID}`,
                                                   shareActive:
                                                     conversation.shareStatus === "active" && Boolean(conversation.shareID?.trim()),
@@ -936,6 +915,9 @@ export function NavProjects() {
                                                 renameValue={
                                                   conversationRenameTarget?.publicID === conversation.publicID ? renameValue : title
                                                 }
+                                                renameConflict={renameDraft.currentTitle}
+                                                renamePending={renameDraft.pending}
+                                                renameFailed={renameDraft.failed}
                                                 rowClassName="w-full"
                                                 linkClassName="pl-8"
                                                 onRenameValueChange={setRenameValue}

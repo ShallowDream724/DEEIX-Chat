@@ -2,6 +2,7 @@
 
 import { useTranslations } from "next-intl";
 import * as React from "react";
+import { preserveMessageEdit } from "@/features/chat/model/message-edit-merge";
 import { buildMediaImagePreviewMarkdown } from "@/features/chat/model/media-image-preview";
 import { mergeProcessTraceSnapshot } from "@/features/chat/model/message-submit";
 import { RecoveredGenerationTracker, resumeFallbackPollingDelay, resumeWithRecovery } from "@/features/chat/model/message-submit-recovery";
@@ -161,7 +162,8 @@ export function useChatData(
             prev.messages.length <= MESSAGE_PAGE_SIZE
               ? []
               : prev.messages.filter((message) => message.id < firstTailMessageID);
-          const messages = [...loadedOlderMessages, ...data.results];
+          const edited = new Map(prev.messages.filter((message) => message.editedAt).map((message) => [message.publicID, message]));
+          const messages = [...loadedOlderMessages, ...data.results.map((message) => preserveMessageEdit(message, edited.get(message.publicID)))];
           return {
             conversationPublicID: conversationID,
             loading: false,
@@ -225,7 +227,7 @@ export function useChatData(
     setState((prev) => ({
       ...prev,
       messages: prev.messages.map((message) =>
-        message.publicID === nextMessage.publicID ? nextMessage : message,
+        message.publicID === nextMessage.publicID ? preserveMessageEdit(nextMessage, message) : message,
       ),
     }));
   }, []);

@@ -5,6 +5,11 @@
 //   - No `window`, `document`, `localStorage`, `fetch` globals. Hosts inject I/O.
 //   - Everything here must run in plain Node.
 
+export {
+  DISPLAY_NAME_MAX_LENGTH, DISPLAY_NAME_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH,
+  USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, isDisplayNameLengthValid, isPasswordPolicyValid,
+  isUsernameLengthValid, isUsernamePolicyValid, normalizeUsernameInput,
+} from "./auth/account-policy.ts";
 export { SESSION_TERMINATING_ERROR_CODES, classifyAuthError } from "./auth/errors.ts";
 export type { AuthErrorKind, AuthErrorShape } from "./auth/errors.ts";
 export { createAuthClient } from "./auth/refresh.ts";
@@ -24,6 +29,15 @@ export {
   resolveCapabilities,
 } from "./capabilities/capabilities.ts";
 export type { CapabilityFlags, Feature } from "./capabilities/capabilities.ts";
+export {
+  ADMIN_SECTIONS,
+  DEFAULT_ADMIN_SECTION,
+  DEFAULT_SETTINGS_SECTION,
+  SETTINGS_SECTIONS,
+  resolveAdminSectionFromPath,
+  resolveSettingsSectionFromPath,
+} from "./capabilities/workspace-sections.ts";
+export type { AdminSection, SettingsSection } from "./capabilities/workspace-sections.ts";
 export { ChatStreamJSON } from "./chat/stream-json.ts";
 export { isMediaSubmitTask, resolveChatSubmitDecision } from "./chat/task.ts";
 export type { ChatSubmitBlockReason, ChatSubmitDecision, ChatSubmitTask } from "./chat/task.ts";

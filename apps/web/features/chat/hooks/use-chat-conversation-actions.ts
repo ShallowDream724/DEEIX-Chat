@@ -44,16 +44,13 @@ export function useChatConversationActions({
   }, [conversationID]);
 
   React.useEffect(() => {
-    const nextTitle = currentConversation?.title?.trim();
-    if (nextTitle) {
-      setManualConversationTitle(nextTitle);
-    }
+    if (currentConversation?.title !== undefined) setManualConversationTitle(currentConversation.title);
   }, [currentConversation?.publicID, currentConversation?.title]);
 
   const actionConversationID = React.useMemo(() => (conversationID || "").trim(), [conversationID]);
   const canOperateConversation = actionConversationID.length > 0;
   const activeConversationTitle = React.useMemo(
-    () => manualConversationTitle || currentConversation?.title?.trim() || t("untitledConversation"),
+    () => manualConversationTitle.trim() || currentConversation?.title?.trim() || t("untitledConversation"),
     [currentConversation?.title, manualConversationTitle, t],
   );
   const activeConversationStarred = Boolean(currentConversation?.isStarred);
@@ -72,16 +69,18 @@ export function useChatConversationActions({
   }, [actionConversationID, activeConversationStarred, canOperateConversation, setStarByPublicID]);
 
   const onRenameActiveConversation = React.useCallback(
-    async (title: string) => {
+    async (title: string, expectedTitle: string) => {
       if (!canOperateConversation) {
-        return;
+        return false;
       }
       const normalized = title.trim();
       if (!normalized) {
-        return;
+        return false;
       }
-      const updated = await renameByPublicID(actionConversationID, normalized);
-      setManualConversationTitle(updated?.title?.trim() || normalized);
+      const updated = await renameByPublicID(actionConversationID, normalized, expectedTitle);
+      if (!updated) return false;
+      setManualConversationTitle(updated.title);
+      return true;
     },
     [actionConversationID, canOperateConversation, renameByPublicID],
   );
@@ -93,7 +92,7 @@ export function useChatConversationActions({
     try {
       const updated = await regenerateTitleByPublicID(actionConversationID);
       if (updated?.title?.trim()) {
-        setManualConversationTitle(updated.title.trim());
+        setManualConversationTitle(updated.title);
       }
     } catch (error) {
       toast.error(t("labelMenu.autoRenameFailed"));
@@ -167,6 +166,7 @@ export function useChatConversationActions({
     actionConversationID,
     canOperateConversation,
     activeConversationTitle,
+    activeStoredTitle: manualConversationTitle || currentConversation?.title || "",
     activeConversationStarred,
     activeConversationLabels,
     activeConversationShared,

@@ -32,6 +32,7 @@ const ADMIN_SECTION_LABEL_KEYS: Record<AdminSection, string> = {
   groups: "sections.groups",
   tools: "sections.toolSettings",
   speech: "sections.speech",
+  vision: "sections.vision",
   billing: "sections.billing",
   announcements: "sections.announcements",
   logs: "sections.logs",

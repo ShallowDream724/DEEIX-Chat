@@ -498,13 +498,13 @@ export function useConversationSidebarList({
   }, [newConversationTitle, upsertConversation]);
 
   const renameByPublicID = React.useCallback(
-    async (publicID: string, title: string): Promise<ConversationDTO | null> => {
+    async (publicID: string, title: string, expectedTitle: string): Promise<ConversationDTO | null> => {
       const token = await resolveAccessToken();
       if (!token) {
         return null;
       }
 
-      return applyConversationUpdate(publicID, await renameConversation(token, publicID, { title }));
+      return applyConversationUpdate(publicID, await renameConversation(token, publicID, { title, expectedTitle }));
     },
     [applyConversationUpdate],
   );

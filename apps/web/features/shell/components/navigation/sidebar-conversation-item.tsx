@@ -30,6 +30,7 @@ import {
 import { cn } from "@/lib/utils";
 
 type SidebarConversationViewModel = {
+  storedTitle?: string;
   publicID: string;
   title: string;
   url: string;
@@ -60,13 +61,16 @@ type SidebarConversationItemProps = {
   isTransferring: boolean;
   isRenaming: boolean;
   renameValue: string;
+  renameConflict?: string;
+  renamePending?: boolean;
+  renameFailed?: boolean;
   menuTriggerID: string;
   starAction: SidebarConversationStarAction;
   projectMenu?: SidebarConversationProjectMenu;
   rowClassName?: string;
   linkClassName?: string;
   onRenameValueChange: (value: string) => void;
-  onRenameCommit: (publicID: string, currentTitle: string) => void;
+  onRenameCommit: (publicID: string) => void;
   onRenameCancel: () => void;
   onRename: (publicID: string, currentTitle: string) => void;
   onAutoRename?: (publicID: string) => void | Promise<void>;
@@ -114,6 +118,9 @@ export function SidebarConversationItem({
   isTransferring,
   isRenaming,
   renameValue,
+  renameConflict,
+  renamePending,
+  renameFailed,
   menuTriggerID,
   starAction,
   projectMenu,
@@ -133,6 +140,7 @@ export function SidebarConversationItem({
   onNavigate,
 }: SidebarConversationItemProps) {
   const t = useTranslations("recent.row");
+  const tTitle = useTranslations("chat.labelMenu");
   const [isMenuOpen, setIsMenuOpen] = React.useState(false);
   const running = useConversationRunning(item.publicID);
   const labels = React.useMemo(
@@ -141,25 +149,27 @@ export function SidebarConversationItem({
   );
 
   const content = isRenaming ? (
+    <div className="min-w-0">
     <div className="relative flex h-8 items-center rounded-md bg-sidebar-accent text-sm text-sidebar-accent-foreground">
       <input
         autoFocus
         value={renameValue}
+        disabled={renamePending}
         className={cn("h-8 w-full bg-transparent pl-2 outline-none", onAutoRename ? "pr-8" : "pr-2")}
         onChange={(event) => onRenameValueChange(event.target.value)}
         onClick={(event) => event.stopPropagation()}
         onMouseDown={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
           event.stopPropagation();
-          if (event.key === "Enter") {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
             event.preventDefault();
-            onRenameCommit(item.publicID, item.title);
+            onRenameCommit(item.publicID);
           } else if (event.key === "Escape") {
             event.preventDefault();
             onRenameCancel();
           }
         }}
-        onBlur={() => onRenameCommit(item.publicID, item.title)}
+        onBlur={() => { if (renameConflict === undefined && !renameFailed && !isAutoRenaming) onRenameCommit(item.publicID); }}
       />
       {onAutoRename ? (
         <Button
@@ -169,7 +179,7 @@ export function SidebarConversationItem({
           className="absolute right-1 text-sidebar-foreground/45 hover:bg-transparent hover:text-sidebar-foreground disabled:opacity-60 dark:hover:bg-transparent [&_svg]:pointer-events-auto"
           aria-label={t("autoRename")}
           title={t("autoRename")}
-          disabled={isAutoRenaming}
+          disabled={isAutoRenaming || renamePending}
           onMouseDown={(event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -187,6 +197,15 @@ export function SidebarConversationItem({
           )}
         </Button>
       ) : null}
+    </div>
+    {renameConflict !== undefined && <div className="px-2 py-1">
+      <p role="alert" className="break-words text-xs text-destructive">{tTitle("renameConflict", { title: renameConflict })}</p>
+      <div className="flex flex-wrap items-center gap-1">
+        <Button type="button" size="sm" variant="ghost" disabled={renamePending} onClick={onRenameCancel}>{tTitle("renameConflictKeep")}</Button>
+        <Button type="button" size="sm" disabled={renamePending || !renameValue.trim()} onClick={() => onRenameCommit(item.publicID)}>{tTitle("renameConflictSave")}</Button>
+      </div>
+    </div>}
+    {renameFailed && <p role="alert" className="px-2 py-1 text-xs text-destructive">{tTitle("renameFailed")}</p>}
     </div>
   ) : (
     <div
@@ -258,7 +277,7 @@ export function SidebarConversationItem({
           <DropdownMenuItem
             onSelect={(event) => {
               event.preventDefault();
-              onRename(item.publicID, item.title);
+              onRename(item.publicID, item.storedTitle ?? item.title);
             }}
           >
             <DropdownMenuItemIcon icon={PencilLine} className="text-current" />

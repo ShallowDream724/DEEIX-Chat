@@ -39,6 +39,7 @@ import { NavigationSearch } from "@/features/shell/components/navigation/navigat
 import { SidebarConversationItem } from "@/features/shell/components/navigation/sidebar-conversation-item";
 import { SidebarConversationSkeleton } from "@/features/shell/components/navigation/sidebar-conversation-skeleton";
 import { useShellActiveConversation } from "@/features/shell/hooks/use-shell-active-conversation";
+import { useShellTitleDraft } from "@/features/shell/hooks/use-shell-title-draft";
 import { useShellSearchPreview } from "@/features/shell/hooks/use-shell-search-preview";
 import { useShellSidebarListFlip } from "@/features/shell/hooks/use-shell-sidebar-list-flip";
 import { useShellSidebarNavigation } from "@/features/shell/hooks/use-shell-sidebar-navigation";
@@ -46,7 +47,6 @@ import { filterConversationSearchResults } from "@/features/shell/model/navigati
 import { SIDEBAR_OVERFLOW_ROW_TRANSITION } from "@/features/shell/model/sidebar-motion";
 import type {
   SidebarConversationDeleteTarget,
-  SidebarConversationRenameTarget,
 } from "@/features/shell/types/navigation";
 import { useSettingsChatPreferences } from "@/features/settings";
 import { cn } from "@/lib/utils";
@@ -89,13 +89,12 @@ export function NavStarred() {
   const [searchQuery, setSearchQuery] = React.useState("");
   const [deleteTarget, setDeleteTarget] = React.useState<SidebarConversationDeleteTarget>(null);
   const [deleteFiles, setDeleteFiles] = React.useState(false);
-  const [renameTarget, setRenameTarget] = React.useState<SidebarConversationRenameTarget>(null);
+  const renameDraft = useShellTitleDraft(renameByPublicID);
   const [labelsTarget, setLabelsTarget] = React.useState<ConversationLabelsTarget | null>(null);
   const [shareTarget, setShareTarget] = React.useState<{
     publicID: string;
     title: string;
   } | null>(null);
-  const [renameValue, setRenameValue] = React.useState("");
   const [autoRenamingPublicID, setAutoRenamingPublicID] = React.useState<string | null>(null);
   const [starredOpen, setStarredOpen] = useStoredBoolean(STARRED_OPEN_STORAGE_KEY, true);
   const searchPreview = useShellSearchPreview(showAllStarredDialog);
@@ -177,28 +176,7 @@ export function NavStarred() {
     };
   }, [loadAllStarred, showAllStarredDialog, starredItems, starredTotal]);
 
-  const onRename = React.useCallback((publicID: string, currentTitle: string) => {
-    setRenameTarget({ publicID, currentTitle });
-    setRenameValue(currentTitle);
-  }, []);
-
-  const onRenameCancel = React.useCallback(() => {
-    setRenameTarget(null);
-    setRenameValue("");
-  }, []);
-
-  const onRenameCommit = React.useCallback(
-    async (publicID: string, currentTitle: string) => {
-      const nextTitle = renameValue.trim();
-      if (!nextTitle || nextTitle === currentTitle) {
-        onRenameCancel();
-        return;
-      }
-      await renameByPublicID(publicID, nextTitle);
-      onRenameCancel();
-    },
-    [onRenameCancel, renameByPublicID, renameValue],
-  );
+  const { target: renameTarget, value: renameValue, setValue: setRenameValue, open: onRename, close: onRenameCancel, commit: onRenameCommit } = renameDraft;
 
   const onAutoRename = React.useCallback(
     async (publicID: string) => {
@@ -349,6 +327,9 @@ export function NavStarred() {
                         onRename={onRename}
                         isRenaming={renameTarget?.publicID === item.publicID}
                         renameValue={renameTarget?.publicID === item.publicID ? renameValue : item.title}
+                        renameConflict={renameDraft.currentTitle}
+                        renamePending={renameDraft.pending}
+                        renameFailed={renameDraft.failed}
                         onRenameValueChange={setRenameValue}
                         onRenameCommit={onRenameCommit}
                         onRenameCancel={onRenameCancel}

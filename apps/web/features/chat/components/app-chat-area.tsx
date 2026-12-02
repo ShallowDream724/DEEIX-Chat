@@ -227,7 +227,7 @@ export function AppChatArea() {
           const title = `${Array.from(baseTitle)
             .slice(0, Math.max(0, 255 - Array.from(suffix).length))
             .join("")}${suffix}`;
-          listed = Boolean(await renameByPublicID(forked.publicID, title));
+          listed = Boolean(await renameByPublicID(forked.publicID, title, forked.title));
         } catch {
           listed = false;
         }
@@ -624,6 +624,7 @@ export function AppChatArea() {
     actionConversationID,
     canOperateConversation,
     activeConversationTitle,
+    activeStoredTitle,
     activeConversationStarred,
     activeConversationLabels,
     activeConversationShared,
@@ -1049,6 +1050,7 @@ export function AppChatArea() {
                 <MessageEditAttachmentProvider value={{ conversationID, temporary: temporaryMode, selectedToolIDs: localToolsDisabled ? EMPTY_LIST : selectedToolIDs, resolveAttachments: temporaryMode ? temporaryRuntime.resolveEditAttachments : undefined }}>
                 <ChatArea
                   title={temporaryMode ? t("temporary.title") : activeConversationTitle}
+                  storedTitle={temporaryMode ? undefined : activeStoredTitle}
                   starred={activeConversationStarred}
                   canOperateConversation={temporaryMode ? false : canOperateConversation}
                   messages={displayMessages}

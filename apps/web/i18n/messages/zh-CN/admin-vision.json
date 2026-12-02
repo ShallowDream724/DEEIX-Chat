@@ -1,0 +1,38 @@
+{
+  "title": "图像理解",
+  "scenarios": "拍照功能",
+  "status": {
+    "disabled": "已关闭",
+    "unconfigured": "待选模型",
+    "unavailable": "模型不可用",
+    "noScenarios": "拍照功能已关闭",
+    "ready": "已启用"
+  },
+  "fields": {
+    "enabled": {
+      "label": "启用图像理解",
+      "description": "允许移动端已开启的拍照功能调用所选模型。"
+    },
+    "suggestions": {
+      "label": "拍照建议",
+      "description": "根据照片内容推荐可以提问或处理的事项。"
+    },
+    "questions": {
+      "label": "拍题定位",
+      "description": "定位照片中的题目，让用户选择要解答的一题。"
+    }
+  },
+  "model": {
+    "label": "平台模型",
+    "description": "选择支持图片输入和文字输出的聊天模型。请求使用模型绑定的上游。",
+    "unset": "请选择模型",
+    "required": "请先选择平台模型，再启用图像理解。",
+    "unavailable": "当前模型不可用或已不支持图像理解。",
+    "noModels": "请配置支持图片输入的聊天模型，并绑定可用上游。",
+    "manageModels": "管理模型",
+    "manageUpstreams": "管理上游"
+  },
+  "loadFailed": "无法加载图像理解设置。",
+  "saveFailed": "无法保存图像理解设置。",
+  "saved": "已保存图像理解设置。"
+}

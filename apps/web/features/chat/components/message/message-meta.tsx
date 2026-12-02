@@ -68,6 +68,7 @@ type ChatMetaMessage = {
   cacheWriteTokens?: number;
   reasoningTokens?: number;
   latencyMS?: number;
+  firstTokenLatencyMS?: number;
   billingCost?: ChatBillingCost;
 };
 
@@ -497,6 +498,7 @@ function LatencyBadge({ item }: { item: ChatMetaMessage }) {
     ? firstDurationMS(liveLatencyMS, calculatedLatencyMS, item.latencyMS)
     : firstDurationMS(item.latencyMS, calculatedLatencyMS);
   const label = formatDurationMS(latencyMS);
+  const firstToken = formatDurationMS(item.firstTokenLatencyMS);
   if (!label) {
     return null;
   }
@@ -516,7 +518,10 @@ function LatencyBadge({ item }: { item: ChatMetaMessage }) {
           {label}
         </span>
       </TooltipTrigger>
-      <TooltipContent>{isLive ? t("generationDuration") : t("totalDuration")}</TooltipContent>
+      <TooltipContent>
+        <div>{isLive ? t("generationDuration") : t("totalDuration")}</div>
+        {firstToken && <div>{t("firstTokenLatency", { duration: firstToken })}</div>}
+      </TooltipContent>
     </Tooltip>
   );
 }

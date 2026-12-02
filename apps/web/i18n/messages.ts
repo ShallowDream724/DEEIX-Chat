@@ -16,6 +16,7 @@ import enBillingMetered from "@/i18n/messages/en-US/billing-metered.json";
 import enAdminUpstreams from "@/i18n/messages/en-US/admin-upstreams.json";
 import enAdminUserKeys from "@/i18n/messages/en-US/admin-user-keys.json";
 import enAdminUsers from "@/i18n/messages/en-US/admin-users.json";
+import enAdminVision from "@/i18n/messages/en-US/admin-vision.json";
 import enAnnouncements from "@/i18n/messages/en-US/announcements.json";
 import enDesktopDownloads from "@/i18n/messages/en-US/desktop-downloads.json";
 import enDesktopNetwork from "@/i18n/messages/en-US/desktop-network.json";
@@ -23,6 +24,8 @@ import enDesktopSetup from "@/i18n/messages/en-US/desktop-setup.json";
 import enDesktopTabs from "@/i18n/messages/en-US/desktop-tabs.json";
 import enDesktopUpdate from "@/i18n/messages/en-US/desktop-update.json";
 import enChat from "@/i18n/messages/en-US/chat.json";
+import enModelControls from "@deeix/core/model-controls/en-US.json";
+import zhModelControls from "@deeix/core/model-controls/zh-CN.json";
 import enCommon from "@/i18n/messages/en-US/common.json";
 import enConversation from "@/i18n/messages/en-US/conversation.json";
 import enErrors from "@/i18n/messages/en-US/errors.json";
@@ -45,7 +48,7 @@ const ENGLISH_MESSAGES = {
   library: enLibrary,
   uiComponents: enUIComponents,
   guide: enGuide,
-  chat: enChat,
+  chat: { ...enChat, ...enModelControls },
   announcements: enAnnouncements,
   desktopDownloads: enDesktopDownloads,
   desktopNetwork: enDesktopNetwork,
@@ -73,6 +76,7 @@ const ENGLISH_MESSAGES = {
   adminUpstreams: enAdminUpstreams,
   adminUserKeys: enAdminUserKeys,
   adminUsers: enAdminUsers,
+  adminVision: enAdminVision,
   adminContentModeration: enAdminContentModeration,
 };
 
@@ -166,6 +170,7 @@ export async function loadLocaleMessages(locale: AppLocale): Promise<AppMessages
     adminUpstreams,
     adminUserKeys,
     adminUsers,
+    adminVision,
     adminContentModeration,
   ] = await Promise.all([
     import("@/i18n/messages/zh-CN/desktop-downloads.json"),
@@ -203,6 +208,7 @@ export async function loadLocaleMessages(locale: AppLocale): Promise<AppMessages
     import("@/i18n/messages/zh-CN/admin-upstreams.json"),
     import("@/i18n/messages/zh-CN/admin-user-keys.json"),
     import("@/i18n/messages/zh-CN/admin-users.json"),
+    import("@/i18n/messages/zh-CN/admin-vision.json"),
     import("@/i18n/messages/zh-CN/admin-content-moderation.json"),
   ]);
 
@@ -219,7 +225,7 @@ export async function loadLocaleMessages(locale: AppLocale): Promise<AppMessages
     library: library.default,
     uiComponents: uiComponents.default,
     guide: guide.default,
-    chat: chat.default,
+    chat: { ...chat.default, ...zhModelControls },
     announcements: announcements.default,
     recent: recent.default,
     share: share.default,
@@ -242,6 +248,7 @@ export async function loadLocaleMessages(locale: AppLocale): Promise<AppMessages
     adminUpstreams: adminUpstreams.default,
     adminUserKeys: adminUserKeys.default,
     adminUsers: adminUsers.default,
+    adminVision: adminVision.default,
     adminContentModeration: adminContentModeration.default,
   };
 }

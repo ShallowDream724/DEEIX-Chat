@@ -1,5 +1,7 @@
 "use client";
 
+import { currentEditValue } from "@/shared/lib/conversation-edit-conflict";
+import { MessageEditConflict } from "@/features/chat/components/message/message-edit-conflict";
 import { Check, ChevronDown, CircleAlert, Film, GalleryHorizontalEnd, Hash } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useTranslations } from "next-intl";
@@ -209,8 +211,13 @@ export function ChatMessageBot({
 }: ChatMessageBotProps) {
   const tCommon = useTranslations("common.actions");
   const submitT = useTranslations("chat.submit");
+  const messageT = useTranslations("chat.messages");
   const [isEditing, setIsEditing] = React.useState(false);
   const [editingValue, setEditingValue] = React.useState(item.content);
+  const [expectedContent, setExpectedContent] = React.useState(item.content);
+  const [currentContent, setCurrentContent] = React.useState<string>();
+  const [savingEdit, setSavingEdit] = React.useState(false);
+  const editPending = React.useRef(false);
   // Some IMEs end the composition before the Enter keydown arrives, so the state is tracked too.
   const editingComposingRef = React.useRef(false);
   const onRetry = React.useCallback(() => {
@@ -230,14 +237,21 @@ export function ChatMessageBot({
   );
   const onEditSave = React.useCallback(async () => {
     const nextContent = editingValue.trim();
-    if (!nextContent || nextContent === item.content.trim()) {
+    if (editPending.current || !nextContent || (currentContent === undefined && nextContent === expectedContent.trim())) {
       return;
     }
-    const ok = await onEditAssistantMessage(item, nextContent);
-    if (ok !== false) {
-      setIsEditing(false);
+    editPending.current = true;
+    setSavingEdit(true);
+    try {
+      if (await onEditAssistantMessage({ ...item, content: currentContent ?? expectedContent }, nextContent)) setIsEditing(false);
+    } catch (error) {
+      const current = currentEditValue(error, "content");
+      if (current !== undefined) setCurrentContent(current);
+    } finally {
+      editPending.current = false;
+      setSavingEdit(false);
     }
-  }, [editingValue, item, onEditAssistantMessage]);
+  }, [currentContent, editingValue, expectedContent, item, onEditAssistantMessage]);
   React.useEffect(() => {
     setIsEditing(false);
   }, [item.publicID]);
@@ -351,13 +365,14 @@ export function ChatMessageBot({
 
   if (!readOnly && isEditing) {
     const nextContent = editingValue.trim();
-    const unchanged = nextContent === item.content.trim();
+    const unchanged = currentContent === undefined && nextContent === expectedContent.trim();
 
     return (
       <div className="flex justify-start">
         <div className={cn("w-full rounded-lg bg-muted/40 p-3 text-foreground", contentWidthClassName)}>
           <Textarea
             autoFocus
+            disabled={savingEdit}
             value={editingValue}
             className="chat-font-content min-h-[160px] resize-none rounded-lg border-border border-[0.5px] bg-background px-3 py-2 text-sm leading-7 shadow-none focus-visible:border-primary focus-visible:ring-0"
             style={{ fontFamily: "var(--font-chat)", fontWeight: "var(--font-chat-weight)" }}
@@ -374,27 +389,29 @@ export function ChatMessageBot({
               }
               // The send key is never a newline here; only what the save button could run happens.
               event.preventDefault();
-              if (busy || nextContent.length === 0 || unchanged) {
+              if (busy || savingEdit || nextContent.length === 0 || unchanged) {
                 return;
               }
               void onEditSave();
             }}
           />
+          {currentContent !== undefined && <MessageEditConflict content={currentContent} />}
           <div className="mt-3 flex items-center justify-end gap-2">
             <Button
               variant="ghost"
               className="rounded-lg text-xs font-medium"
+              disabled={savingEdit}
               onClick={() => setIsEditing(false)}
             >
-              {tCommon("cancel")}
+              {currentContent === undefined ? tCommon("cancel") : messageT("editConflictKeep")}
             </Button>
             <Button
               variant="default"
               className="rounded-lg text-xs font-medium shadow-none hover:bg-primary/60"
-              disabled={busy || nextContent.length === 0 || unchanged}
+              disabled={busy || savingEdit || nextContent.length === 0 || unchanged}
               onClick={() => void onEditSave()}
             >
-              {tCommon("save")}
+              {currentContent === undefined ? tCommon("save") : messageT("editConflictSave")}
             </Button>
           </div>
         </div>
@@ -515,7 +532,13 @@ export function ChatMessageBot({
         onCycleBranch={onCycleMessageBranch}
         onRetry={onRetry}
         onContinue={onContinueAssistantMessage ? onContinue : undefined}
-        onEdit={() => { stopSpeechPlaybackForMessage(item.publicID); setIsEditing(true); }}
+        onEdit={() => {
+          stopSpeechPlaybackForMessage(item.publicID);
+          setExpectedContent(item.content);
+          setEditingValue(item.content);
+          setCurrentContent(undefined);
+          setIsEditing(true);
+        }}
         onCopy={onCopy}
         onFork={onForkMessage ? onFork : undefined}
         onDelete={onDeleteMessage ? onDelete : undefined}
