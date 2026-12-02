@@ -2,13 +2,14 @@ import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from 'expo-crypt
 import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import { openBrowserAsync } from 'expo-web-browser';
+import { Linking } from 'react-native';
 import { clearCacheFile } from '../chat/ui/cache-file';
 
 export type BankOwner = { origin: string; userId: string };
 type Binding = { token: string; revision: string };
 
 const bindingWrites = new Map<string, Promise<unknown>>();
+const MAX_CONFIG_SIZE = 32 * 1024;
 
 export class QuestionBankImportError extends Error { }
 
@@ -68,24 +69,30 @@ export async function clearQuestionBankBinding(owner: BankOwner, revision?: stri
 }
 
 export async function openQuestionBankLogin() {
-  await openBrowserAsync('https://yun.139.com/archive-book-h5/', { createTask: false });
+  // The user's export helper runs in their browser, outside an app-owned auth tab.
+  await Linking.openURL('https://yun.139.com/archive-book-h5/');
+}
+
+export async function importQuestionBankConfig(owner: BankOwner, raw: string) {
+  if (raw.length > MAX_CONFIG_SIZE) throw new QuestionBankImportError('授权配置过大，请重新导出。');
+  // Desktop proxy exports can end the outer object with a trailing comma.
+  const value = decode(raw.trim().replace(/,\s*}\s*$/, '}'));
+  const token = typeof value.token === 'string' ? value.token.trim() : '';
+  if (!token || token.length > 8192 || !/^[\x20-\x7e]+$/.test(token)) {
+    throw new QuestionBankImportError('请使用题库导出助手生成的完整 JSON 配置。');
+  }
+  const key = await bindingKey(owner);
+  await serialWrite(key, () => SecureStore.setItemAsync(key, JSON.stringify({ token, revision: randomUUID() })));
 }
 
 export async function importQuestionBankBinding(owner: BankOwner) {
-  const key = await bindingKey(owner);
   const selection = await getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
   if (selection.canceled) return false;
 
   const file = new File(selection.assets[0].uri);
   try {
-    if (file.size <= 0 || file.size > 32 * 1024) throw new QuestionBankImportError('请选择移动云盘导出的 JSON 授权文件。');
-    // Desktop proxy configs may end the outer object with a trailing comma.
-    const value = decode((await file.text()).replace(/,\s*}\s*$/, '}'));
-    const token = typeof value.token === 'string' ? value.token.trim() : '';
-    if (!token || token.length > 8192 || !/^[\x20-\x7e]+$/.test(token)) {
-      throw new QuestionBankImportError('授权文件缺少有效的移动云盘登录凭据。');
-    }
-    await serialWrite(key, () => SecureStore.setItemAsync(key, JSON.stringify({ token, revision: randomUUID() })));
+    if (file.size <= 0 || file.size > MAX_CONFIG_SIZE) throw new QuestionBankImportError('请选择题库导出助手生成的 JSON 文件。');
+    await importQuestionBankConfig(owner, await file.text());
     return true;
   } finally {
     clearCacheFile(file);

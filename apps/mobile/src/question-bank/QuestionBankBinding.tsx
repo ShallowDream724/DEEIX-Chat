@@ -1,8 +1,9 @@
+import { getStringAsync } from 'expo-clipboard';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { TextButton } from '../chat/ui/controls';
 import { useMobileTheme } from '../theme/mobile-theme';
-import { clearQuestionBankBinding, hasQuestionBankBinding, importQuestionBankBinding, openQuestionBankLogin, QuestionBankImportError, type BankOwner } from './binding';
+import { clearQuestionBankBinding, hasQuestionBankBinding, importQuestionBankBinding, importQuestionBankConfig, openQuestionBankLogin, QuestionBankImportError, type BankOwner } from './binding';
 
 type Props = { owner: BankOwner; onBound?: () => void; onUnbound?: () => void };
 
@@ -41,22 +42,32 @@ function BindingSettings({ owner: { origin, userId }, onBound, onUnbound }: Prop
     }
   };
 
+  async function bind(source: 'file' | 'paste') {
+    const owner = { origin, userId };
+    if (source === 'paste') {
+      const config = await getStringAsync();
+      if (!active.current) return;
+      await importQuestionBankConfig(owner, config);
+    } else if (!await importQuestionBankBinding(owner)) return;
+    if (!active.current) return;
+    setBound(true);
+    onBound?.();
+  }
+
   if (bound === undefined) return <ActivityIndicator accessibilityLabel="正在读取题库绑定" color={colors.muted} />;
   return <View style={styles.stack}>
     <Text accessibilityRole="header" style={[styles.title, { color: colors.foreground }]}>移动云盘题库</Text>
     <Text style={[styles.description, { color: colors.muted }]}>
-      {bound ? '当前题框由移动云盘查询。' : '用手机号在移动云盘登录。已有题库授权文件，可以导入后直接在这里查题。'}
+      {bound ? '当前题框由移动云盘查询。' : '在装有题库导出助手的浏览器中登录云盘，然后复制配置或下载 config.json。'}
     </Text>
     {error ? <Text accessibilityLiveRegion="polite" style={[styles.description, { color: colors.danger }]}>{error}</Text> : null}
     <View style={styles.actions}>
       {!bound && <TextButton label="登录移动云盘" colors={colors} primary disabled={working}
         onPress={() => void perform(openQuestionBankLogin, '无法打开移动云盘登录页，请重试。')} />}
-      <TextButton label={bound ? '更换授权文件' : '导入已有授权'} colors={colors} disabled={working}
-        onPress={() => void perform(async () => {
-          if (!await importQuestionBankBinding({ origin, userId }) || !active.current) return;
-          setBound(true);
-          onBound?.();
-        }, '无法保存授权文件，请重试。')} />
+      <TextButton label="粘贴配置" colors={colors} disabled={working}
+        onPress={() => void perform(() => bind('paste'), '无法导入剪贴板中的配置。')} />
+      <TextButton label="选择配置文件" colors={colors} disabled={working}
+        onPress={() => void perform(() => bind('file'), '无法导入配置文件。')} />
       {bound ? <TextButton label="解除绑定" colors={colors} danger disabled={working}
         onPress={() => void perform(async () => {
           await clearQuestionBankBinding({ origin, userId });
