@@ -8,12 +8,12 @@ import type { MobileSession } from '../../session/types';
 import type { ChatMessage } from '../runtime/types';
 import { requestData } from './chat-web-api';
 import { ModelPopover } from '../../composer/model-popover';
+import { effortLabel } from '../../composer/effort-label';
 import type { ChatDisplay } from '../../settings/display';
 import { generationDuration } from './message-row';
 import { ModelMark } from '../../composer/model-controls';
 import type { ChatTheme } from './theme';
 
-const effortNames: Record<string, string> = { none: '关闭', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最大', ultra: '超高' };
 const number = new Intl.NumberFormat('zh-CN');
 
 type Timing = Pick<RunResponse, 'firstTokenLatencyMS' | 'totalLatencyMS'>;
@@ -75,7 +75,7 @@ export function ReplyDetails({ message, session, conversationID, colors, onClose
       <ModelMark origin={session.origin} color={colors.muted} icon={message.modelIcon || catalogIcon || message.modelVendor} size={16} />
       <Text selectable numberOfLines={3} style={{ flexShrink: 1, color: colors.foreground, fontSize: 12, lineHeight: 16, fontWeight: '600' }}>{message.platformModelName || '模型'}</Text>
     </View>}
-    {preferences.showModel && message.reasoningEffort && <DetailValue colors={colors} name="推理强度" value={effortNames[message.reasoningEffort] ?? message.reasoningEffort} />}
+    {preferences.showModel && message.reasoningEffort && <DetailValue colors={colors} name="推理强度" value={effortLabel(message.reasoningEffort)} />}
     {billing &&
       <View style={styles.line}>
         <Text style={[styles.label, { color: colors.muted }]}>本次费用</Text>

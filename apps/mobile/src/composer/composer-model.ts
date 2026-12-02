@@ -1,6 +1,7 @@
 import type { NativeToolDefinitionResponse, PublicModelControlResponse } from "@deeix/api-contract";
 import labels from "@deeix/core/model-controls/zh-CN.json";
 import { displayControlName } from "@deeix/core/model-controls/labels";
+import { effortLabel } from "./effort-label";
 import type { ComposerModel, ControlSelections, ControlValue } from "./composer-contract";
 
 export type ModelControl = PublicModelControlResponse;
@@ -12,7 +13,6 @@ const optionLabels: Record<string, string> = { ...labels.optionLabels,
   showThinking: "思考内容", max_tokens: "最大输出 Token 数",
 };
 const choiceLabels: Record<string, string> = { on: "开启", off: "关闭", low: "简洁", medium: "适中", high: "详细" };
-const reasoningLabels: Record<string, string> = { auto: "自动", none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大", ultra: "超高" };
 const toolLabels: Record<string, string> = {
   web_search: "联网搜索", web_search_preview: "联网搜索", web_search_20250305: "联网搜索",
   google_search: "联网搜索", googleSearch: "联网搜索", tool_search: "联网搜索", tool_fetch: "网页内容",
@@ -102,8 +102,8 @@ export function validControlNumber(control: ModelControl, value: number) {
 export function controlValueLabel(control: ModelControl, value: ControlValue | null) {
   if (value === null) return "默认";
   const label = control.options.find((option) => option.value === value)?.label;
+  if (control.kind === "reasoning") return effortLabel(String(value), label);
   if (label && label !== String(value)) return label;
-  if (control.kind === "reasoning") return customLabel(reasoningLabels, String(value)) || String(value);
   if (value === "auto") return "自动";
   if (control.type === "toggle" || /verbosity/.test(control.id)) return customLabel(choiceLabels, String(value)) || String(value);
   return String(value);
