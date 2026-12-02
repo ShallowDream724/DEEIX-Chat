@@ -6,3 +6,7 @@ plugins {
 android {
   namespace 'com.deeix.chat.filepreview'
 }
+
+expoModule {
+  canBePublished = false
+}
