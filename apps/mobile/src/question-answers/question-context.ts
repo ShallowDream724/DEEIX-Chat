@@ -26,7 +26,7 @@ export function cameraFollowUpContext(input: CameraFollowUpInput) {
     `原题图片\n${[...pages.values()].map(({ number, name }) => `第 ${number} 页 ${name}`).join("\n")}`,
     ...(regionList.length ? [`${questionRegionDescription}\n${regionList.join("\n")}`] : []),
     ...(input.question?.trim() ? [`题目\n${input.question.trim()}`] : []),
-    `${input.source === "bank" ? "题库" : "AI"}答案\n${input.answer}`,
+    ...(input.answer.trim() ? [`${input.source === "bank" ? "题库" : "AI"}答案\n${input.answer}`] : []),
     ...(input.analysis.trim() ? [`已有解析\n${input.analysis}`] : []),
     ...(imageLinks.length ? [`解答附图\n${imageLinks.join("\n")}`] : []),
     `我的追问\n${input.prompt.trim()}`,

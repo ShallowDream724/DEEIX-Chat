@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ArrowRight, Camera } from 'lucide-react-native';
 import { MessageMarkdown } from '../chat/ui/message-markdown';
 import { RichReader } from '../chat/ui/rich-reader';
 import { isQuestionCropAvailable } from '../question-crop';
@@ -15,7 +16,7 @@ export type AnswerReading = { offset?: number; candidate?: number; workingPrompt
 type Vision = ReturnType<typeof useCameraVision>;
 type FollowUp = Omit<CameraFollowUpInput, 'pages'>;
 
-export function CameraQuestionReading({ problem, source, reading, onReading, onExpand, onCollapse, colors, vision, options, onFollowUp }: {
+export function CameraQuestionReading({ problem, source, reading, onReading, onExpand, onCollapse, colors, vision, options, onFollowUp, onAdd }: {
   problem: CameraProblem;
   source: AnswerSource;
   reading: AnswerReading;
@@ -26,6 +27,7 @@ export function CameraQuestionReading({ problem, source, reading, onReading, onE
   vision: Vision;
   options?: CameraVisionOptions;
   onFollowUp?: (input: FollowUp) => boolean;
+  onAdd?: () => void;
 }) {
   const { dark } = useMobileTheme();
   const [richContent, setRichContent] = useState('');
@@ -35,7 +37,7 @@ export function CameraQuestionReading({ problem, source, reading, onReading, onE
   const [binding, setBinding] = useState(false);
   const scroll = useRef<ScrollView>(null);
   const scrollY = useRef(reading.offset ?? 0);
-  const beginTouch = useRef<number | null>(null);
+  const beginTouch = useRef<{ x: number; y: number; atTop: boolean } | null>(null);
   const restored = useRef(false);
   const result = vision.results[problem.id];
   const answer = source === 'model' && result?.model?.kind === 'answer' ? result.model.answer : undefined;
@@ -47,7 +49,7 @@ export function CameraQuestionReading({ problem, source, reading, onReading, onE
   async function sendFollowup() {
     const parts = candidate && questionBankFollowupContext(candidate);
     const prompt = reading.workingPrompt?.trim() ?? '';
-    if (!prompt || !onFollowUp || !(answer || parts) || followWork.current) return;
+    if (!prompt || !onFollowUp || followWork.current) return;
     const controller = new AbortController();
     followWork.current = controller;
     const { signal } = controller;
@@ -101,7 +103,7 @@ export function CameraQuestionReading({ problem, source, reading, onReading, onE
       case 'loading': return <ReadingStatus loading colors={colors} message="在题库中查找原题" />;
       case 'error': return <ReadingStatus colors={colors} message={result.bank.message} action="重试查题" onAction={() => void vision.lookup(problem.id, true)} />;
       case 'empty': return <ReadingStatus colors={colors} message="题库未找到匹配题目。" />;
-      default: return <ReadingStatus colors={colors} message="用当前题框查找原题、答案和解析。" action="查题库" onAction={() => void vision.lookup(problem.id)} />;
+      default: return <ReadingStatus colors={colors} message={problem.provisional ? '正在定位题目' : '正在准备题目'} />;
     }
   };
 
@@ -133,11 +135,16 @@ export function CameraQuestionReading({ problem, source, reading, onReading, onE
         if (offset > 14 && offset > scrollY.current + 1) onCollapse();
         scrollY.current = offset;
         onReading({ offset });
-      }} onTouchStart={(event) => { beginTouch.current = scrollY.current <= 2 ? event.nativeEvent.pageY : null; }}
+      }} onTouchStart={({ nativeEvent }) => { beginTouch.current = { x: nativeEvent.pageX, y: nativeEvent.pageY, atTop: scrollY.current <= 2 }; }}
+      onTouchCancel={() => { beginTouch.current = null; }}
       onTouchEnd={(event) => {
         const start = beginTouch.current;
         beginTouch.current = null;
-        if (start !== null && scrollY.current <= 2 && event.nativeEvent.pageY - start > 43) onExpand();
+        if (!start) return;
+        const dy = event.nativeEvent.pageY - start.y;
+        if (Math.abs(dy) < 44 || Math.abs(dy) <= Math.abs(event.nativeEvent.pageX - start.x)) return;
+        if (dy < 0) onCollapse();
+        else if (start.atTop && scrollY.current <= 2) onExpand();
       }}>
       {source === 'bank' ? <View style={styles.solution}>
         {bankSection()}
@@ -146,7 +153,7 @@ export function CameraQuestionReading({ problem, source, reading, onReading, onE
         </View> : null}
       </View> : modelSection()}
     </ScrollView>
-    {onFollowUp && !binding && (answer || candidate) ? <View style={[styles.followup, { borderColor: colors.border }]}>
+    {(onAdd || onFollowUp) && !binding ? <View style={[styles.followup, { borderColor: colors.border }]}>
       {reading.asking ? <>
         <TextInput value={reading.workingPrompt ?? ''} editable={!preparingFollowUp} onChangeText={(workingPrompt) => { setFollowError(''); onReading({ workingPrompt }); }}
           autoFocus multiline placeholder="想继续问什么？" placeholderTextColor={colors.muted} accessibilityLabel="追问题目"
@@ -158,7 +165,16 @@ export function CameraQuestionReading({ problem, source, reading, onReading, onE
           <ReviewButton label="在对话中继续" colors={colors} kind="primary" disabled={preparingFollowUp || !reading.workingPrompt?.trim()}
             onPress={() => void sendFollowup()} />
         </View>
-      </> : <ReviewButton label="追问这份解答" colors={colors} kind="outline" onPress={() => { onCollapse(); onReading({ asking: true }); }} />}
+      </> : <View style={styles.footerRow}>
+        {onAdd ? <Pressable accessibilityRole="button" onPress={onAdd} style={styles.retake}>
+          <Camera size={22} color={colors.foreground} /><Text style={[styles.caption, { color: colors.muted }]}>再拍一页</Text>
+        </Pressable> : null}
+        {onFollowUp ? <Pressable accessibilityRole="button" accessibilityLabel="追问这道题"
+          style={[styles.ask, { backgroundColor: colors.surface, borderColor: colors.border }]}
+          onPress={() => { onCollapse(); onReading({ asking: true }); }}>
+          <Text style={[styles.askLabel, { color: colors.muted }]}>继续问这道题</Text><ArrowRight size={19} color={colors.accent} />
+        </Pressable> : null}
+      </View>}
     </View> : null}
     {richContent ? <RichReader content={richContent} colors={colors} dark={dark} onClose={() => setRichContent('')} /> : null}
   </View>;
@@ -191,6 +207,11 @@ const styles = StyleSheet.create({
   statusLine: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   note: { flexShrink: 1, fontSize: 14, lineHeight: 22 },
   followup: { gap: 6, borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 8 },
+  footerRow: { flexDirection: 'row', gap: 12, alignItems: 'center' },
+  retake: { alignItems: 'center', justifyContent: 'center', minWidth: 46, minHeight: 44, gap: 2 },
+  caption: { fontSize: 11 },
+  ask: { flex: 1, minHeight: 43, borderWidth: StyleSheet.hairlineWidth, borderRadius: 13, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  askLabel: { fontSize: 15 },
   followInput: { minHeight: 44, maxHeight: 96, borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, fontSize: 15, paddingHorizontal: 10 },
   followActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 5 },
   binding: { alignItems: 'flex-start' },

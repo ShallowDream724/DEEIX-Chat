@@ -13,6 +13,17 @@ export type QuestionBankCandidate = {
   source: '移动云盘题库';
 };
 
+type TimingStages = Partial<Record<'inspectMs' | 'createTempMs' | 'prepareUploadMs' | 'uploadMs' | 'completeUploadMs' | 'lookupMs', number>> & {
+  uploadMode?: 'normal' | 'rapid' | 'existing';
+};
+
+export type QuestionBankTiming = TimingStages & {
+  outcome: 'success' | 'binding' | 'error' | 'cancelled';
+  totalMs: number;
+};
+
+type SearchOptions = { signal?: AbortSignal; onTiming?: (timing: QuestionBankTiming) => void };
+
 type ImageInspection = { format: string; sourceSizeBytes: number; sourceSha256: string };
 type NativeImageInput = {
   inspect(id: string, uri: string, declaredImage: boolean): Promise<ImageInspection | null>;
@@ -123,7 +134,36 @@ function questionCandidates(data: Record<string, unknown>): QuestionBankCandidat
   });
 }
 
-export async function searchQuestionBank(owner: BankOwner, imageURI: string, { signal }: { signal?: AbortSignal } = {}) {
+export async function searchQuestionBank(owner: BankOwner, imageURI: string, { signal, onTiming }: SearchOptions = {}) {
+  if (!onTiming) return runQuestionBankSearch(owner, imageURI, signal);
+
+  const start = performance.now();
+  const timing: TimingStages = {};
+  let outcome: QuestionBankTiming['outcome'] = 'success';
+  try {
+    return await runQuestionBankSearch(owner, imageURI, signal, timing);
+  } catch (error) {
+    outcome = signal?.aborted || error instanceof Error && error.name === 'AbortError' ? 'cancelled'
+      : error instanceof QuestionBankBindingRequired ? 'binding' : 'error';
+    throw error;
+  } finally {
+    try {
+      onTiming({ ...timing, outcome, totalMs: Math.round(performance.now() - start) });
+    } catch { /* Diagnostic callbacks must not change lookup results. */ }
+  }
+}
+
+async function runQuestionBankSearch(owner: BankOwner, imageURI: string, signal?: AbortSignal, timing?: TimingStages) {
+  async function measure<T>(stage: Exclude<keyof TimingStages, 'uploadMode'>, work: () => Promise<T>) {
+    if (!timing) return work();
+    const start = performance.now();
+    try {
+      return await work();
+    } finally {
+      timing[stage] = Math.round(performance.now() - start);
+    }
+  }
+
   abortIfRequested(signal);
   const binding = await getQuestionBankBinding(owner);
   abortIfRequested(signal);
@@ -140,35 +180,37 @@ export async function searchQuestionBank(owner: BankOwner, imageURI: string, { s
   const cancel = () => native.cancel(imageJob);
   signal?.addEventListener('abort', cancel, { once: true });
   try {
-    const image = await native.inspect(imageJob, imageURI, true);
+    const image = await measure('inspectMs', () => native.inspect(imageJob, imageURI, true));
     abortIfRequested(signal);
     if (!image || !['jpeg', 'png'].includes(image.format)) throw new QuestionBankError('请使用 JPG 或 PNG 题目裁图。');
     if (image.sourceSizeBytes > maxImageBytes) throw new QuestionBankError('题目裁图超过 20 MB。');
 
-    const temporary = await post('/ai-camera/scans/createTmp', {}, binding.token, signal);
+    const temporary = await measure('createTempMs', () => post('/ai-camera/scans/createTmp', {}, binding.token, signal));
     const tempId = identifier(temporary.tempFolderId);
     if (!tempId) throw new QuestionBankError('移动云盘未能创建图片上传目录。');
     const fingerprint = { contentHashAlgorithm: 'sha256', contentHash: image.sourceSha256 };
-    const prepared = await post('/ai-camera/scans/uploads/prepare', {
+    const prepared = await measure('prepareUploadMs', () => post('/ai-camera/scans/uploads/prepare', {
       tempId, name: `question.${image.format === 'jpeg' ? 'jpg' : 'png'}`, size: image.sourceSizeBytes, ...fingerprint,
-    }, binding.token, signal);
+    }, binding.token, signal));
     const fileId = identifier(prepared.fileId);
     if (!fileId) throw new QuestionBankError('移动云盘未返回图片标识。');
 
-    if (!prepared.rapidUpload && !prepared.exist) {
+    const uploadMode = prepared.rapidUpload ? 'rapid' : prepared.exist ? 'existing' : 'normal';
+    if (timing) timing.uploadMode = uploadMode;
+    if (uploadMode === 'normal') {
       const uploadId = identifier(prepared.uploadId);
       const signedURL = typeof prepared.fileUploadUrl === 'string' ? prepared.fileUploadUrl : '';
       if (!uploadId || !signedURL) throw new QuestionBankError('移动云盘未返回可用的图片上传地址。');
       abortIfRequested(signal);
-      const status = await native.putQuestionBankImage(imageJob, signedURL).catch(() => {
+      const status = await measure('uploadMs', () => native.putQuestionBankImage(imageJob, signedURL)).catch(() => {
         abortIfRequested(signal);
         throw new QuestionBankError('无法把裁图上传至移动云盘，请重试。');
       });
       if (status !== 200) throw new QuestionBankError('移动云盘未能接收题目裁图，请重试。');
-      await post('/ai-camera/scans/uploads/complete', { fileId, uploadId, ...fingerprint }, binding.token, signal);
+      await measure('completeUploadMs', () => post('/ai-camera/scans/uploads/complete', { fileId, uploadId, ...fingerprint }, binding.token, signal));
     }
 
-    return questionCandidates(await post('/question/api/analysisQuestion', { cloudFileId: fileId }, binding.token, signal));
+    return questionCandidates(await measure('lookupMs', () => post('/question/api/analysisQuestion', { cloudFileId: fileId }, binding.token, signal)));
   } catch (error) {
     abortIfRequested(signal);
     if (error instanceof QuestionBankBindingRequired) {

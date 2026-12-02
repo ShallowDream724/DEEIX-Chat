@@ -4,6 +4,7 @@ import { uploadComposerAttachment } from '../composer/composer-api';
 import type { ComposerSavedFile } from '../composer/composer-contract';
 import type { ChatLocalAttachment } from '../media/attachments';
 import { isQuestionBankBindingRequired, searchQuestionBank } from '../question-bank';
+import type { QuestionBankTiming } from '../question-bank/client';
 import { composeQuestionCrop, isQuestionCropAvailable, proposePageRegions, type QuestionCropResult } from '../question-crop';
 import { detectedProblemId, mergeDetection, orderedRegions, overlap, questionVersion, type CameraProblem, type QuestionRegion } from './camera-problems';
 import {
@@ -30,7 +31,7 @@ export type CameraPage = {
 };
 
 type BankCandidates = Awaited<ReturnType<typeof searchQuestionBank>>;
-type BankResult = { version: string } & (
+type BankResult = { version: string; timing?: QuestionBankTiming & { cropMs: number; elapsedMs: number } } & (
   { kind: 'loading' } | { kind: 'binding' } | { kind: 'answer'; candidates: BankCandidates } |
   { kind: 'empty' } | { kind: 'error'; message: string }
 );
@@ -249,7 +250,6 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
     if (!live.current) return;
     const pageOrder = pagesRef.current.map(({ id }) => id);
     const detected = new Map<string, CameraProblem>();
-    const printedQuestions = new Map<string, string>();
     let priorPageQuestion: string | undefined;
     for (const [pageIndex, page] of pagesRef.current.entries()) {
       let lastQuestion: string | undefined;
@@ -266,12 +266,11 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
         if (continuesPrevious && !printedLabel && !priorPageQuestion && previous?.inspection === 'loading') continue;
         const standalone = `detected:${page.id}:${sourceId}`;
         const printedKey = printedLabel && detectedProblemId(printedLabel, standalone);
-        const key = continuesPrevious && priorPageQuestion ? priorPageQuestion : printedKey ? printedQuestions.get(printedKey) ?? printedKey : standalone;
+        const key = continuesPrevious && priorPageQuestion ? priorPageQuestion : printedKey ? `${page.id}:${printedKey}` : standalone;
         const matchedLocal = reviewed.find((item) => item.provisional && !usedOnPage.has(item.id) && item.regions.some((region) =>
           boxes.some((box) => overlap(region, box) > 0.72 && overlap(region, box) * Math.min(region.width * region.height, box.width * box.height) >=
             0.35 * Math.max(region.width * region.height, box.width * box.height))));
         const id = matchedLocal?.id ?? (usedOnPage.has(key) && printedLabel && !continuesPrevious ? standalone : key);
-        if (printedKey && !printedQuestions.has(printedKey)) printedQuestions.set(printedKey, id);
         usedOnPage.add(id);
         const known = detected.get(id);
         detected.set(id, {
@@ -303,7 +302,7 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
     }).catch(() => {});
   }
 
-  function addAttachments(attachments: ChatLocalAttachment[], startAt?: number) {
+  function addAttachments(attachments: ChatLocalAttachment[], startAt?: number, singleFrame?: Pick<QuestionRegion, 'x' | 'y' | 'width' | 'height'>) {
     const config = optionsRef.current;
     const added: CameraPage[] = attachments.map((attachment) => ({
       id: randomUUID(), attachment, inspection: questionMode ? config ? 'loading' : 'disabled' : undefined,
@@ -317,9 +316,13 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
       work.current.set(page.id, entry);
       if (page.attachment.mimeType?.startsWith('video/')) continue;
       startUpload(page, entry);
-      if (questionMode && isQuestionCropAvailable) startProposals(page, controller.signal);
+      if (singleFrame) {
+        const id = `manual:${page.id}`;
+        editPage(page.id, [{ id, label: '1', regions: [{ ...singleFrame, id, pageId: page.id, kind: 'stem' }] }]);
+        updatePage(page.id, { inspection: 'ready' });
+      } else if (questionMode && isQuestionCropAvailable) startProposals(page, controller.signal);
       if (isQuestionCropAvailable && (questionMode || config)) startPreparation(page, entry);
-      if (config) inspectionQueue.current.push({ page, entry, config });
+      if (config && !singleFrame) inspectionQueue.current.push({ page, entry, config });
     }
     runInspections();
   }
@@ -345,11 +348,12 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
       const editedPages = new Set(old?.editedPages);
       editedPages.add(pageId);
       next.set(id, {
-        id, label, text: old?.text, editedPages, provisional: old?.provisional,
+        id, label, editedPages,
         pageWithoutFrame: regions.length ? undefined : old?.pageWithoutFrame,
         regions: orderedRegions([...(old?.regions ?? []).filter((region) => region.pageId !== pageId), ...regions], pageOrder),
       });
     }
+    if (edits.some(({ id }) => solveWork.current?.problems.has(id))) cancelSolve();
     updateProblems([...next.values()]);
   }
 
@@ -388,6 +392,7 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
     const version = questionVersion(problem);
     const result = resultsRef.current[id]?.bank;
     if (!retry && result?.version === version) return;
+    const lookupStarted = performance.now();
     freezeProblem(id);
     const controller = new AbortController();
     const { signal } = controller;
@@ -395,15 +400,19 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
     updateResult(id, { bank: { version, kind: 'loading' } });
     let crop: QuestionCropResult | undefined;
     try {
+      const cropStarted = performance.now();
       const input = pagesRef.current.flatMap((page) => {
         const regions = problem.regions.filter((region) => region.pageId === page.id).map(toCropBox);
         return regions.length ? [{ uri: page.attachment.uri, regions }] : [];
       });
       crop = await composeQuestionCrop(input, { signal });
+      const cropMs = Math.round(performance.now() - cropStarted);
       if (signal.aborted) return;
-      const candidates = await searchQuestionBank(owner, crop.uri, { signal });
+      let stages: QuestionBankTiming | undefined;
+      const candidates = await searchQuestionBank(owner, crop.uri, { signal, onTiming: (timing) => { stages = timing; } });
       if (!signal.aborted) {
-        const bank: BankResult = candidates.length ? { version, kind: 'answer', candidates } : { version, kind: 'empty' };
+        const timing = stages && { ...stages, cropMs, elapsedMs: Math.round(performance.now() - lookupStarted) };
+        const bank: BankResult = candidates.length ? { version, kind: 'answer', candidates, timing } : { version, kind: 'empty', timing };
         remember(bankCache.current, resultKey(id, version), bank);
         updateResult(id, { bank });
       }
@@ -421,6 +430,14 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
     bankWork.current.clear();
     bankCache.current.clear();
     publishResults(Object.fromEntries(Object.entries(resultsRef.current).map(([id, result]) => [id, { model: result.model }])));
+  }
+
+  function cancelLookup(id: string) {
+    const task = bankWork.current.get(id);
+    if (!task) return;
+    task.abort();
+    bankWork.current.delete(id);
+    if (live.current && resultsRef.current[id]?.bank?.kind === 'loading') updateResult(id, { bank: undefined });
   }
 
   function cancelSolve() {
@@ -510,5 +527,5 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
     return selected.map(({ id, attachment }) => ({ id, attachment, uploaded: work.current.get(id)?.upload.ready }));
   }
 
-  return { pages, problems, results, busySolving, addAttachments, removePages, editPage, freezeProblem, wholePage, questionByNumber, lookup, clearBankResults, solve, cancelSolve, submitDetails, followUpPages, stop };
+  return { pages, problems, results, busySolving, addAttachments, removePages, editPage, freezeProblem, wholePage, questionByNumber, lookup, cancelLookup, clearBankResults, solve, cancelSolve, submitDetails, followUpPages, stop };
 }

@@ -3,7 +3,8 @@ import { CameraView, useCameraPermissions, useMicrophonePermissions, type Camera
 import { Flashlight, Images, RefreshCw, X } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, findNodeHandle, Image, Linking, Modal, Platform, Pressable, StatusBar, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { AndroidSystemBars } from '../system/android-system-bars';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { CameraPhotoReview } from '../vision/camera-photo-review';
@@ -26,9 +27,19 @@ const cameraBackground = '#000';
 const cameraForeground = '#fff';
 const cameraAccent = '#ffda65';
 const zoomSteps = [1, 2, 3, 4];
+const singleFrame = { x: 0.045, y: 0.335, width: 0.91, height: 0.33 };
+const albumFrame = { x: 0, y: 0, width: 1, height: 1 };
 const captureModes = [{ id: 'camera', label: '相机' }, { id: 'problem', label: '拍题' }] as const;
 
 type CameraCapabilities = { maxZoomRatio: number; hasFlash: boolean };
+
+function singlePhotoFrame(viewRatio: number, imageRatio: number) {
+  const horizontal = Math.min(1, viewRatio / imageRatio);
+  const vertical = Math.min(1, imageRatio / viewRatio);
+  const width = singleFrame.width * horizontal;
+  const height = singleFrame.height * vertical;
+  return { x: (1 - width) / 2, y: (1 - height) / 2, width, height };
+}
 const nativeCamera = Platform.OS === 'android' ? requireOptionalNativeModule<{
   getCapabilities(viewTag: number): Promise<CameraCapabilities | null>;
 }>('DeeixCamera') : null;
@@ -72,6 +83,7 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
   const [torch, setTorch] = useState(false);
   const [capabilities, setCapabilities] = useState<CameraCapabilities | null>(null);
   const [zoomRatio, setZoomRatio] = useState(1);
+  const [single, setSingle] = useState(false);
   const [galleryThumbnail, setGalleryThumbnail] = useState<string>();
   const [previewSpace, setPreviewSpace] = useState({ width: 0, height: 0 });
   const [busy, setBusy] = useState<'photo' | 'video-start' | 'video' | 'stopping' | 'gallery' | 'permission' | null>(null);
@@ -89,12 +101,13 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
   const requestedCamera = useRef(false);
   const replaceIndex = useRef<number | undefined>(undefined);
   const reviewBack = useRef<(() => boolean) | undefined>(undefined);
-  const workspace = useRef<CameraQuestionViewState>({ expanded: true, picks: {}, sources: {}, reading: {}, offsets: {} });
+  const workspace = useRef<CameraQuestionViewState>({ picks: {}, sources: {}, reading: {}, offsets: {} });
   const problem = mode === 'problem';
   const vision = useCameraVision(problem, options);
   const capture = vision.pages;
   const { dark, colors } = useMobileTheme();
   const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const compact = height < 620;
   const landscape = width > height && width >= 520;
   const previewRatio = landscape ? 4 / 3 : 3 / 4;
@@ -155,7 +168,7 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
     onClose();
   }
 
-  function reviewCapture(uri: string, video = false) {
+  function reviewCapture(uri: string, video = false, imageRatio = previewRatio) {
     if (!active.current) {
       deleteCapture(uri);
       return;
@@ -164,8 +177,9 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
     setReady(false);
     const index = replaceIndex.current ?? capture.length;
     replaceIndex.current = undefined;
-    workspace.current.expanded = true;
-    vision.addAttachments([fromCapture(uri, video)], index);
+    workspace.current.position = 'split';
+    const frame = problem && single ? singlePhotoFrame(previewSpace.height ? previewSpace.width / previewSpace.height : previewRatio, imageRatio) : undefined;
+    vision.addAttachments([fromCapture(uri, video)], index, frame);
     setReviewIndex(index);
   }
 
@@ -178,7 +192,7 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
     try {
       const photo = await view.takePictureAsync({ quality: 0.84, base64: false, exif: false });
       if (!photo?.uri) throw new Error('空白照片');
-      reviewCapture(photo.uri);
+      reviewCapture(photo.uri, false, photo.width > 0 && photo.height > 0 ? photo.width / photo.height : previewRatio);
     } catch {
       if (active.current) setError('拍摄失败，请重试');
     } finally {
@@ -303,8 +317,8 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
         setReady(false);
         const index = replaceIndex.current ?? capture.length;
         replaceIndex.current = undefined;
-        workspace.current.expanded = true;
-        vision.addAttachments(files.slice(0, available), index);
+        workspace.current.position = 'split';
+        vision.addAttachments(files.slice(0, available), index, problem && single ? albumFrame : undefined);
         setReviewIndex(index);
       }
     } catch {
@@ -375,11 +389,11 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
     </SafeAreaView>
   );
   return (
-    <SafeAreaView style={styles.root}>
+    <SafeAreaView edges={problem ? ['bottom', 'left', 'right'] : ['top', 'bottom', 'left', 'right']} style={styles.root}>
       {Platform.OS === 'android' ? <AndroidSystemBars dark backgroundColor={cameraBackground} /> : <StatusBar barStyle="light-content" />}
-      <View style={styles.header}>
+      <View pointerEvents="box-none" style={[styles.header, problem && [styles.floatingHeader, { top: insets.top + 4 }]]}>
         <CameraIconButton label="关闭相机" onPress={close}><X color={cameraForeground} size={29} strokeWidth={2.2} /></CameraIconButton>
-        <Text accessibilityRole="header" style={styles.headerTitle}>智能相机</Text>
+        {!problem && <Text accessibilityRole="header" style={styles.headerTitle}>智能相机</Text>}
         {showTorch ? (
           <CameraIconButton label={torch ? '关闭手电筒' : '开启手电筒'} selected={torch} disabled={!ready && !holdingShutter}
             onPress={() => setTorch((enabled) => !enabled)}>
@@ -392,7 +406,7 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
           setPreviewSpace((current) => current.width === layout.width && current.height === layout.height
             ? current : { width: layout.width, height: layout.height });
         }}>
-          <View style={[styles.stage, { width: previewWidth, height: previewWidth / previewRatio }]}>
+          <View style={[styles.stage, problem ? styles.questionStage : { width: previewWidth, height: previewWidth / previewRatio }]}>
             {usingCamera && previewWidth > 0 && (
               <View ref={cameraHost} collapsable={false} style={StyleSheet.absoluteFill}>
                 <CameraView
@@ -428,16 +442,21 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
                 }} />
               </View>
             )}
-            {problem && usingCamera && ready && <ProblemViewfinder />}
+            {problem && usingCamera && ready && <ProblemViewfinder single={single} />}
+            {problem && <View pointerEvents="none" style={[styles.statusShade, { height: insets.top + 80 }]}>
+              <Svg width="100%" height="100%"><Defs><LinearGradient id="shade" x1="0" x2="0" y1="0" y2="1">
+                <Stop offset="0" stopColor="#000" stopOpacity={0.55} /><Stop offset="1" stopColor="#000" stopOpacity={0} />
+              </LinearGradient></Defs><Rect width="100%" height="100%" fill="url(#shade)" /></Svg>
+            </View>}
             {problem && !selected && capture.length > 0 && (
               <Pressable accessibilityRole="button" accessibilityLabel={`查看已拍摄的 ${capture.length} 页`} disabled={!!busy}
                 onPress={() => { setReviewIndex(capture.length - 1); setReady(false); }}
-                style={({ pressed }) => [styles.pageBadge, (pressed || busy) && styles.disabled]}>
+                style={({ pressed }) => [styles.pageBadge, { top: insets.top + 64 }, (pressed || busy) && styles.disabled]}>
                 <Text style={styles.pageBadgeText}>已拍 {capture.length} 页</Text>
               </Pressable>
             )}
             {usingCamera && ready && availableZoomSteps.length > 1 && (
-              <View style={styles.zoomStops}>
+              <View style={[styles.zoomStops, problem && styles.questionZoom]}>
                 {availableZoomSteps.map((ratio) => (
                   <Pressable key={ratio} accessibilityRole="button" accessibilityLabel={`${ratio} 倍`}
                     accessibilityState={{ selected: ratio === zoomRatio, disabled: !!busy }} disabled={!!busy}
@@ -448,6 +467,13 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
                 ))}
               </View>
             )}
+            {problem && !selected && <View style={styles.scopeTabs} accessibilityRole="tablist">
+              {[true, false].map((one) => <Pressable key={String(one)} accessibilityRole="tab" disabled={!!busy}
+                accessibilityState={{ selected: one === single }} onPress={() => setSingle(one)}
+                style={[styles.scopeTab, one === single && styles.activeScopeTab]}>
+                <Text style={[styles.scopeLabel, one === single && styles.activeScopeLabel]}>{one ? '搜单题' : '搜整页'}</Text>
+              </Pressable>)}
+            </View>}
             {busy === 'video-start' && <Text pointerEvents="none" style={styles.recording}>正在启动录像</Text>}
             {busy === 'video' && <Text pointerEvents="none" style={styles.recording}>● 正在录制</Text>}
             {(busy === 'photo' || busy === 'stopping' || busy === 'gallery') && <ActivityIndicator color={cameraForeground} style={StyleSheet.absoluteFill} />}
@@ -510,7 +536,7 @@ function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeCh
                     (shutterDisabled || (pressed && !holdingShutter)) && styles.disabled]}
                 >
                   <View style={[styles.shutterCenter, compact && styles.compactShutterCenter,
-                    holdingShutter && styles.videoCenter, busy === 'video' && styles.recordingCenter]} />
+                    problem && styles.questionShutter, holdingShutter && styles.videoCenter, busy === 'video' && styles.recordingCenter]} />
                 </Pressable>
                 <CameraIconButton label="翻转相机" tile disabled={!!busy || !usingCamera} onPress={flipCamera}>
                   <RefreshCw size={25} color={cameraForeground} strokeWidth={2.15} />
@@ -542,7 +568,13 @@ function CameraIconButton({ label, onPress, disabled, selected, tile, children }
   );
 }
 
-function ProblemViewfinder() {
+function ProblemViewfinder({ single }: { single: boolean }) {
+  if (!single) return <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.grid]}>
+    {(['33.333%', '66.667%'] as const).map((position) => <View key={position} style={StyleSheet.absoluteFill}>
+      <View style={[styles.guideVertical, { left: position }]} /><View style={[styles.guideHorizontal, { top: position }]} />
+    </View>)}
+    <Text style={styles.viewfinderHint}>平行纸面，文字对齐参考线{'\n'}请尽量包含题号</Text>
+  </View>;
   return (
     <View pointerEvents="none" style={styles.viewfinderSlot}>
       <View style={styles.viewfinder}>
@@ -575,6 +607,9 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   header: { minHeight: 60, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   headerTitle: { color: cameraForeground, fontSize: 23, fontWeight: '700' },
+  floatingHeader: { position: 'absolute', left: 0, right: 0, minHeight: 44, zIndex: 2 },
+  questionStage: { height: '100%', width: '100%', borderBottomLeftRadius: 20, borderBottomRightRadius: 20 },
+  statusShade: { position: 'absolute', top: 0, left: 0, right: 0 },
   iconButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   controlTile: { width: 52, height: 52, borderRadius: 14, backgroundColor: '#1b1b1b', overflow: 'hidden' },
   cameraBody: { flex: 1 },
@@ -585,8 +620,17 @@ const styles = StyleSheet.create({
   title: { color: cameraForeground, fontSize: 16, fontWeight: '600' },
   hint: { color: '#c7c9cd', fontSize: 14, textAlign: 'center' },
   center: { flex: 1, padding: 24, alignItems: 'center', justifyContent: 'center', gap: 12 },
-  viewfinderSlot: { ...StyleSheet.absoluteFill, justifyContent: 'center', paddingHorizontal: 16 },
-  viewfinder: { height: '33%', minHeight: 66, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 },
+  viewfinderSlot: { ...StyleSheet.absoluteFill, justifyContent: 'center', alignItems: 'center' },
+  viewfinder: { width: '91%', height: '33%', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 },
+  grid: { alignItems: 'center', justifyContent: 'center' },
+  guideVertical: { position: 'absolute', top: 0, bottom: 0, width: StyleSheet.hairlineWidth, backgroundColor: '#ffffff65' },
+  guideHorizontal: { position: 'absolute', left: 0, right: 0, height: StyleSheet.hairlineWidth, backgroundColor: '#ffffff65' },
+  scopeTabs: { position: 'absolute', bottom: 12, alignSelf: 'center', flexDirection: 'row', padding: 3, borderRadius: 24, backgroundColor: '#15151599' },
+  scopeTab: { minWidth: 78, minHeight: 36, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  activeScopeTab: { backgroundColor: '#fff' },
+  scopeLabel: { fontSize: 14, color: '#fff' },
+  activeScopeLabel: { fontWeight: '700', color: '#171717' },
+  questionZoom: { bottom: 60 },
   viewfinderCorner: { position: 'absolute', borderColor: cameraForeground, width: '13.5%', height: '28%' },
   topLeft: { top: 0, left: 0, borderTopWidth: 2, borderLeftWidth: 2, borderTopLeftRadius: 24 },
   topRight: { top: 0, right: 0, borderTopWidth: 2, borderRightWidth: 2, borderTopRightRadius: 24 },
@@ -617,6 +661,7 @@ const styles = StyleSheet.create({
   primaryText: { color: '#151618' },
   shutter: { width: 78, height: 78, borderRadius: 39, borderWidth: 3.5, borderColor: cameraForeground, alignItems: 'center', justifyContent: 'center' },
   shutterCenter: { width: 65, height: 65, borderRadius: 33, backgroundColor: cameraForeground },
+  questionShutter: { backgroundColor: '#129bf3' },
   compactShutter: { width: 64, height: 64, borderRadius: 32 },
   compactShutterCenter: { width: 52, height: 52, borderRadius: 26 },
   videoCenter: { backgroundColor: '#fb585d' },
