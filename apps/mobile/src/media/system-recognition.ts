@@ -18,6 +18,7 @@ export async function createSystemRecognition(
   duration: number,
   signal: AbortSignal,
   fail: (error: Error) => void,
+  onLevel: (level: number) => void,
 ): Promise<VoiceCapture> {
   if (!recognizer.isRecognitionAvailable()) throw new Error('此设备没有可用的系统语音识别服务');
   const permission = await recognizer.requestPermissionsAsync();
@@ -57,6 +58,9 @@ export async function createSystemRecognition(
       ready = true;
       clearTimeout(readyTimer);
       resolveReady();
+    }),
+    recognizer.addListener('volumechange', ({ value }) => {
+      if (!stopped && !ended && Number.isFinite(value)) onLevel(Math.max(0, Math.min(1, value / 10)));
     }),
     recognizer.addListener('result', ({ results, isFinal }) => {
       const transcript = results[0]?.transcript.trim();
@@ -105,6 +109,7 @@ export async function createSystemRecognition(
       lang: Intl.DateTimeFormat().resolvedOptions().locale,
       interimResults: true,
       maxAlternatives: 1,
+      volumeChangeEventOptions: { enabled: true, intervalMillis: 80 },
       continuous: Platform.OS === 'ios' || (Platform.OS === 'android' && Number(Platform.Version) >= 33),
     });
     const initialError = await whenReady;

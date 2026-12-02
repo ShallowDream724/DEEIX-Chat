@@ -1,6 +1,6 @@
 import { Directory, EncodingType, File } from 'expo-file-system';
 import { shareAsync } from 'expo-sharing';
-import { Check, Download, MessageSquarePlus, Pencil, Share2, Undo2, X } from 'lucide-react-native';
+import { Check, Download, MessageSquarePlus, Pencil, Share2, Undo2, WandSparkles, X } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import {
   AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Image, Modal, Platform, Pressable,
@@ -52,8 +52,9 @@ function captureCanvas(svg: Svg, width: number, height: number): Promise<string>
   });
 }
 
-export function PictureViewer({ source, session, onClose, onAsk }: {
+export function PictureViewer({ source, session, onClose, onAsk, onModelEdit }: {
   source: PictureSource; session: MobileSession; onClose: () => void; onAsk?: (attachment: ChatLocalAttachment) => void;
+  onModelEdit?: () => void;
 }) {
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
@@ -348,6 +349,7 @@ export function PictureViewer({ source, session, onClose, onAsk }: {
           </> : <>
             <IconButton colors={colors} icon={Pencil} label="标注图片" size={46} disabled={!imageReady || busy} onPress={() => void startPainting()} />
             <IconButton colors={colors} icon={Download} label="保存图片" size={46} disabled={!imageReady || busy} onPress={() => void run('save')} />
+            {onModelEdit && <IconButton colors={colors} icon={WandSparkles} label="在模型中编辑原图" size={46} disabled={!imageReady || busy} onPress={() => close(onModelEdit)} />}
             {onAsk && (
               <Pressable accessibilityRole="button" disabled={!imageReady || busy} onPress={() => void run('ask')}
                 style={({ pressed }) => [styles.ask, { opacity: !imageReady || busy ? 0.4 : pressed ? 0.75 : 1 }]}>

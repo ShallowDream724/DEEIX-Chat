@@ -480,6 +480,7 @@ export function LoginScreen({ host, onOrigin, initialError = "" }: Props) {
 														host,
 														provider.slug,
 														mode === "register" ? "register" : "login",
+																	colors,
 													),
 												),
 											)

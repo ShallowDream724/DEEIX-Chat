@@ -1,10 +1,11 @@
 import type { ConversationResponse } from "@deeix/api-contract";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatApi } from "./chat-api";
+import { reconcileConversationTitles } from "./conversation-title";
 
 const pageSize = 30;
 
-export function useConversationHistory(api: ChatApi, reportError: (error: unknown) => void) {
+export function useConversationHistory(api: ChatApi, reportError: (error: unknown) => void, savedTitles: ReadonlyMap<string, { title: string }>) {
   const [conversations, setConversations] = useState<ConversationResponse[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [hasMoreConversations, setHasMoreConversations] = useState(false);
@@ -17,11 +18,12 @@ export function useConversationHistory(api: ChatApi, reportError: (error: unknow
     const controller = new AbortController();
     request.current = controller;
     const page = reset ? 1 : nextPage.current;
+    const titlesAtRequest = new Map(savedTitles);
     setHistoryLoading(true);
     try {
       const data = await api.listConversations(page, pageSize, {}, controller.signal);
       if (controller.signal.aborted) return;
-      const results = data.results ?? [];
+      const results = reconcileConversationTitles(data.results ?? [], titlesAtRequest, savedTitles);
       setConversations((previous) => {
         if (reset) return results;
         const seen = new Set(previous.map((item) => item.publicID));
@@ -37,7 +39,7 @@ export function useConversationHistory(api: ChatApi, reportError: (error: unknow
         setHistoryLoading(false);
       }
     }
-  }, [api, reportError]);
+  }, [api, reportError, savedTitles]);
 
   useEffect(() => {
     void loadPage(true);
@@ -55,8 +57,15 @@ export function useConversationHistory(api: ChatApi, reportError: (error: unknow
   }, []);
 
   const removeConversation = useCallback((publicID: string) => {
+    const pending = request.current;
+    pending?.abort();
+    request.current = null;
+    // Removing a row shifts the server's next offset. Re-read the preceding
+    // page on the next load; the existing merge deduplicates its rows.
+    nextPage.current = Math.max(1, nextPage.current - 1);
     setConversations((existing) => existing.filter((item) => item.publicID !== publicID));
-  }, []);
+    if (pending) void loadPage(false);
+  }, [loadPage]);
 
   const refreshConversations = useCallback(() => loadPage(true), [loadPage]);
   const loadMoreConversations = useCallback(() => {

@@ -1,20 +1,53 @@
+import {
+  resolveAdminSectionFromPath,
+  resolveSettingsSectionFromPath,
+  type AdminSection,
+  type SettingsSection,
+} from "@deeix/core";
+
 export const workspaceRoutes = {
-  chat: "/chat",
-  history: "/recent",
   files: "/files",
   knowledgeBases: "/knowledge-bases",
   library: "/library",
-  settings: "/settings/general",
-  account: "/settings/account",
+  settings: "/settings",
   administration: "/admin",
+  projects: "/projects",
 } as const;
 
-export function workspaceConversationPath(id: string): string {
-  return `/chat?conversation_id=${encodeURIComponent(id)}`;
-}
+export type NativeSectionRoute =
+  | { area: "settings"; section: SettingsSection | null }
+  | { area: "admin"; section: AdminSection | null };
 
-export function workspaceProjectPath(id: string): string {
-  return `/chat?project_id=${encodeURIComponent(id)}`;
+export type NativeResourceRoute =
+  | { area: "files"; fileID?: string }
+  | { area: "knowledge-bases" }
+  | { area: "library" }
+  | { area: "projects"; projectID?: string };
+
+export type NativeWorkspaceRoute = NativeSectionRoute | NativeResourceRoute;
+
+export function resolveNativeWorkspaceRoute(path: string): NativeWorkspaceRoute | null {
+  const [pathname, search] = path.split("#", 1)[0].split("?", 2);
+  const normalized = pathname.replace(/\/$/, "");
+  const { settings, administration } = workspaceRoutes;
+  if (pathname === settings || pathname.startsWith(settings + "/")) {
+    return { area: "settings", section: resolveSettingsSectionFromPath(pathname, settings)?.id ?? null };
+  }
+  if (pathname === administration || pathname.startsWith(administration + "/")) {
+    return { area: "admin", section: resolveAdminSectionFromPath(pathname, administration)?.id ?? null };
+  }
+  switch (normalized) {
+    case workspaceRoutes.files:
+      return { area: "files", fileID: new URLSearchParams(search).get("file")?.trim() || undefined };
+    case workspaceRoutes.projects:
+      return { area: "projects", projectID: new URLSearchParams(search).get("project")?.trim() || undefined };
+    case workspaceRoutes.knowledgeBases:
+      return { area: "knowledge-bases" };
+    case workspaceRoutes.library:
+      return { area: "library" };
+    default:
+      return null;
+  }
 }
 
 // React Native's legacy URL implementation does not consistently normalize the
@@ -26,34 +59,4 @@ export function httpOrigin(value: string): string | null {
   const protocol = match[1].toLowerCase();
   const authority = match[2].toLowerCase().replace(protocol === "https" ? /:443$/ : /:80$/, "");
   return `${protocol}://${authority}`;
-}
-
-export function buildWorkspaceURL(origin: string, path: string): string | null {
-  const trusted = httpOrigin(origin);
-  if (!trusted || !path.startsWith("/") || path.startsWith("//") || /[\u0000-\u0020\\]/.test(path)) return null;
-  return `${trusted}${path}`;
-}
-
-const sectionTitles = new Map([
-  ["admin", "管理后台"],
-  ["auth", "账号授权"],
-  ["chat", "对话"],
-  ["files", "文件"],
-  ["import", "导入模型"],
-  ["knowledge-bases", "知识库"],
-  ["library", "指令库"],
-  ["login", "登录"],
-  ["recent", "最近对话"],
-  ["settings", "设置"],
-  ["share", "分享对话"],
-]);
-
-export function workspaceRouteDetails(url: string): { title: string; conversationID: string | null } {
-  const parsed = new URL(url);
-  const section = parsed.pathname.split("/")[1];
-  const conversationID = section === "chat" ? parsed.searchParams.get("conversation_id") || null : null;
-  const title = section === "chat" && !conversationID && parsed.searchParams.has("project_id")
-    ? "项目"
-    : sectionTitles.get(section) || "对话";
-  return { title, conversationID };
 }

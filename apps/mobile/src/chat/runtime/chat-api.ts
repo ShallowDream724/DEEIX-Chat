@@ -1,7 +1,9 @@
 import type {
   ChatFilePolicyResponse,
   ConversationDefaultModelCandidateResponse,
+  ConversationExportResponse,
   ConversationResponse,
+  ConversationToolCallDetailResponse,
   CreateConversationRequest,
   MessageFeedbackResponse,
   MessageListResponseDoc,
@@ -11,11 +13,15 @@ import type {
   PublicModelResponse,
   SaveMessageRevisionRequest,
   SendMessageRequest,
+  SetConversationArchiveRequest,
+  SetConversationProjectRequest,
   TemporaryChatMessageRequest,
+  UpdateConversationLabelsRequest,
 } from "@deeix/api-contract";
 import { appendMultipartFile } from "../../pictures/native-multipart";
 import type { MediaRequest } from "./media";
 import type { ChatClient, ChatLocalAttachment } from "./types";
+import { readUpstreamDebug, type UpstreamDebug } from "./upstream-debug";
 
 const apiPrefix = "/api/v1";
 
@@ -23,7 +29,7 @@ export class ChatApiError extends Error {
   readonly status: number;
   readonly code: string;
 
-  constructor(message: string, status: number, code = "") {
+  constructor(message: string, status: number, code = "", readonly requestID?: string, readonly debug?: UpstreamDebug, readonly details?: unknown) {
     super(message);
     this.status = status;
     this.code = code;
@@ -36,12 +42,26 @@ async function checked(response: Response): Promise<Response> {
     errorMsg?: string;
     message?: string;
     errorCode?: string;
+    requestId?: string;
+    details?: unknown;
   } | null;
   throw new ChatApiError(
     body?.errorMsg || body?.message || `请求失败（${response.status}）`,
     response.status,
     body?.errorCode,
+    body?.requestId,
+    readUpstreamDebug(body?.details),
+    body?.details,
   );
+}
+
+export function currentEditValue(error: unknown, field: "title" | "content"): string | undefined {
+  const code = field === "title" ? "conversation.title_conflict" : "message.content_conflict";
+  if (!(error instanceof ChatApiError) || error.status !== 409 || error.code !== code) return;
+  const key = field === "title" ? "currentTitle" : "currentContent";
+  const details = error.details as Record<string, unknown> | undefined;
+  const value = details?.[key];
+  return typeof value === "string" ? value : undefined;
 }
 
 type Page<T> = { total: number; results: T[] };
@@ -99,12 +119,12 @@ export function createChatApi(client: ChatClient) {
     getConversation(id: string, signal?: AbortSignal) {
       return json<ConversationResponse>(conversationPath(id), "GET", undefined, signal);
     },
-    createConversation(model: string, signal?: AbortSignal) {
-      const body = { model } satisfies CreateConversationRequest;
+    createConversation(model: string, signal?: AbortSignal, projectID?: string) {
+      const body = { model, projectID } satisfies CreateConversationRequest;
       return json<ConversationResponse>("/conversations", "POST", body, signal);
     },
-    renameConversation(id: string, title: string) {
-      return json<ConversationResponse>(conversationPath(id) + "/title", "PATCH", { title });
+    renameConversation(id: string, title: string, expectedTitle: string) {
+      return json<ConversationResponse>(conversationPath(id) + "/title", "PATCH", { title, expectedTitle });
     },
     regenerateTitle(id: string) {
       return json<ConversationResponse>(conversationPath(id) + "/title/regenerate", "POST");
@@ -112,8 +132,23 @@ export function createChatApi(client: ChatClient) {
     setConversationStar(id: string, starred: boolean) {
       return json<ConversationResponse>(conversationPath(id) + "/star", "PATCH", { starred });
     },
-    deleteConversation(id: string) {
-      return json<unknown>(conversationPath(id), "DELETE");
+    setConversationArchive(id: string, archived: boolean) {
+      const body = { archived } satisfies SetConversationArchiveRequest;
+      return json<ConversationResponse>(conversationPath(id) + "/archive", "PATCH", body);
+    },
+    setConversationProject(id: string, projectID: string) {
+      const body = { projectID } satisfies SetConversationProjectRequest;
+      return json<ConversationResponse>(conversationPath(id) + "/project", "PATCH", body);
+    },
+    updateConversationLabels(id: string, labels: string[]) {
+      const body = { labels } satisfies UpdateConversationLabelsRequest;
+      return json<ConversationResponse>(conversationPath(id) + "/labels", "PATCH", body);
+    },
+    deleteConversation(id: string, deleteFiles = false) {
+      return json<unknown>(conversationPath(id) + (deleteFiles ? "?delete_files=true" : ""), "DELETE");
+    },
+    exportConversation(id: string) {
+      return json<ConversationExportResponse>(conversationPath(id) + "/export");
     },
     listMessages(id: string, size: number, beforeID?: number, signal?: AbortSignal) {
       const params = new URLSearchParams({ page_size: String(size), trace: "summary" });
@@ -121,8 +156,8 @@ export function createChatApi(client: ChatClient) {
       else params.set("tail", "true");
       return json<MessageListResponseDoc["data"]>(`${conversationPath(id)}/messages?${params}`, "GET", undefined, signal);
     },
-    editMessage(id: string, content: string, signal?: AbortSignal) {
-      return json<MessageResponse>(messagePath(id), "PATCH", { content }, signal);
+    editMessage(id: string, content: string, expectedContent: string, signal?: AbortSignal) {
+      return json<MessageResponse>(messagePath(id), "PATCH", { content, expectedContent }, signal);
     },
     reviseMessage(id: string, body: SaveMessageRevisionRequest, signal?: AbortSignal) {
       return json<MessageRevisionResponse>(messagePath(id) + "/revisions", "POST", body, signal);
@@ -138,6 +173,9 @@ export function createChatApi(client: ChatClient) {
     },
     getMessageTrace(id: string, signal?: AbortSignal) {
       return json<MessageProcessTraceDetailResponse>(messagePath(id) + "/trace", "GET", undefined, signal);
+    },
+    getToolCallDetail(runID: string, callID: string, signal?: AbortSignal) {
+      return json<ConversationToolCallDetailResponse>(`${runPath(runID)}/tool-calls/${encodeURIComponent(callID)}`, "GET", undefined, signal);
     },
     getFileContent(id: string, signal?: AbortSignal) {
       return request(`/files/${encodeURIComponent(id)}/content`, { signal });

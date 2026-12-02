@@ -5,6 +5,7 @@ import * as Speech from 'expo-speech';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeSpeechContent } from '../../../../web/features/chat/lib/speech-text';
 import type { MobileSession } from '../../session/types';
+import { useNativeUserSettings } from '../../settings/api';
 import type { ChatMessage } from '../runtime/types';
 import { cacheResponse, clearCacheFile } from './cache-file';
 import { requestData, resolveHttpURL } from './chat-web-api';
@@ -92,24 +93,19 @@ function providerOptions(capability: Capability, settings: Preferences): Pick<TT
 }
 
 export function useReplyAudio(session: MobileSession, scope: string, onError: (value: string) => void) {
-  const [autoRead, setAutoRead] = useState(false);
   const [speakingID, setSpeakingID] = useState<string>();
-  const [host, setHost] = useState<{ capabilities?: SpeechCapabilities; settings: Preferences }>({ settings: {} });
+  const [capabilities, setCapabilities] = useState<SpeechCapabilities>();
   const active = useRef<Run | null>(null);
   const cache = useRef(new Map<string, TTSResult>());
-  const autoReadOverride = useRef(false);
+  const { settings, update } = useNativeUserSettings(session);
+  const autoRead = settings['chat.auto_read_replies'] === 'true' ||
+    settings['chat.auto_read_replies'] !== 'false' && Boolean(capabilities?.auto_read_replies_default);
   const { request, origin } = session;
   useEffect(() => {
     const controller = new AbortController();
-    void Promise.all([
-      requestData<SpeechCapabilities>(request, '/api/v1/speech/capabilities', { signal: controller.signal }).catch(() => undefined),
-      requestData<{ settings?: Preferences }>(request, '/api/v1/user/settings', { signal: controller.signal }).catch(() => undefined),
-    ]).then(([capabilities, preferences]) => {
-      if (controller.signal.aborted) return;
-      const settings = preferences?.settings ?? {};
-      setHost({ capabilities, settings });
-      if (!autoReadOverride.current) setAutoRead(settings['chat.auto_read_replies'] === 'true' || settings['chat.auto_read_replies'] !== 'false' && Boolean(capabilities?.auto_read_replies_default));
-    });
+    void requestData<SpeechCapabilities>(request, '/api/v1/speech/capabilities', { signal: controller.signal }).then((result) => {
+      if (!controller.signal.aborted) setCapabilities(result);
+    }, () => undefined);
     return () => controller.abort();
   }, [request]);
 
@@ -135,9 +131,9 @@ export function useReplyAudio(session: MobileSession, scope: string, onError: (v
     setSpeakingID(run.id);
     const { signal } = run.controller;
     void (async () => {
-      const capability = host.capabilities?.selected_tts_provider
-        ? host.capabilities.tts.find((item) => item.id === host.capabilities?.selected_tts_provider)
-        : host.capabilities?.tts[0];
+      const capability = capabilities?.selected_tts_provider
+        ? capabilities.tts.find((item) => item.id === capabilities.selected_tts_provider)
+        : capabilities?.tts[0];
       const parts = splitText(text, capability);
       if (!capability || capability.id === 'system' || capability.id === 'browser') {
         const locale = /\p{Script=Han}/u.test(text) ? 'zh-CN' : session.user.locale || undefined;
@@ -145,7 +141,7 @@ export function useReplyAudio(session: MobileSession, scope: string, onError: (v
         return;
       }
       await setAudioModeAsync({ playsInSilentMode: true, interruptionMode: 'duckOthers' });
-      const controls = providerOptions(capability, host.settings);
+      const controls = providerOptions(capability, settings);
       for (const part of parts) {
         if (signal.aborted) return;
         const key = JSON.stringify([controls, part]);
@@ -174,17 +170,14 @@ export function useReplyAudio(session: MobileSession, scope: string, onError: (v
     })().catch((error) => {
       if (!signal.aborted) onError(error instanceof Error ? error.message : '无法朗读回复');
     }).finally(() => { if (active.current === run) stop(); });
-  }, [host, onError, origin, request, session.user.locale, stop]);
+  }, [capabilities, onError, origin, request, session.user.locale, settings, stop]);
 
   const toggleAutoRead = useCallback(() => {
-    autoReadOverride.current = true;
     const value = !autoRead;
-    setAutoRead(value);
     if (!value) stop();
-    void requestData(request, '/api/v1/user/settings', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: { 'chat.auto_read_replies': String(value) } }),
-    }).catch((error) => onError(error instanceof Error ? error.message : '无法同步自动朗读设置'));
-  }, [autoRead, onError, request, stop]);
+    void update({ 'chat.auto_read_replies': String(value) })
+      .catch((error) => onError(error instanceof Error ? error.message : '无法同步自动朗读设置'));
+  }, [autoRead, onError, stop, update]);
 
   return useMemo(() => ({ autoRead, speakingID, read, stop, toggleAutoRead }), [autoRead, speakingID, read, stop, toggleAutoRead]);
 }

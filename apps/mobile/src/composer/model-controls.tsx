@@ -1,15 +1,18 @@
 import { compactModelLabels } from "@deeix/core";
 import {
-  Brain, Check, ChevronLeft, ChevronRight, Cpu, FileSearch, Globe, ImageIcon, Link2,
+  Brain, Check, ChevronLeft, ChevronRight, CircleDollarSign, Cpu, FileSearch, Globe, ImageIcon, Link2, TicketSlash,
   List, Minus, Pin, Plus, Search, SlidersHorizontal, Terminal, Video, Volume2, Wrench,
 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AccessibilityInfo, Animated, Easing, Image, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet,
+  Image, Platform, Pressable, ScrollView, StyleSheet,
   Switch, Text, TextInput, useWindowDimensions, View,
 } from "react-native";
 import { SvgUri } from "react-native-svg";
-import { AndroidSystemBars } from "../system/android-system-bars";
+import { EffortSlider, effortTint } from "./effort-slider";
+import { ModelPopover } from "./model-popover";
+import { ModelPrice } from "./model-price";
+import type { MobileSession } from "../session/types";
 import type { ComposerModel, ControlSelections, ControlValue } from "./composer-contract";
 import {
   controlLabel, controlValue, controlValueLabel, isRecord, modelAssetURL, modelDisplayName, modelGroups,
@@ -18,7 +21,7 @@ import {
 import type { ComposerPalette as Palette } from "./composer-theme";
 
 export type PinPreferences = Record<string, "toolbar" | "menu">;
-export type ModelPanel = { kind: "overview" | "models" | "params" | "advanced" } | { kind: "group" | "control"; id: string } | null;
+export type ModelPanel = { kind: "overview" | "models" | "groups" | "params" | "advanced" } | { kind: "group" | "control"; id: string } | { kind: "price"; id: string; group?: string } | null;
 interface Props {
   model?: ComposerModel;
   models: ComposerModel[];
@@ -30,6 +33,8 @@ interface Props {
   panel: ModelPanel;
   palette: Palette;
   origin: string;
+  session?: MobileSession;
+  billingEnabled: boolean;
   onPanel: (panel: ModelPanel) => void;
   onSelect: (id: string) => void;
   onControl: (id: string, value: ControlValue | null) => void;
@@ -46,17 +51,6 @@ const builtinControlIcons = {
 };
 const modalityIcons = { image: ImageIcon, audio: Volume2, video: Video, pdf: FileSearch, document: FileSearch };
 const modalityLabels = { image: "图片", audio: "音频", video: "视频", pdf: "PDF", document: "文档" };
-const tints = {
-  light: ["#726aa7", "#655ba7", "#5a4da6", "#51469f", "#6c3994"],
-  dark: ["#b5a8e6", "#b4a2ef", "#b6a3ff", "#c09eff", "#d89bff"],
-};
-
-function effortTint(index: number, count: number, dark: boolean) {
-  const choices = tints[dark ? "dark" : "light"];
-  const fraction = Math.max(0, index) / Math.max(1, count - 1);
-  return choices[Math.round(fraction * (choices.length - 1))];
-}
-
 export function ModelMark({ icon, origin, color, size = 16 }: { icon?: string; origin: string; color: string; size?: number }) {
   const url = modelAssetURL(icon, origin);
   const [failed, setFailed] = useState<string | null>(null);
@@ -82,8 +76,8 @@ interface Parameter {
   tool?: ComposerTool;
 }
 
-export function ModelControls({ model, models, recent, pins, selections, tools, options, panel, palette, origin, onPanel, onSelect, onControl, onTool, onPin, onOptions }: Props) {
-  const { height, width, fontScale } = useWindowDimensions();
+export function ModelControls({ model, models, recent, pins, selections, tools, options, panel, palette, origin, session, billingEnabled, onPanel, onSelect, onControl, onTool, onPin, onOptions }: Props) {
+  const { width, fontScale } = useWindowDimensions();
   const shortNames = useMemo(() => {
     const labels = compactModelLabels(models.map((entry) => ({ id: entry.platformModelName, name: modelDisplayName(entry) })));
     return new Map(models.map((entry, index) => [entry.platformModelName, labels[index]]));
@@ -97,20 +91,19 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
     })),
     ...tools.map((tool): Parameter => ({ id: tool.id, label: tool.label, icon: tool.icon, placement: "menu", tool })),
   ];
-  const explicitPinIDs = parameters.filter((item) => pins[item.id] === "toolbar").slice(0, 6).map((item) => item.id);
+  const explicitPinIDs = parameters.filter((item) => pins[item.id] === "toolbar").map((item) => item.id);
   const pinIDs = new Set([...explicitPinIDs, ...parameters.filter((item) => !Object.hasOwn(pins, item.id) && item.placement === "toolbar")
-    .slice(0, Math.max(0, 6 - explicitPinIDs.length)).map((item) => item.id)]);
+    .map((item) => item.id)]);
   const pinned = parameters.filter((parameter) => pinIDs.has(parameter.id));
   const shortName = model ? shortNames.get(model.platformModelName) ?? modelDisplayName(model) : "选择模型";
   const effort = reasoning ? controlValue(reasoning, selections) : null;
-  const effortAccent = reasoning ? effortTint(reasoning.options.findIndex((item) => item.value === effort), reasoning.options.length, palette.dark) : palette.quiet;
+  const effortAccent = reasoning ? effortTint(reasoning.options, reasoning.options.findIndex((item) => item.value === effort), palette.dark) : palette.quiet;
   const [labelWidth, setLabelWidth] = useState(0);
   const [requiredWidth, setRequiredWidth] = useState(0);
   const [tooltip, setTooltip] = useState(false);
-  const anchorRef = useRef<View>(null);
-  const [anchor, setAnchor] = useState<{ x: number; y: number }>();
-  const [windowHeight, setWindowHeight] = useState(0);
-  const [keyboardInset, setKeyboardInset] = useState(0);
+  const anchorRef = useRef<View | null>(null);
+  const modelButton = useRef<View>(null);
+  const pinButtons = useRef(new Map<string, View>());
   const tooltipTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const canShowTooltip = labelWidth > 0 && requiredWidth > labelWidth + 1;
   useEffect(() => {
@@ -120,6 +113,7 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
   const title = model ? modelDisplayName(model) : "选择模型";
   const mark = model?.icon || model?.providerIcon || model?.vendorIcon;
   const selectedGroup = panel?.kind === "group" ? groups.find((group) => group.id === panel.id) : undefined;
+  const priceModel = panel?.kind === "price" ? models.find((entry) => entry.platformModelName === panel.id) : undefined;
   const selectedParameter = panel?.kind === "control" ? parameters.find((parameter) => parameter.id === panel.id) : undefined;
   const usedParams = (parameter: Parameter) => parameter.tool ? toolEnabled(options, parameter.tool)
     : parameter.control?.type === "toggle" ? controlValue(parameter.control, selections) === "on"
@@ -135,34 +129,12 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
   const pillStyle = { borderColor: palette.line, backgroundColor: palette.surface };
   const panelWidth = panel?.kind === "overview" ? 288 : panel?.kind === "advanced" ? 430 : 360;
   const panelTitle = panel?.kind === "group" ? selectedGroup?.label : panel?.kind === "control" ? selectedParameter?.label
+    : panel?.kind === "price" && priceModel ? modelDisplayName(priceModel) : panel?.kind === "groups" ? "全部模型"
     : panel?.kind === "params" ? "对话参数" : panel?.kind === "advanced" ? "高级 JSON" : "选择模型";
-  const open = Boolean(panel);
-  useEffect(() => {
-    if (!open) {
-      setAnchor(undefined);
-      setWindowHeight(0);
-      setKeyboardInset(0);
-      return;
-    }
-    let active = true;
-    const measure = () => anchorRef.current?.measureInWindow((x, y) => {
-      if (active) setAnchor((previous) => previous?.x === x && previous.y === y ? previous : { x, y });
-    });
-    const frame = requestAnimationFrame(measure);
-    const keyboard = Keyboard.addListener("keyboardDidHide", measure);
-    // A dialog can take focus from Gboard before the Activity receives keyboardDidHide.
-    const afterWindowSettles = setTimeout(measure, 420);
-    return () => {
-      active = false;
-      cancelAnimationFrame(frame);
-      clearTimeout(afterWindowSettles);
-      keyboard.remove();
-    };
-  }, [height, open, width]);
-  const dialogHeight = windowHeight || height;
-  const bottom = Math.max(10, keyboardInset + 8, dialogHeight - (anchor?.y ?? dialogHeight) + 4);
   const navigateBack = () => {
-    if (panel?.kind === "group") onPanel({ kind: "models" });
+    if (panel?.kind === "group") onPanel({ kind: recentModels.length ? "groups" : "models" });
+    else if (panel?.kind === "groups") onPanel({ kind: "models" });
+    else if (panel?.kind === "price") onPanel(panel.group ? { kind: "group", id: panel.group } : { kind: "models" });
     else if (panel?.kind === "advanced" || panel?.kind === "control") onPanel({ kind: "params" });
     else if (!model) close();
     else onPanel({ kind: "overview" });
@@ -173,10 +145,12 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
       const selected = entry.platformModelName === model?.platformModelName;
       const modalities = entry.inputModalities?.filter((key): key is keyof typeof modalityIcons => Object.hasOwn(modalityIcons, key)) ?? [];
       const name = modelDisplayName(entry);
+      const PriceIcon = entry.pricing?.isFree ? TicketSlash : CircleDollarSign;
       return (
-        <Pressable key={entry.platformModelName} accessibilityRole="button" accessibilityState={{ selected }}
+        <View key={entry.platformModelName} style={{ flexDirection: "row", alignItems: "center", borderRadius: 7, backgroundColor: selected ? palette.chip : undefined }}>
+        <Pressable accessibilityRole="button" accessibilityState={{ selected }}
           accessibilityLabel={modalities.length ? `${name}，支持${modalities.map((key) => modalityLabels[key]).join("、")}` : name}
-          onPress={() => { onSelect(entry.platformModelName); close(); }} style={({ pressed }) => [styles.row, (selected || pressed) && { backgroundColor: palette.chip }]}>
+          onPress={() => { onSelect(entry.platformModelName); close(); }} style={({ pressed }) => [styles.row, { flex: 1 }, pressed && { backgroundColor: palette.chip }]}>
           <ModelMark icon={entry.icon || entry.providerIcon || entry.vendorIcon} origin={origin} color={palette.quiet} />
           <Text style={[styles.rowLabel, styles.normalLabel, { color: palette.ink }]} numberOfLines={2}>{name}</Text>
           <View style={styles.modalities} importantForAccessibility="no-hide-descendants">
@@ -184,18 +158,25 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
           </View>
           {selected ? <Check size={16} color={palette.active} /> : null}
         </Pressable>
+        {billingEnabled && entry.pricing && entry.source !== "personal" && <Pressable accessibilityRole="button" accessibilityLabel={`查看${name}价格`}
+          onPress={() => onPanel({ kind: "price", id: entry.platformModelName, group: selectedGroup?.id })}
+          style={{ minWidth: 32, minHeight: 38, alignItems: "center", justifyContent: "center" }}>
+          <PriceIcon size={15} color={palette.quiet} strokeWidth={1.7} />
+        </Pressable>}
+        </View>
       );
     });
   }
 
   return (
-    <View ref={anchorRef} collapsable={false} style={styles.container}>
+    <View style={styles.container}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always"
         onScrollBeginDrag={() => { setTooltip(false); if (panel) close(); }} contentContainerStyle={styles.strip}>
-        <Pressable accessibilityRole="button" accessibilityLabel={effort !== null && reasoning ? `${title}，推理强度${controlValueLabel(reasoning, effort)}` : title}
+        <Pressable ref={modelButton} collapsable={false} accessibilityRole="button" accessibilityLabel={effort !== null && reasoning ? `${title}，推理强度${controlValueLabel(reasoning, effort)}` : title}
           accessibilityState={{ expanded: panel !== null }}
           onPress={() => {
             if (tooltip) { setTooltip(false); return; }
+            anchorRef.current = modelButton.current;
             onPanel(panel ? null : { kind: model ? "overview" : "models" });
           }}
           onLongPress={canShowTooltip ? () => {
@@ -218,9 +199,10 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
           const tint = active ? palette.active : palette.quiet;
           const state = parameter.tool || parameter.control?.type === "toggle" ? { checked: active, disabled: parameter.control?.locked } : undefined;
           return (
-            <Pressable key={parameter.id} accessibilityLabel={parameter.label}
+            <Pressable key={parameter.id} ref={(node) => { if (node) pinButtons.current.set(parameter.id, node); else pinButtons.current.delete(parameter.id); }}
+              collapsable={false} accessibilityLabel={parameter.label}
               accessibilityRole={state ? "switch" : "button"} accessibilityState={state}
-              disabled={parameter.control?.locked} onPress={() => operate(parameter)}
+              disabled={parameter.control?.locked} onPress={() => { anchorRef.current = pinButtons.current.get(parameter.id) ?? modelButton.current; operate(parameter); }}
               style={({ pressed }) => [styles.pill, pillStyle, active && { backgroundColor: palette.activeFill }, pressed && styles.pressed]}>
               <ControlIcon name={parameter.icon} color={tint} />
               <Text numberOfLines={1} style={[styles.pinText, { color: tint, maxWidth: Math.min(width * 0.6, 208) }]}>{parameter.label}</Text>
@@ -233,17 +215,9 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
           <Text style={[styles.tooltipText, { color: palette.inverse }]}>{title}</Text>
         </View>
       ) : null}
-      {panel && anchor ? (
-        <Modal transparent visible animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={close}>
-          <View style={styles.modalRoot} onLayout={(event) => setWindowHeight(event.nativeEvent.layout.height)}>
-          <AndroidSystemBars dark={palette.dark} onKeyboardInset={setKeyboardInset} />
-          <Pressable accessibilityLabel="关闭模型面板" accessibilityRole="button" onPress={close} style={StyleSheet.absoluteFill} />
-          <View accessibilityViewIsModal style={[styles.panel, {
-            left: Math.max(8, Math.min(anchor.x + 2, width - Math.min(panelWidth, width - 30) - 8)),
-            bottom,
-            borderColor: palette.line, backgroundColor: palette.surface, shadowColor: palette.ink,
-            width: Math.max(160, Math.min(panelWidth, width - 30)), maxHeight: Math.max(124, Math.min(dialogHeight - bottom - 22, height * 0.58, 440)),
-          }]}>
+      {panel ? (
+        <ModelPopover anchor={anchorRef} width={panelWidth} close={close}
+          style={{ ...styles.panel, borderColor: palette.line, backgroundColor: palette.surface, shadowColor: palette.ink }}>
           {panel.kind !== "overview" ? (
             <View style={styles.panelHeader}>
               <Pressable accessibilityRole="button" accessibilityLabel="返回" onPress={navigateBack} style={styles.headerButton}>
@@ -270,17 +244,22 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
                   </Pressable>
                   {reasoning ? <EffortSlider control={reasoning} value={effort} color={palette} onChange={(value) => onControl(reasoning.id, value)} /> : null}
                   <View style={[styles.rule, { backgroundColor: palette.line }]} />
-                  <Pressable accessibilityRole="button" onPress={() => onPanel({ kind: "params" })} style={styles.row}>
+                  <Pressable accessibilityRole="button" onPress={() => onPanel({ kind: "params" })} style={[styles.row, styles.advancedRow]}>
                     <SlidersHorizontal size={17} color={palette.quiet} strokeWidth={1.7} />
                     <Text style={[styles.rowLabel, { color: palette.ink }]}>对话参数</Text>
                     <ChevronRight size={15} color={palette.quiet} />
                   </Pressable>
                 </>
               ) : null}
-              {panel.kind === "models" ? (
+              {panel.kind === "price" && priceModel && <ModelPrice model={priceModel} palette={palette} session={session} />}
+              {panel.kind === "models" && recentModels.length > 0 && <>
+                <Text style={[styles.sectionLabel, { color: palette.muted }]}>最近使用</Text>{modelRows(recentModels)}
+                <View style={[styles.rule, { backgroundColor: palette.line }]} />
+                <Pressable accessibilityRole="button" onPress={() => onPanel({ kind: "groups" })} style={styles.row}>
+                  <List size={16} color={palette.quiet} /><Text style={[styles.rowLabel, { color: palette.ink }]}>全部模型</Text><ChevronRight size={15} color={palette.quiet} />
+                </Pressable></>}
+              {panel.kind === "groups" || (panel.kind === "models" && recentModels.length === 0) ? (
                 <>
-                  {recentModels.length ? <><Text style={[styles.sectionLabel, { color: palette.muted }]}>最近</Text>{modelRows(recentModels)}</> : null}
-                  {recentModels.length && groups.length ? <Text style={[styles.sectionLabel, { color: palette.muted }]}>渠道</Text> : null}
                   {groups.map((group) => (
                     <Pressable key={group.id} accessibilityRole="button" onPress={() => onPanel({ kind: "group", id: group.id })} style={styles.row}>
                       <ModelMark icon={group.icon} origin={origin} color={palette.quiet} />
@@ -315,7 +294,7 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
                           </Pressable>
                         )}
                         <Pressable accessibilityRole="button" accessibilityLabel={`${pinned ? "取消固定" : "固定"}${parameter.label}`}
-                          accessibilityState={{ selected: pinned }} disabled={!pinned && pinIDs.size >= 6}
+                          accessibilityState={{ selected: pinned }}
                           onPress={() => onPin(parameter.id, pinned ? "menu" : "toolbar")} style={styles.pinButton}>
                           <Pin size={16} strokeWidth={1.65} color={pinned ? palette.active : palette.muted} fill={pinned ? palette.active : "transparent"} />
                         </Pressable>
@@ -336,109 +315,7 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
               ) : null}
             </ScrollView>
           )}
-          </View>
-          </View>
-        </Modal>
-      ) : null}
-    </View>
-  );
-}
-
-function EffortSlider({ control, value, color, onChange }: { control: ModelControl; value: ControlValue | null; color: Palette; onChange: (value: string) => void }) {
-  const levels = control.options;
-  const index = Math.max(0, levels.findIndex((option) => option.value === value));
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
-  const [width, setWidth] = useState(0);
-  const [reduceMotion, setReduceMotion] = useState(true);
-  const drag = useRef<{ start: number; local: number; index: number } | null>(null);
-  const pulse = useRef(new Animated.Value(0)).current;
-  const picked = dragIndex ?? index;
-  const ratio = picked / Math.max(levels.length - 1, 1);
-  const tint = effortTint(picked, levels.length, color.dark);
-  const thumb = 22;
-  const position = Math.max(0, width - thumb) * ratio;
-  useEffect(() => {
-    void AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion, () => {});
-    const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduceMotion);
-    return () => subscription.remove();
-  }, []);
-  useEffect(() => {
-    if (reduceMotion || picked <= 0) return;
-    pulse.setValue(0);
-    const animation = Animated.loop(Animated.timing(pulse, { toValue: 1, duration: 1700 - 1050 * ratio, easing: Easing.linear, useNativeDriver: true }));
-    animation.start();
-    return () => animation.stop();
-  }, [picked, pulse, ratio, reduceMotion]);
-  const indexAt = (point: number) => Math.min(levels.length - 1, Math.max(0, Math.round((point - thumb / 2) / Math.max(1, width - thumb) * (levels.length - 1))));
-  const label = controlValueLabel(control, levels[picked]?.value ?? value);
-  const adjustable = levels.length > 1 && !control.locked;
-  const finish = (apply: boolean) => {
-    if (apply && drag.current) {
-      const selection = levels[drag.current.index]?.value;
-      if (selection !== undefined) onChange(selection);
-    }
-    drag.current = null;
-    setDragIndex(null);
-  };
-  return (
-    <View style={styles.effort}>
-      <View style={styles.effortHeader}>
-        <Brain size={17} color={color.quiet} strokeWidth={1.7} />
-        <Text style={[styles.rowLabel, { color: color.ink }]}>推理强度</Text>
-        <Text style={[styles.effortValue, { color: tint }]}>{label}</Text>
-      </View>
-      {adjustable ? (
-        <View style={styles.effortArea} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
-          accessible accessibilityRole="adjustable" accessibilityLabel="推理强度"
-          accessibilityValue={{ min: 0, max: levels.length - 1, now: picked, text: label }}
-          accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
-          onAccessibilityAction={(event) => {
-            const delta = event.nativeEvent.actionName === "increment" ? 1 : -1;
-            const next = levels[Math.min(levels.length - 1, Math.max(0, picked + delta))]?.value;
-            if (next !== undefined) onChange(next);
-          }}
-          onStartShouldSetResponderCapture={() => true}
-          onResponderGrant={(event) => {
-            const { pageX, locationX } = event.nativeEvent;
-            const next = indexAt(locationX);
-            drag.current = { start: pageX, local: locationX, index: next };
-            setFocusedIndex(null);
-            setDragIndex(next);
-          }}
-          onResponderMove={(event) => {
-            if (!drag.current) return;
-            const next = indexAt(drag.current.local + event.nativeEvent.pageX - drag.current.start);
-            drag.current.index = next;
-            setDragIndex(next);
-          }}
-          onResponderRelease={() => finish(true)} onResponderTerminate={() => finish(false)}>
-          <View pointerEvents="none" style={[styles.rail, { backgroundColor: color.chip, borderColor: color.line }]}>
-            <View style={[styles.railProgress, { backgroundColor: tint, width: position + thumb / 2, opacity: picked ? 1 : 0 }]} />
-            {levels.map((level, i) => (
-              <View key={level.value} style={[styles.railDot, { left: thumb / 2 - 2 + (width - thumb) * i / (levels.length - 1), backgroundColor: i < picked ? "#eee9ff" : color.muted }]} />
-            ))}
-            {!reduceMotion && picked > 0 ? <Animated.View style={[styles.railPulse, {
-              left: Math.max(1, position - 25), width: 16 + ratio * 20,
-              opacity: pulse.interpolate({ inputRange: [0, 0.45, 1], outputRange: [0, 0.6, 0] }),
-              transform: [{ translateX: pulse.interpolate({ inputRange: [0, 1], outputRange: [-14, 4] }) }],
-            }]} /> : null}
-            <View style={[styles.railThumb, { left: position, top: dragIndex !== null ? -1 : 0, backgroundColor: color.surface, borderColor: color.edge }]}>
-              <View style={[styles.thumbDot, { backgroundColor: tint }]} />
-            </View>
-          </View>
-          <View style={styles.keyboardStops} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-            {levels.map((level, i) => (
-              <Pressable key={level.value} focusable tabIndex={0} accessible={false}
-                accessibilityLabel={controlValueLabel(control, level.value)}
-                onFocus={() => { if (!drag.current) setFocusedIndex(i); }} onBlur={() => setFocusedIndex(null)}
-                onPress={() => onChange(level.value)} style={styles.keyboardStep}>
-                {focusedIndex === i && dragIndex === null ? <View style={[styles.keyboardIndicator, { borderColor: tint }]} /> : null}
-              </Pressable>
-            ))}
-          </View>
-          <View collapsable={false} pointerEvents="box-only" style={StyleSheet.absoluteFill} />
-        </View>
+        </ModelPopover>
       ) : null}
     </View>
   );
@@ -516,7 +393,6 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.72 },
   tooltip: { maxWidth: 290, left: 3, bottom: 39, position: "absolute", borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, zIndex: 2 },
   tooltipText: { fontSize: 13, includeFontPadding: false },
-  modalRoot: { flex: 1 },
   panel: { position: "absolute", borderWidth: 1, borderRadius: 15, zIndex: 5, padding: 7, elevation: 9, shadowOpacity: 0.14, shadowRadius: 14, shadowOffset: { width: 0, height: 5 } },
   panelContent: { paddingVertical: 1 },
   row: { minHeight: 39, borderRadius: 7, gap: 8, flexDirection: "row", alignItems: "center", paddingHorizontal: 8, paddingVertical: 3 },
@@ -539,17 +415,4 @@ const styles = StyleSheet.create({
   advanced: { padding: 6, gap: 8 },
   jsonInput: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), borderWidth: 1, borderRadius: 8, padding: 8, minHeight: 110, maxHeight: 175, fontSize: 13 },
   saveButton: { alignSelf: "flex-end", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 7 },
-  effort: { paddingHorizontal: 8, marginTop: 1, marginBottom: 3 },
-  effortHeader: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 33 },
-  effortValue: { fontSize: 13, fontWeight: "700", includeFontPadding: false },
-  effortArea: { minHeight: 41, justifyContent: "center" },
-  rail: { height: 25, borderRadius: 14, borderWidth: 1, justifyContent: "center" },
-  railProgress: { height: 24, position: "absolute", left: -1, top: -1, borderTopLeftRadius: 14, borderBottomLeftRadius: 14 },
-  railDot: { width: 4, height: 4, borderRadius: 2, position: "absolute" },
-  railPulse: { position: "absolute", height: 6, borderRadius: 6, backgroundColor: "#ded6ff" },
-  railThumb: { position: "absolute", width: 24, height: 24, borderRadius: 12, borderWidth: 1, alignItems: "center", justifyContent: "center", elevation: 2 },
-  thumbDot: { width: 4, height: 4, borderRadius: 2 },
-  keyboardStops: { ...StyleSheet.absoluteFill, flexDirection: "row" },
-  keyboardStep: { flex: 1, alignItems: "center", justifyContent: "center" },
-  keyboardIndicator: { width: 31, height: 31, borderWidth: 1, borderRadius: 16 },
 });

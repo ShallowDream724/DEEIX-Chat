@@ -29,7 +29,7 @@ export type MediaRequest = {
   payload: MediaImageRequest | MediaVideoRequest | MediaVideoExtensionRequest;
 };
 
-export function submissionTask(model: PublicModelResponse | undefined, input: ChatSendInput, temporary: boolean) {
+function modelMedia(model: PublicModelResponse | undefined) {
   const kinds = parseJSON(model?.kindsJSON ?? "");
   const protocols = parseJSON(model?.protocolsJSON ?? "");
   const capabilities = parseJSON(model?.capabilitiesJSON ?? "");
@@ -37,6 +37,21 @@ export function submissionTask(model: PublicModelResponse | undefined, input: Ch
   const mediaTasks = isRecord(modelCapabilities.mediaTasks) ? modelCapabilities.mediaTasks : {};
   const videoExtension = isRecord(mediaTasks.video_extension) ? mediaTasks.video_extension : undefined;
   const canExtendVideo = Array.isArray(protocols) && protocols.includes("xai_video_extensions") && videoExtension?.enabled !== false;
+  return { kinds: Array.isArray(kinds) ? kinds : [], modelCapabilities, videoExtension, canExtendVideo };
+}
+
+export function imageEditModel(models: readonly PublicModelResponse[], source: string, selected: string) {
+  const eligible = models.filter((model) => modelMedia(model).kinds.includes("image_edit"));
+  return eligible.find((model) => model.platformModelName === selected)
+    ?? eligible.find((model) => model.platformModelName === source) ?? eligible[0];
+}
+
+export function videoExtensionModel(models: readonly PublicModelResponse[], source: string) {
+  return models.find((model) => model.platformModelName === source && modelMedia(model).canExtendVideo);
+}
+
+export function submissionTask(model: PublicModelResponse | undefined, input: ChatSendInput, temporary: boolean) {
+  const { kinds, modelCapabilities, videoExtension, canExtendVideo } = modelMedia(model);
   const defaults = isRecord(modelCapabilities.defaultOptions) ? modelCapabilities.defaultOptions : {};
   const options = { ...defaults, ...input.options };
   const byID = new Map(input.attachments?.map((attachment) => [attachment.fileID, attachment]));
@@ -46,7 +61,7 @@ export function submissionTask(model: PublicModelResponse | undefined, input: Ch
       mimeType: byID.get(id)?.mimeType ?? "", fileCategory: byID.get(id)?.fileKind,
     })) ?? [];
   const decision = resolveChatSubmitDecision({
-    kinds: Array.isArray(kinds) ? kinds : [],
+    kinds,
     videoExtension: { enabled: canExtendVideo },
   }, attachments, options);
   if (decision.blockedReason) return { task: decision.task, error: blockedMessages[decision.blockedReason], options };

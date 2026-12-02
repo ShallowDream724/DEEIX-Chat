@@ -1,5 +1,6 @@
 import type { SendMessageResponse } from "@deeix/api-contract";
 import { ChatStreamJSON } from "@deeix/core";
+import { readUpstreamDebug, type UpstreamDebug } from "./upstream-debug.ts";
 
 export type ChatStreamEvent = {
   seq?: number;
@@ -12,6 +13,8 @@ export type ChatStreamEvent = {
   status?: number;
   errorCode?: string;
   requestId?: string;
+  debug?: unknown;
+  details?: unknown;
   data?: SendMessageResponse;
   input_tokens?: number;
   output_tokens?: number;
@@ -29,6 +32,7 @@ export type ChatTerminalEvent = {
   error?: string;
   code?: string;
   requestID?: string;
+  debug?: UpstreamDebug;
 };
 
 type ChatStreamOptions = {
@@ -64,6 +68,7 @@ export async function readChatStream(
             error: event.message || (event.type === "error" ? "生成中断。" : "内容已被审核拦截。"),
             code: event.errorCode,
             requestID: event.requestId,
+            debug: event.type === "error" ? readUpstreamDebug(event.debug) ?? readUpstreamDebug(event.details) : undefined,
           };
         }
       }

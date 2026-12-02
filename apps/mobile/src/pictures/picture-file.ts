@@ -37,7 +37,7 @@ function nameWithExtension(value: string, mimeType: string) {
   return Array.from(base || '图片').slice(0, 56).join('') + (extension ? `.${extension}` : '');
 }
 
-export async function loadPicture(source: PictureSource, session: MobileSession, signal: AbortSignal): Promise<PictureFile> {
+export async function loadPicture(source: PictureSource, session: MobileSession, signal: AbortSignal, maxBytes?: number): Promise<PictureFile> {
   const attachment = 'attachment' in source ? source.attachment : undefined;
   const inputURI = 'uri' in source ? source.uri : attachment?.fileURL;
   const inputName = pictureName(source);
@@ -68,7 +68,7 @@ export async function loadPicture(source: PictureSource, session: MobileSession,
   const name = nameWithExtension(inputName, mimeType);
   const destination = createSessionCacheFile(session.sessionID, name);
   try {
-    return { file: await cacheResponse(response, name, signal, destination), name, mimeType, owned: true };
+    return { file: await cacheResponse(response, name, signal, destination, maxBytes), name, mimeType, owned: true };
   } catch (error) {
     discardSessionCacheFile(destination);
     throw error;

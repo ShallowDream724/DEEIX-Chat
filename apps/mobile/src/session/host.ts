@@ -6,7 +6,8 @@ import {
 import type { AuthUserResponse, LoginResponse } from "@deeix/api-contract";
 import { fetch as nativeFetch } from "expo/fetch";
 import * as SecureStore from "expo-secure-store";
-import type { MobileSession } from "./types";
+import { clearSessionReads, invalidateSessionReads } from "./session-read-cache";
+import type { MobileLocale, MobileSession } from "./types";
 
 export const DEFAULT_ORIGIN = "https://deeix.asaiyume.com";
 const originKey = "deeix.mobile.server";
@@ -117,6 +118,7 @@ export class SessionHost implements MobileSession {
 	private profile: AuthUserResponse | null = null;
 	private revision = 0;
 	private generation = 0;
+	modelCatalogRevision = 0;
 	private readonly secretKey: string;
 	private written = Promise.resolve();
 	private subscribers = new Set<() => void>();
@@ -212,6 +214,11 @@ export class SessionHost implements MobileSession {
 			if (generation !== this.generation) return;
 			await SecureStore.setItemAsync(this.secretKey, secret, secureOptions);
 			if (generation !== this.generation) return;
+			if (this.sid !== data.sessionID || this.profile?.id !== data.user.id) {
+				clearSessionReads(this);
+			} else if (this.profile.role !== data.user.role) {
+				invalidateSessionReads(this, ["providerAccess"]);
+			}
 			this.token = data.accessToken;
 			this.sid = data.sessionID;
 			this.profile = data.user;
@@ -224,16 +231,26 @@ export class SessionHost implements MobileSession {
 			? { accessToken: this.token, sessionID: this.sid }
 			: null;
 	};
-	async reloadUser() {
+	private async readProfile(init?: RequestInit) {
 		const generation = this.generation;
 		const { user } = await readData<{ user: AuthUserResponse }>(
-			await this.request("/api/v1/me"),
+			await this.request("/api/v1/me", init),
 		);
 		if (generation !== this.generation || !user || user.id !== this.profile?.id)
 			throw new Error("当前会话已更改");
+		if (this.profile.role !== user.role) invalidateSessionReads(this, ["providerAccess"]);
 		this.profile = user;
 		this.notify();
 		return user;
+	}
+	reloadUser() {
+		return this.readProfile();
+	}
+	updateProfile(change: import("@deeix/api-contract").PatchMeRequest) {
+		return this.readProfile({ method: "PATCH", body: JSON.stringify(change) });
+	}
+	setLocale(locale: MobileLocale) {
+		return this.readProfile({ method: "PATCH", body: JSON.stringify({ locale }) });
 	}
 	request = async (path: string, init: RequestInit = {}): Promise<Response> => {
 		const generation = this.generation;
@@ -253,7 +270,7 @@ export class SessionHost implements MobileSession {
 			}
 			return response;
 		};
-		return this.auth.withAuthRetry({
+		const response = await this.auth.withAuthRetry({
 			execute,
 			accessToken: this.token,
 			resolveAbort: () =>
@@ -261,9 +278,26 @@ export class SessionHost implements MobileSession {
 					? new Error("请求已取消")
 					: null,
 		});
+		const method = (init.method || "GET").toUpperCase();
+		if (response.ok && generation === this.generation && method !== "GET" && method !== "HEAD") {
+			if (/^\/api\/v1\/(?:me\/model-providers|admin\/(?:llm|billing|model-providers|permission-groups|settings))(?:[/?]|$)/.test(path)) {
+				this.modelCatalogRevision++;
+			}
+			if (/^\/api\/v1\/conversation-projects(?:[/?]|$)/.test(path)) {
+				invalidateSessionReads(this, ["projects"]);
+			}
+			if (/^\/api\/v1\/(?:admin\/)?announcements(?:[/?]|$)/.test(path)) {
+				invalidateSessionReads(this, ["announcements", "announcementBadge"]);
+			}
+			if (/^\/api\/v1\/admin\/(?:permission-groups|settings|users)(?:[/?]|$)/.test(path)) {
+				invalidateSessionReads(this, ["providerAccess"]);
+			}
+		}
+		return response;
 	};
 	async clear() {
 		++this.generation;
+		clearSessionReads(this);
 		this.token = "";
 		this.sid = "";
 		this.profile = null;

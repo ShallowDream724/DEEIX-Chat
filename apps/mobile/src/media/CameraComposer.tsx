@@ -1,20 +1,26 @@
 import { CameraView, useCameraPermissions, useMicrophonePermissions, type CameraType } from 'expo-camera';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Image, Linking, Modal, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Linking, Modal, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { AndroidSystemBars } from '../system/android-system-bars';
+import { useMobileTheme } from '../theme/mobile-theme';
+import { CameraPhotoReview } from '../vision/camera-photo-review';
+import { CameraQuestionReview, type CameraQuestionViewState } from '../vision/camera-question-review';
+import { CAMERA_PAGE_LIMIT, type CameraFollowUpInput, type CameraSubmitDetails, type CameraVisionOptions } from '../vision/camera-vision-api';
+import { useCameraVision } from '../vision/use-camera-vision';
 import { deleteCapture, fromCapture, pickImageAttachments, type CameraMode, type ChatLocalAttachment } from './attachments';
 
 type Props = {
   visible: boolean;
   mode: CameraMode;
   onClose: () => void;
-  onSubmit: (attachments: ChatLocalAttachment[], mode: CameraMode) => void;
+  onSubmit: (attachments: ChatLocalAttachment[], mode: CameraMode, details?: CameraSubmitDetails) => void;
+  options?: CameraVisionOptions;
 };
 
 const VIDEO_MAX_SECONDS = 30;
 const VIDEO_MAX_BYTES = 20 * 1024 * 1024;
-const MAX_PROBLEM_PAGES = 6;
+const cameraBackground = '#111214';
 
 type VideoHold = {
   view?: CameraView;
@@ -23,26 +29,28 @@ type VideoHold = {
   retryStop?: ReturnType<typeof setTimeout>;
 };
 
-export function CameraComposer({ visible, mode, onClose, onSubmit }: Props) {
+export function CameraComposer({ visible, ...props }: Props) {
+  const requestClose = useRef<(() => void) | undefined>(undefined);
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" statusBarTranslucent onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" statusBarTranslucent navigationBarTranslucent
+      onRequestClose={() => (requestClose.current ?? props.onClose)()}>
       {visible && (
-        <SafeAreaProvider style={styles.root}>
-          <CameraSession mode={mode} onClose={onClose} onSubmit={onSubmit} />
+        <SafeAreaProvider style={styles.fill}>
+          <CameraSession {...props} requestClose={requestClose} />
         </SafeAreaProvider>
       )}
     </Modal>
   );
 }
 
-type CameraScreenProps = Omit<Props, 'visible'>;
+type CameraScreenProps = Omit<Props, 'visible'> & { requestClose: { current: (() => void) | undefined } };
 
-function CameraSession({ mode, onClose, onSubmit }: CameraScreenProps) {
-  const [activeMode, setActiveMode] = useState(mode);
-  return <CameraScreen key={activeMode} mode={activeMode} onClose={onClose} onSubmit={onSubmit} onModeChange={setActiveMode} />;
+function CameraSession(props: CameraScreenProps) {
+  const [activeMode, setActiveMode] = useState(props.mode);
+  return <CameraScreen key={activeMode} {...props} mode={activeMode} onModeChange={setActiveMode} />;
 }
 
-function CameraScreen({ mode, onClose, onSubmit, onModeChange }: CameraScreenProps & { onModeChange: (mode: CameraMode) => void }) {
+function CameraScreen({ mode, options, requestClose, onClose, onSubmit, onModeChange }: CameraScreenProps & { onModeChange: (mode: CameraMode) => void }) {
   const [permission, requestPermission, refreshPermission] = useCameraPermissions();
   const [microphone, requestMicrophone, refreshMicrophone] = useMicrophonePermissions();
   const [foreground, setForeground] = useState(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
@@ -51,9 +59,10 @@ function CameraScreen({ mode, onClose, onSubmit, onModeChange }: CameraScreenPro
   const [ready, setReady] = useState(false);
   const [torch, setTorch] = useState(false);
   const [busy, setBusy] = useState<'photo' | 'video-start' | 'video' | 'stopping' | 'gallery' | 'permission' | null>(null);
-  const [capture, setCapture] = useState<ChatLocalAttachment[]>([]);
   const [reviewIndex, setReviewIndex] = useState<number | null>(null);
+  const [photoDraft, setPhotoDraft] = useState('');
   const [error, setError] = useState('');
+  const [keyboardInset, setKeyboardInset] = useState(0);
   const camera = useRef<CameraView>(null);
   const active = useRef(true);
   const owningCapture = useRef(new Set<string>());
@@ -61,7 +70,15 @@ function CameraScreen({ mode, onClose, onSubmit, onModeChange }: CameraScreenPro
   const videoHold = useRef<VideoHold | null>(null);
   const skipPhoto = useRef(false);
   const requestedCamera = useRef(false);
+  const replaceIndex = useRef<number | undefined>(undefined);
+  const reviewBack = useRef<(() => boolean) | undefined>(undefined);
+  const workspace = useRef<CameraQuestionViewState>({ expanded: true, picks: {}, sources: {}, reading: {}, offsets: {} });
   const problem = mode === 'problem';
+  const vision = useCameraVision(problem, options);
+  const capture = vision.pages;
+  const { dark, colors } = useMobileTheme();
+
+  requestClose.current = () => { if (!reviewBack.current?.()) close(); };
 
   useEffect(() => {
     if (permission?.status === 'undetermined' && !requestedCamera.current) {
@@ -111,6 +128,7 @@ function CameraScreen({ mode, onClose, onSubmit, onModeChange }: CameraScreenPro
 
   function close() {
     active.current = false;
+    vision.stop();
     videoHold.current?.view?.stopRecording();
     onClose();
   }
@@ -122,8 +140,11 @@ function CameraScreen({ mode, onClose, onSubmit, onModeChange }: CameraScreenPro
     }
     owningCapture.current.add(uri);
     setReady(false);
-    setCapture([...capture, fromCapture(uri, video)]);
-    setReviewIndex(capture.length);
+    const index = replaceIndex.current ?? capture.length;
+    replaceIndex.current = undefined;
+    workspace.current.expanded = true;
+    vision.addAttachments([fromCapture(uri, video)], index);
+    setReviewIndex(index);
   }
 
   async function takePhoto() {
@@ -226,7 +247,7 @@ function CameraScreen({ mode, onClose, onSubmit, onModeChange }: CameraScreenPro
 
   async function openGallery() {
     if (inFlight.current) return;
-    const available = problem ? MAX_PROBLEM_PAGES - capture.length : 10;
+    const available = problem ? CAMERA_PAGE_LIMIT - capture.length : 10;
     if (!available) return;
     inFlight.current = true;
     setReady(false);
@@ -236,8 +257,11 @@ function CameraScreen({ mode, onClose, onSubmit, onModeChange }: CameraScreenPro
       const files = await pickImageAttachments({ imagesOnly: problem, multiple: available > 1, limit: available });
       if (files.length && active.current) {
         setReady(false);
-        setCapture([...capture, ...files.slice(0, available)]);
-        setReviewIndex(capture.length);
+        const index = replaceIndex.current ?? capture.length;
+        replaceIndex.current = undefined;
+        workspace.current.expanded = true;
+        vision.addAttachments(files.slice(0, available), index);
+        setReviewIndex(index);
       }
     } catch {
       if (active.current) setError('无法打开相册，请重试');
@@ -247,33 +271,62 @@ function CameraScreen({ mode, onClose, onSubmit, onModeChange }: CameraScreenPro
     }
   }
 
-  function removeSelection() {
+  function removeSelection(retake = false) {
     if (reviewIndex === null) return;
     const removed = problem ? capture.slice(reviewIndex, reviewIndex + 1) : capture;
-    for (const item of removed) {
-      if (owningCapture.current.delete(item.uri)) deleteCapture(item.uri);
+    vision.removePages(removed.map((page) => page.id));
+    for (const { attachment } of removed) {
+      if (owningCapture.current.delete(attachment.uri)) deleteCapture(attachment.uri);
     }
-    const remaining = problem ? capture.filter((_, index) => index !== reviewIndex) : [];
-    setCapture(remaining);
-    setReviewIndex(remaining.length ? Math.min(reviewIndex, remaining.length - 1) : null);
+    const remaining = capture.length - removed.length;
+    if (!problem) setPhotoDraft('');
+    if (retake && problem) replaceIndex.current = reviewIndex;
+    setReviewIndex(!retake && remaining ? Math.min(reviewIndex, remaining - 1) : null);
     setReady(false);
   }
 
-  function submit() {
-    if (!capture.length) return;
+  function submit(prompt?: string) {
+    if (!capture.length || !active.current) return;
+    const details = vision.submitDetails(prompt);
     owningCapture.current.clear();
     active.current = false;
-    onSubmit(capture, mode);
+    vision.stop();
+    onSubmit(capture.map(({ attachment }) => attachment), mode, details);
+  }
+
+  function followUp(context: Omit<CameraFollowUpInput, 'pages'>) {
+    const pages = vision.followUpPages(context.pageIds ?? context.regions.map(({ pageId }) => pageId));
+    if (!options?.onFollowUp?.({ ...context, pages })) return false;
+    for (const { attachment } of pages) owningCapture.current.delete(attachment.uri);
+    active.current = false;
+    vision.stop();
+    return true;
   }
 
   const selected = reviewIndex === null ? undefined : capture[reviewIndex];
-  const video = selected?.mimeType?.startsWith('video/');
+  const video = selected?.attachment.mimeType?.startsWith('video/');
   const usingCamera = permission?.granted && foreground && !selected && busy !== 'gallery';
-  const canAddPage = !problem || capture.length < MAX_PROBLEM_PAGES;
+  const canAddPage = !problem || capture.length < CAMERA_PAGE_LIMIT;
   const holdingShutter = busy === 'video-start' || busy === 'video' || busy === 'stopping';
+  if (selected && reviewIndex !== null && (problem || !video)) return (
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.root, { backgroundColor: colors.background }]}>
+      {Platform.OS === 'android' ? <AndroidSystemBars dark={dark} backgroundColor={colors.background} onKeyboardInset={setKeyboardInset} /> : <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />}
+      <View style={[styles.fill, { marginBottom: keyboardInset }]}>
+        {problem ? (
+          <CameraQuestionReview page={selected} index={reviewIndex} vision={vision} options={options} colors={colors} reviewBack={reviewBack} workspace={workspace}
+            onClose={close} onPage={setReviewIndex} onRemove={() => removeSelection()} onRetake={() => removeSelection(true)}
+            onAdd={canAddPage ? () => { replaceIndex.current = undefined; setReviewIndex(null); setReady(false); } : undefined}
+            onSendOriginal={() => submit()} onFollowUp={options?.onFollowUp ? followUp : undefined} />
+        ) : (
+          <CameraPhotoReview page={selected} count={capture.length} index={reviewIndex} colors={colors} draft={photoDraft} onDraft={setPhotoDraft}
+            onPage={setReviewIndex} onClose={close} onRetake={() => removeSelection(true)} onSubmit={submit} />
+        )}
+      </View>
+    </SafeAreaView>
+  );
   return (
     <SafeAreaView style={styles.root}>
-      {Platform.OS === 'android' ? <AndroidSystemBars dark /> : <StatusBar barStyle="light-content" />}
+      {Platform.OS === 'android' ? <AndroidSystemBars dark backgroundColor={cameraBackground} /> : <StatusBar barStyle="light-content" />}
       <View style={styles.header}>
         <TextButton label="关闭" onPress={close} />
         {capture.length ? <Text style={styles.title}>{problem ? '拍题' : '相机'}</Text> : (
@@ -306,8 +359,7 @@ function CameraScreen({ mode, onClose, onSubmit, onModeChange }: CameraScreenPro
             }}
           />
         )}
-        {selected && !video && <Image source={{ uri: selected.uri }} style={StyleSheet.absoluteFill} resizeMode="contain" resizeMethod="resize" />}
-        {selected && video && <View style={styles.center}><Text style={styles.title}>视频已拍摄</Text><Text style={styles.hint}>{selected.name}</Text></View>}
+        {selected && video && <View style={styles.center}><Text style={styles.title}>视频已拍摄</Text><Text style={styles.hint}>{selected.attachment.name}</Text></View>}
         {!selected && !permission?.granted && busy !== 'gallery' && (
           <View style={styles.center}>
             <Text style={styles.hint}>启用相机权限后即可拍摄</Text>
@@ -338,11 +390,10 @@ function CameraScreen({ mode, onClose, onSubmit, onModeChange }: CameraScreenPro
             </View>
           )}
           <View style={styles.footer}>
-            <TextButton label={problem ? '移除此页' : '重选'} onPress={removeSelection} />
-            {problem && canAddPage && <TextButton label="继续拍摄" onPress={() => { setReviewIndex(null); setReady(false); }} />}
+            <TextButton label="重选" onPress={() => removeSelection(true)} />
             <TextButton
-              label={problem ? '解答此题' : capture.length > 1 ? `使用 ${capture.length} 个文件` : '使用'}
-              onPress={submit}
+              label={capture.length > 1 ? `使用 ${capture.length} 个文件` : '使用'}
+              onPress={() => submit(photoDraft.trim() || undefined)}
               primary
             />
           </View>
@@ -399,7 +450,8 @@ function TextButton({ label, onPress, disabled, primary, selected }: {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#111214' },
+  root: { flex: 1, backgroundColor: cameraBackground },
+  fill: { flex: 1 },
   header: { minHeight: 54, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   headerSpace: { width: 62 },
   modeTabs: { flexDirection: 'row', gap: 2 },

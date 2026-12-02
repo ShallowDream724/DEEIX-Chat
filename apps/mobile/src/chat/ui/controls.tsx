@@ -1,6 +1,6 @@
 import { X, type LucideIcon } from 'lucide-react-native';
 import type { ReactNode } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type AccessibilityState, type ViewStyle } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type AccessibilityRole, type AccessibilityState, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AndroidSystemBars } from '../../system/android-system-bars';
 import { useChatTheme, type ChatTheme } from './theme';
@@ -80,12 +80,14 @@ export function Panel({ title, colors, onClose, children, anchor, anchorWidth = 
   );
 }
 
-export function MenuRow({ icon: Icon, label, onPress, colors, danger = false, disabled, tail }: {
+export function MenuRow({ icon: Icon, label, onPress, colors, danger = false, disabled, tail, accessibilityState, accessibilityRole = 'button' }: {
   icon?: LucideIcon; label: string; onPress: () => void; colors: ChatTheme; danger?: boolean; disabled?: boolean; tail?: ReactNode;
+  accessibilityState?: AccessibilityState;
+  accessibilityRole?: AccessibilityRole;
 }) {
   const tint = danger ? colors.danger : colors.foreground;
   return (
-    <Pressable accessibilityRole="button" onPress={onPress} disabled={disabled}
+    <Pressable accessibilityRole={accessibilityRole} onPress={onPress} disabled={disabled} accessibilityState={accessibilityState}
       style={({ pressed }) => [styles.menuRow, { backgroundColor: pressed ? colors.bubble : 'transparent', opacity: disabled ? 0.4 : 1 }]}>
       {Icon && <Icon size={17} strokeWidth={1.7} color={tint} />}
       <Text numberOfLines={2} style={[styles.menuLabel, { color: tint }]}>{label}</Text>

@@ -4,10 +4,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import type { ComposerSavedFile } from '../../composer/composer-contract';
 import type { MobileSession } from '../../session/types';
-import { requestData } from './chat-web-api';
 
 export const newDraftKey = 'new';
 export const conversationDraftKey = (id: string) => `conversation:${id}`;
+export const projectDraftKey = (id: string) => `project:${id}`;
 
 type Draft = { text: string; files: ComposerSavedFile[]; updatedAt: number };
 type Entries = Record<string, Draft>;
@@ -24,7 +24,6 @@ type Store = Snapshot & {
   timer?: ReturnType<typeof setTimeout>;
 };
 
-const draftSetting = 'chat.preserve_conversation_drafts';
 const maxAge = 30 * 24 * 60 * 60 * 1000;
 const maxEntries = 50;
 const maxPayload = 1_500_000;
@@ -33,7 +32,7 @@ const emptyDraft: Draft = { text: '', files: [], updatedAt: 0 };
 const emptySnapshot: Snapshot = { sequence: 0, preserve: true, entries: {} };
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
-const validKey = (key: string) => key === newDraftKey || key.startsWith('conversation:');
+const validKey = (key: string) => key === newDraftKey || key.startsWith('conversation:') || key.startsWith('project:');
 
 function sanitizeFiles(value: unknown): ComposerSavedFile[] {
   if (!Array.isArray(value)) return [];
@@ -127,10 +126,9 @@ function sameFiles(left: ComposerSavedFile[], right: ComposerSavedFile[]) {
   });
 }
 
-export function useChatDrafts(session: MobileSession, active: boolean) {
+export function useChatDrafts(session: MobileSession, active: boolean, preservePreference: boolean | undefined) {
   const origin = session.origin;
   const user = session.user.publicID || String(session.user.id);
-  const request = session.request;
   const identity = JSON.stringify([origin, user]);
   const current = useRef<Store>({ ...emptySnapshot, ready: false, dirty: false, clearOlder: false, touched: new Set(), pending: [] });
   const [view, setView] = useState(() => ({ entries: current.current.entries, preserve: true, ready: false }));
@@ -161,35 +159,27 @@ export function useChatDrafts(session: MobileSession, active: boolean) {
   }, [identity, publish]);
 
   useEffect(() => {
+    const store = current.current;
+    if (preservePreference === undefined) return;
+    store.remotePreserve = preservePreference;
+    if (store.preserve === preservePreference) return;
+    store.preserve = preservePreference;
+    store.dirty = true;
+    if (!preservePreference) {
+      store.entries = Object.fromEntries(Object.entries(store.entries).filter(([key]) => store.touched.has(key)));
+      store.clearOlder = true;
+    }
+    publish(store);
+    writeSnapshot(store);
+  }, [identity, preservePreference, publish]);
+
+  useEffect(() => {
     if (!active) { writeSnapshot(current.current); return; }
-    let pending: AbortController | undefined;
-    const refresh = () => {
-      pending?.abort();
-      const controller = new AbortController();
-      pending = controller;
-      const store = current.current;
-      void requestData<{ settings?: Record<string, string> }>(request, '/api/v1/user/settings', { signal: controller.signal }).then((data) => {
-        if (controller.signal.aborted || store !== current.current) return;
-        const preserve = data?.settings?.[draftSetting] !== 'false';
-        store.remotePreserve = preserve;
-        if (store.preserve === preserve) return;
-        store.preserve = preserve;
-        store.dirty = true;
-        if (!preserve) {
-          store.entries = Object.fromEntries(Object.entries(store.entries).filter(([key]) => store.touched.has(key)));
-          store.clearOlder = true;
-        }
-        publish(store);
-        writeSnapshot(store);
-      }, () => undefined);
-    };
-    refresh();
     const listener = AppState.addEventListener('change', (state) => {
-      if (state === 'active') refresh();
-      else writeSnapshot(current.current);
+      if (state !== 'active') writeSnapshot(current.current);
     });
-    return () => { pending?.abort(); listener.remove(); };
-  }, [active, identity, publish, request]);
+    return () => listener.remove();
+  }, [active]);
 
   const apply = useCallback((key: string, change: PendingChange, immediately = false, clearOlder = false) => {
     if (!validKey(key)) return;

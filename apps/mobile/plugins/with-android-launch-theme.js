@@ -20,10 +20,13 @@ module.exports = function withAndroidLaunchTheme(config) {
     const splash = { name: "Theme.App.SplashScreen" };
     const attributes = [
       [app, "android:windowBackground", background],
+      [app, "android:statusBarColor", "@android:color/transparent"],
       [app, "android:navigationBarColor", `@color/${navigation}`],
+      [app, "android:navigationBarDividerColor", "@android:color/transparent", "28"],
       [app, "android:windowLightStatusBar", "?attr/isLightTheme"],
       [app, "android:windowLightNavigationBar", "?attr/isLightTheme", "26"],
       [app, "android:enforceNavigationBarContrast", "false", "29"],
+      [app, "android:enforceStatusBarContrast", "false", "29"],
       [splash, "android:windowBackground", background],
       [splash, "android:windowSplashScreenBackground", background, "31"],
     ];

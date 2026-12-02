@@ -1,7 +1,9 @@
 import type { MessageResponse } from "@deeix/api-contract";
+import type { UpstreamDebug } from "./upstream-debug";
 
 export type ChatClient = {
   origin: string;
+  readonly modelCatalogRevision?: number;
   request(path: string, init?: RequestInit): Promise<Response>;
 };
 
@@ -31,6 +33,7 @@ export type ChatMessage = MessageResponse & {
   firstLatencyMS?: number;
   activity?: string;
   reasoningText?: string;
+  upstreamDebug?: UpstreamDebug;
 };
 
 export type ChatSendInput = {

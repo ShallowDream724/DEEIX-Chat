@@ -3,12 +3,16 @@ package com.deeix.chat.systembars
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.View
-import android.view.WindowInsetsController
+import android.view.Window
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.facebook.react.uimanager.IllegalViewOperationException
+import com.facebook.react.views.modal.ReactModalHostView
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -21,7 +25,8 @@ class DeeixSystemBarsModule : Module() {
 
     View(SystemBarsView::class) {
       Events("onKeyboardInsetChange")
-      Prop("dark") { view: SystemBarsView, dark: Boolean -> view.updateBackground(dark) }
+      Prop("dark") { view: SystemBarsView, dark: Boolean -> view.updateIconContrast(dark) }
+      Prop("barBackground") { view: SystemBarsView, color: Int? -> view.updateBackground(color) }
       Prop("reportKeyboardInset") { view: SystemBarsView, report: Boolean -> view.reportKeyboardInset(report) }
     }
   }
@@ -37,12 +42,15 @@ class SystemBarsView(context: Context, appContext: AppContext) : ExpoView(contex
     reportAfterLayout()
   }
   private var measuredParent: View? = null
+  private var attachedWindow: Window? = null
   private var darkBackground: Boolean? = null
+  private var backgroundColor: Int? = null
   private var reporting = false
   private var lastHeight = -1
 
   init {
     ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+      applyAppearance()
       reportAfterLayout()
       insets
     }
@@ -80,6 +88,7 @@ class SystemBarsView(context: Context, appContext: AppContext) : ExpoView(contex
   override fun onDetachedFromWindow() {
     measuredParent?.removeOnLayoutChangeListener(parentLayoutListener)
     measuredParent = null
+    attachedWindow = null
     imeAnimations.clear()
     lastHeight = -1
     super.onDetachedFromWindow()
@@ -90,8 +99,13 @@ class SystemBarsView(context: Context, appContext: AppContext) : ExpoView(contex
     if (hasWindowFocus) applyAppearance()
   }
 
-  fun updateBackground(dark: Boolean) {
+  fun updateIconContrast(dark: Boolean) {
     darkBackground = dark
+    applyAppearance()
+  }
+
+  fun updateBackground(color: Int?) {
+    backgroundColor = color
     applyAppearance()
   }
 
@@ -104,29 +118,49 @@ class SystemBarsView(context: Context, appContext: AppContext) : ExpoView(contex
   @Suppress("DEPRECATION")
   private fun applyAppearance() {
     val dark = darkBackground ?: return
-    if (!isAttachedToWindow) return
-
-    val activityWindow = appContext.currentActivity?.window?.takeIf { it.decorView === rootView }
-    if (activityWindow != null) {
-      when {
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.O -> activityWindow.navigationBarColor = Color.rgb(27, 27, 27)
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM -> activityWindow.navigationBarColor = Color.TRANSPARENT
-      }
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) activityWindow.isNavigationBarContrastEnforced = false
+    val window = findWindow() ?: return
+    val decor = window.decorView
+    val color = backgroundColor
+    if (color != null && (decor.background as? ColorDrawable)?.color != color) {
+      // Match the screen if window resizing or the device exposes the decor behind the React root.
+      window.setBackgroundDrawable(ColorDrawable(color))
     }
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-      windowInsetsController?.setSystemBarsAppearance(if (dark) 0 else mask, mask)
-    } else {
-      var mask = SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-      // Older Dialog windows use a platform or React Native navigation scrim of their own.
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && (activityWindow != null || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)) {
-        mask = mask or SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-      }
-      rootView.systemUiVisibility = (rootView.systemUiVisibility and mask.inv()) or (if (dark) 0 else mask)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      if (window.isStatusBarContrastEnforced) window.isStatusBarContrastEnforced = false
+      if (window.isNavigationBarContrastEnforced) window.isNavigationBarContrastEnforced = false
     }
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+      val navigationColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Color.TRANSPARENT else Color.rgb(27, 27, 27)
+      if (window.statusBarColor != Color.TRANSPARENT) window.statusBarColor = Color.TRANSPARENT
+      if (window.navigationBarColor != navigationColor) window.navigationBarColor = navigationColor
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window.navigationBarDividerColor != Color.TRANSPARENT) {
+        window.navigationBarDividerColor = Color.TRANSPARENT
+      }
+    }
+
+    val controller = WindowInsetsControllerCompat(window, decor)
+    if (controller.isAppearanceLightStatusBars == dark) controller.isAppearanceLightStatusBars = !dark
+    if (controller.isAppearanceLightNavigationBars == dark) controller.isAppearanceLightNavigationBars = !dark
+  }
+
+  private fun findWindow(): Window? {
+    if (!isAttachedToWindow) return null
+    val decor = rootView
+    attachedWindow?.takeIf { it.decorView === decor }?.let { return it }
+    val activityWindow = appContext.currentActivity?.window
+    if (activityWindow?.decorView === decor) return activityWindow.also { attachedWindow = it }
+
+    // React Native forwards a modal's children to a Dialog root with the host's React tag.
+    val dialogRoot = generateSequence(parent) { it.parent }
+      .filterIsInstance<ReactModalHostView.DialogRootViewGroup>()
+      .firstOrNull() ?: return null
+    val host = try {
+      appContext.findView<ReactModalHostView>(dialogRoot.id)
+    } catch (_: IllegalViewOperationException) {
+      null
+    }
+    return host?.dialog?.window?.takeIf { it.decorView === decor }?.also { attachedWindow = it }
   }
 
   private fun reportAfterLayout() {
@@ -153,7 +187,7 @@ class SystemBarsView(context: Context, appContext: AppContext) : ExpoView(contex
     container.getLocationOnScreen(parentLocation)
     val containerBottom = parentLocation[1] + container.height
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      val windowBottom = appContext.currentActivity?.windowManager?.currentWindowMetrics?.bounds?.bottom
+      val windowBottom = findWindow()?.windowManager?.currentWindowMetrics?.bounds?.bottom
       if (windowBottom != null) {
         // Ignore the portion of the parent already covered by the normal navigation inset.
         val usableBottom = minOf(containerBottom, windowBottom - systemBottom)

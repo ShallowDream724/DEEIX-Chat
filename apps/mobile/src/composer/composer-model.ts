@@ -1,8 +1,10 @@
 import type { NativeToolDefinitionResponse, PublicModelControlResponse } from "@deeix/api-contract";
+import labels from "@deeix/core/model-controls/zh-CN.json";
+import { displayControlName } from "@deeix/core/model-controls/labels";
 import type { ComposerModel, ControlSelections, ControlValue } from "./composer-contract";
 
 export type ModelControl = PublicModelControlResponse;
-const optionLabels: Record<string, string> = {
+const optionLabels: Record<string, string> = { ...labels.optionLabels,
   reasoning: "推理强度", reasoning_effort: "推理强度", temperature: "温度", top_p: "Top P",
   text_verbosity: "回复详细程度", verbosity: "回复详细程度", "text.verbosity": "回复详细程度",
   "output_config.effort": "推理强度", web_search: "联网搜索", webSearch: "联网搜索",
@@ -63,7 +65,8 @@ export function modelAssetURL(icon: string | null | undefined, origin: string) {
 }
 
 export function controlLabel(control: ModelControl) {
-  return control.label || customLabel(optionLabels, control.id) || customLabel(optionLabels, control.id.split(".").at(-1) ?? "") || control.id;
+  if (control.kind === "reasoning" && (!control.label || control.label === control.id)) return "推理强度";
+  return displayControlName(control.id, control.label, optionLabels);
 }
 
 function normalizeControlValue(control: ModelControl, value: ControlValue | null | undefined): ControlValue | null {
@@ -99,8 +102,9 @@ export function validControlNumber(control: ModelControl, value: number) {
 export function controlValueLabel(control: ModelControl, value: ControlValue | null) {
   if (value === null) return "默认";
   const label = control.options.find((option) => option.value === value)?.label;
-  if (label) return label;
+  if (label && label !== String(value)) return label;
   if (control.kind === "reasoning") return customLabel(reasoningLabels, String(value)) || String(value);
+  if (value === "auto") return "自动";
   if (control.type === "toggle" || /verbosity/.test(control.id)) return customLabel(choiceLabels, String(value)) || String(value);
   return String(value);
 }
@@ -141,7 +145,9 @@ export function modelNativeTools(model: ComposerModel | undefined, catalog: Nati
       return;
     }
     const normalizedKey = toolKey.split(".").at(-1) || type;
-    const text = customLabel(toolLabels, normalizedKey) || customLabel(toolLabels, type) || label || toolKey || type;
+    const text = customLabel(labels.nativeToolLabels, toolKey.replaceAll(".", "__"))
+      || customLabel(toolLabels, normalizedKey) || customLabel(toolLabels, type)
+      || displayControlName(toolKey || type, label, labels.nativeToolLabels);
     const icon = /search/i.test(visualKey) ? (/file/i.test(visualKey) ? "file-search" : "globe")
       : /url|fetch/i.test(visualKey) ? "link-2"
         : /code/i.test(visualKey) ? "terminal" : "wrench";

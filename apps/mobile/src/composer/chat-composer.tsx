@@ -1,18 +1,21 @@
 import type { ChatFilePolicyResponse, FileObjectResponse, NativeToolDefinitionResponse } from "@deeix/api-contract";
 import * as SecureStore from "expo-secure-store";
 import {
-  ArrowUp, AudioLines, BookOpen, Camera, CirclePlus, FileText, Images, Keyboard as KeyboardIcon,
+  ArrowUp, BookOpen, CirclePlus, FileText, Images,
   Mic, Paperclip, Square, Sparkles, Wrench, X,
 } from "lucide-react-native";
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator, BackHandler, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
-  type GestureResponderEvent,
 } from "react-native";
-import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
 import { CameraComposer, pickFileAttachments, pickImageAttachments, useVoiceComposer } from "../media";
+import { deleteCapture } from "../media/attachments";
 import { disposePreparedAttachments } from "../pictures/prepare-attachment";
+import { cameraFollowUpContext } from "../question-answers/question-context";
+import { solveCameraQuestions } from "../question-answers/solve-questions";
+import type { CameraFollowUpInput, CameraSubmitDetails, CameraVisionOptions } from "../vision/camera-vision-api";
 import { CommandMenu } from "./command-menu";
+import { InputGlyph } from "./input-glyph";
 import { composerAttachmentScope, composerRequest, prepareComposerAttachment, uploadComposerAttachment, type AttachmentPreparation } from "./composer-api";
 import { useComposerCommands, type CommandTab, type ComposerCommand } from "./composer-commands";
 import type { ChatComposerProps, ComposerAttachment, ComposerGenerationSettings, ComposerModel, ComposerSavedFile, ComposerSendInput, ControlSelections, ControlValue } from "./composer-contract";
@@ -20,6 +23,7 @@ import { modelNativeTools, selectedControls, toggleTool, type ComposerTool } fro
 import { useComposerPalette, type ComposerPalette as Palette } from "./composer-theme";
 import { followDraftEdit, replaceDraftRange, resolveComposerTrigger, type DraftSelection } from "./draft-selection";
 import { ModelControls, type ModelPanel, type PinPreferences } from "./model-controls";
+import { VoiceHoldOverlay, VoiceSurface } from "./voice-hold-overlay";
 
 export type { ChatComposerHandle, ChatComposerProps, ComposerAttachment, ComposerGenerationSettings, ComposerModel, ComposerSavedFile, ComposerSendInput } from "./composer-contract";
 
@@ -37,6 +41,9 @@ interface DraftAttachment {
   mimeType?: string;
   local?: ComposerAttachment;
   saved?: ComposerSavedFile;
+  pendingUpload?: Promise<ComposerSavedFile>;
+  cancelPendingUpload?: () => void;
+  releaseLocal?: () => void;
 }
 type PendingAttachmentUpload = {
   key: string;
@@ -128,13 +135,35 @@ function savedFiles(attachments: DraftAttachment[]) {
   return [...new Map(attachments.flatMap((entry) => entry.saved ? [[entry.saved.fileID, entry.saved] as const] : [])).values()];
 }
 
-function withLocalAttachments(current: DraftAttachment[], files: ComposerAttachment[]) {
+function withLocalAttachments(
+  current: DraftAttachment[], files: ComposerAttachment[], transfers?: CameraSubmitDetails, ownedFiles?: ReadonlySet<ComposerAttachment>,
+) {
   const next = new Map(current.map((entry) => [entry.key, entry]));
-  for (const file of files) {
+  const attached = new Set(current.flatMap((entry) => entry.saved ? [entry.saved.fileID] : []));
+  for (const [index, file] of files.entries()) {
     const key = `local:${file.uri}:${file.name}`;
-    if (!next.has(key)) next.set(key, { key, name: file.name, mimeType: file.mimeType, local: file });
+    const previous = next.get(key);
+    const saved = transfers?.uploaded?.[index] ?? previous?.saved;
+    const transferred = transfers?.pendingUploads?.[index];
+    const pendingUpload = saved ? undefined : transferred ?? previous?.pendingUpload;
+    if (saved && !previous?.saved && attached.has(saved.fileID)) continue;
+    if (saved) attached.add(saved.fileID);
+    if (!previous || saved !== previous.saved || pendingUpload !== previous.pendingUpload) {
+      const cancelUpload = transfers?.cancelUpload;
+      const cancelPendingUpload = pendingUpload && (transferred && cancelUpload
+        ? () => cancelUpload(file) : previous?.cancelPendingUpload);
+      const releaseLocal = previous?.releaseLocal ?? (ownedFiles?.has(file) ? () => deleteCapture(file.uri) : undefined);
+      next.set(key, { key, name: file.name, mimeType: file.mimeType, local: file, saved, pendingUpload, cancelPendingUpload, releaseLocal });
+    }
   }
   return [...next.values()];
+}
+
+function disposeDraftAttachments(attachments: DraftAttachment[]) {
+  for (const entry of attachments) {
+    entry.cancelPendingUpload?.();
+    entry.releaseLocal?.();
+  }
 }
 
 function selectionLabel(key: string) {
@@ -143,16 +172,21 @@ function selectionLabel(key: string) {
 
 export function ChatComposer({
   ref, value, onChangeText, onSend, disabled = false, busy = false, onStop, models = emptyModels, modelId, onModelChange,
-  params, onParamsChange, origin, fetcher, temporary = false, conversationKey = "", accountKey = "", sessionID = "",
-  preserveDrafts = true, savedDraftFiles, onSavedDraftFilesChange,
+  params, onParamsChange, origin, fetcher, temporary = false, conversationKey = "", accountKey = "", sessionID = "", session,
+  preserveDrafts = true, restoreDraftOnFailure = true, reuseModelOptions = true, submitWithEnter, heightPreference, billingEnabled = true,
+  savedDraftFiles, onSavedDraftFilesChange, voiceEnabled = true,
 }: ChatComposerProps) {
   const palette = useComposerPalette();
   const request = useMemo<typeof fetch>(() => fetcher ?? ((url, init) => fetch(new URL(String(url), origin).href, init)), [fetcher, origin]);
   const input = useRef<TextInput>(null);
   const [editing, setEditing] = useState(false);
   const [voiceMode, setVoiceMode] = useState(false);
+  const [voiceHeld, setVoiceHeld] = useState(false);
   const [voiceCancel, setVoiceCancel] = useState(false);
   const [inputHeight, setInputHeight] = useState(24);
+  const minimumHeight = heightPreference === "loose" ? 48 : 24;
+  const maximumHeight = heightPreference === "compact" ? 62 : heightPreference === "loose" ? 156 : 103;
+  const displayedHeight = Math.min(maximumHeight, Math.max(minimumHeight, inputHeight));
   const [selection, setSelection] = useState<DraftSelection>(() => ({ start: value.length, end: value.length }));
   const [forcedSelection, setForcedSelection] = useState<DraftSelection>();
   const [dismissed, setDismissed] = useState("");
@@ -179,6 +213,7 @@ export function ChatComposer({
   const selectionRef = useRef(selection);
   const lifecycle = useRef(0);
   const voiceRef = useRef(voice);
+  const voiceAttempt = useRef<{ released: boolean } | null>(null);
   const keepDrafts = useRef(preserveDrafts);
   const uploadController = useRef<AbortController | null>(null);
   const eagerUpload = useRef<PendingAttachmentUpload | null>(null);
@@ -199,8 +234,11 @@ export function ChatComposer({
   pinsRef.current = preferences.pins;
   const model = models.find((entry) => entry.platformModelName === modelId) ?? models[0];
   const activeID = model?.platformModelName ?? "";
-  const selections = useMemo(() => selectedControls(model?.controls ?? [], preferences.controls[activeID] ?? emptyControls),
-    [activeID, model?.controls, preferences.controls]);
+  const controlScope = JSON.stringify([scopeKey, activeID]);
+  const persistControls = reuseModelOptions && !temporary;
+  const [localControls, setLocalControls] = useState<{ scope: string; values: ControlSelections }>();
+  const savedControls = (persistControls ? preferences.controls[activeID] : localControls?.scope === controlScope ? localControls.values : undefined) ?? emptyControls;
+  const selections = useMemo(() => selectedControls(model?.controls ?? [], savedControls), [model?.controls, savedControls]);
   const options = params ?? localOptions[activeID] ?? emptyOptions;
   const activeTools = useMemo(() => modelNativeTools(model, catalog), [model, catalog]);
   const currentTrigger = resolveComposerTrigger(value, selection);
@@ -210,12 +248,27 @@ export function ChatComposer({
   const knowledgeEnabled = filePolicy?.ragAvailable !== false;
   const activeCommandTab = !knowledgeEnabled && commandTab === "knowledge" ? "all" : commandTab;
   const results = useComposerCommands(commandKind, trigger?.query ?? "", activeCommandTab, commandPage, origin, accountKey, request, temporary, knowledgeEnabled, models);
-  const voiceActive = voice.status !== "idle";
+  const voiceActive = voiceHeld || voice.status !== "idle";
+  const sendVoice = useRef(send);
+  sendVoice.current = send;
   const preserveFiles = preserveDrafts && !temporary && savedDraftFiles !== undefined && restoredFilesScope === scopeKey;
   const persistence = useRef({ enabled: preserveFiles, update: onSavedDraftFilesChange });
   persistence.current = { enabled: preserveFiles, update: onSavedDraftFilesChange };
   const composing = editing || value.length > 0;
   const canSend = value.trim().length > 0 || attachments.length > 0;
+  const followUpFromCamera = useRef(continueCameraQuestion);
+  followUpFromCamera.current = continueCameraQuestion;
+  const cameraOptions = useMemo<CameraVisionOptions>(() => ({
+    origin,
+    request,
+    preparation: { preparationScope, current: () => currentExtras.current.scopeKey === scopeKey, temporary, policy: filePolicy },
+    bankOwner: session ? { origin: session.origin, userId: session.user.publicID } : undefined,
+    onSolve: session ? (capture, signal) => solveCameraQuestions(capture, {
+      session, request, modelID: activeID || modelId || "", model, policy: filePolicy,
+      controls: selections, options: Object.keys(options).length ? options : undefined,
+    }, signal) : undefined,
+    onFollowUp: (input) => followUpFromCamera.current(input),
+  }), [activeID, filePolicy, model, modelId, options, origin, preparationScope, request, scopeKey, selections, session, temporary]);
 
   useEffect(() => {
     lifecycle.current++;
@@ -225,6 +278,7 @@ export function ChatComposer({
     failedEagerUploads.current.clear();
     setEagerKey(undefined);
     const cached = !temporary && keepDrafts.current ? savedDrafts.current.get(scopeKey) : undefined;
+    if (cached) savedDrafts.current.delete(scopeKey);
     const restored = { scopeKey, attachments: cached?.attachments ?? [], commands: cached?.commands ?? [] };
     currentExtras.current = restored;
     setAttachments(restored.attachments);
@@ -246,19 +300,45 @@ export function ChatComposer({
         if (extras.attachments.length || extras.commands.length) cache.set(scopeKey, extras);
         if (cache.size > 20) {
           const oldest = cache.keys().next().value;
-          if (oldest) cache.delete(oldest);
+          const dropped = oldest ? cache.get(oldest) : undefined;
+          if (oldest && dropped) {
+            disposeDraftAttachments(dropped.attachments);
+            cache.delete(oldest);
+          }
         }
+      } else if (extras.scopeKey === scopeKey) {
+        disposeDraftAttachments(extras.attachments);
       }
       lifecycle.current++;
       uploadController.current?.abort();
       eagerUpload.current?.controller.abort();
-      voiceRef.current.cancel();
       if (releaseSelectionTimer.current) clearTimeout(releaseSelectionTimer.current);
       if (temporary && preparationScope) disposePreparedAttachments(preparationScope);
     };
   }, [preparationScope, scopeKey, temporary]);
 
-  useEffect(() => () => { if (sessionID) disposePreparedAttachments(sessionID); }, [sessionID]);
+  useLayoutEffect(() => {
+    setVoiceHeld(false);
+    setVoiceCancel(false);
+    return () => {
+      voiceAttempt.current = null;
+      voiceRef.current.cancel();
+    };
+  }, [scopeKey, voiceEnabled]);
+
+  useEffect(() => {
+    if (voice.status !== "idle" || !voiceHeld || voiceAttempt.current?.released) return;
+    voiceAttempt.current = null;
+    setVoiceHeld(false);
+    setVoiceCancel(false);
+  }, [voice.status, voiceHeld]);
+
+  useEffect(() => () => {
+    if (sessionID) disposePreparedAttachments(sessionID);
+    disposeDraftAttachments(currentExtras.current.attachments);
+    for (const { attachments } of savedDrafts.current.values()) disposeDraftAttachments(attachments);
+    savedDrafts.current.clear();
+  }, [sessionID]);
 
   useEffect(() => {
     if (!preserveDrafts || temporary || !savedDraftFiles || restoredFilesScope === scopeKey) return;
@@ -276,6 +356,7 @@ export function ChatComposer({
 
   useEffect(() => {
     if (!preserveDrafts) {
+      for (const { attachments } of savedDrafts.current.values()) disposeDraftAttachments(attachments);
       savedDrafts.current.clear();
       setRestoredFilesScope("");
     }
@@ -367,7 +448,17 @@ export function ChatComposer({
       addAttachments([attachment]);
       focusInput();
     },
+    reuseMediaFile(file, nextModel, replace) {
+      if (temporary || busy || disabled || uploadController.current || voiceActive) return false;
+      const attachment = attachedFile(file);
+      updateAttachments((current) => replace ? [attachment]
+        : current.some((entry) => entry.saved?.fileID === file.fileID) ? current : [...current, attachment]);
+      if (nextModel !== activeID) chooseModel(nextModel);
+      focusInput();
+      return true;
+    },
     hasPendingContent: () => attachments.length > 0 || selectionChips.length > 0 || voiceActive,
+    cancelVoice,
     generationSettings,
   }));
 
@@ -415,6 +506,12 @@ export function ChatComposer({
   }
 
   function chooseControl(id: string, value: ControlValue | null) {
+    if (!persistControls) {
+      const next = { ...savedControls };
+      if (value === null) delete next[id]; else next[id] = value;
+      setLocalControls({ scope: controlScope, values: next });
+      return;
+    }
     setPreferences((current) => {
       const next = { ...current.controls[activeID] };
       if (value === null) delete next[id]; else next[id] = value;
@@ -483,6 +580,8 @@ export function ChatComposer({
     if (extras.scopeKey !== scopeKey) return;
     const next = change(extras.attachments);
     if (next === extras.attachments) return;
+    const keys = new Set(next.map((entry) => entry.key));
+    disposeDraftAttachments(extras.attachments.filter((entry) => !keys.has(entry.key)));
     currentExtras.current = { ...extras, attachments: next };
     setAttachments(next);
     const { enabled, update } = persistence.current;
@@ -493,9 +592,10 @@ export function ChatComposer({
     }
   }
 
-  function addAttachments(files: ComposerAttachment[]) {
+  function addAttachments(files: ComposerAttachment[], transfers?: CameraSubmitDetails, ownedFiles?: ReadonlySet<ComposerAttachment>) {
     if (!files.length) return;
-    updateAttachments((current) => withLocalAttachments(current, files));
+    for (const pending of transfers?.pendingUploads ?? []) void pending?.catch(() => undefined);
+    updateAttachments((current) => withLocalAttachments(current, files, temporary ? undefined : transfers, ownedFiles));
     setAttachmentTray(false);
     setNotice(undefined);
   }
@@ -534,26 +634,31 @@ export function ChatComposer({
     const saved = entry.saved ?? completedUploads.current.get(entry.key);
     if (saved) return saved;
     if (!entry.local) throw new Error("无法读取附件");
-    const file = savedReference(await uploadComposerAttachment(origin, request, entry.local, signal, preparation));
+    const pending = await entry.pendingUpload?.catch(() => undefined);
+    if (!preparation.current()) throw new Error("附件上传已取消");
+    const file = pending ?? savedReference(await uploadComposerAttachment(origin, request, entry.local, signal, preparation));
     if (preparation.current()) {
       completedUploads.current.set(entry.key, file);
       failedEagerUploads.current.delete(entry.key);
-      updateAttachments((current) => current.map((item) => item.key === entry.key ? { ...item, saved: file } : item));
+      updateAttachments((current) => current.map((item) => item.key === entry.key ? {
+        ...item, saved: file, pendingUpload: undefined, cancelPendingUpload: undefined,
+      } : item));
     }
     return file;
   }
 
-  async function send(draft = valueRef.current, outgoing = attachments) {
-    if ((!draft.trim() && !outgoing.length) || uploadController.current || busy || disabled || voiceActive) return;
+  async function send(draft = valueRef.current, outgoing = attachments, voiceCurrent?: () => boolean) {
+    if ((!draft.trim() && !outgoing.length) || uploadController.current || busy || disabled
+      || (voiceCurrent ? !voiceCurrent() : voiceActive || voiceAttempt.current)) return false;
     const maxFiles = temporary ? filePolicy?.temporaryChatMaxAttachments : filePolicy?.maxMessageFiles;
     if (maxFiles !== undefined && maxFiles > 0 && outgoing.length > maxFiles) {
       setNotice(`每条消息最多可添加 ${maxFiles} 个附件`);
-      return;
+      return false;
     }
     const controller = new AbortController();
     const generation = lifecycle.current;
     const included = new Set(outgoing.map((item) => item.key));
-    const isCurrent = () => generation === lifecycle.current && !controller.signal.aborted;
+    const isCurrent = () => generation === lifecycle.current && !controller.signal.aborted && (voiceCurrent?.() ?? true);
     const preparation: AttachmentPreparation = { preparationScope, current: isCurrent, temporary, policy: filePolicy };
     uploadController.current = controller;
     setSubmitting(true);
@@ -561,9 +666,9 @@ export function ChatComposer({
     try {
       const local: ComposerAttachment[] = [];
       const saved = new Map<string, ComposerSavedFile>();
-      await eagerUpload.current?.promise.catch(() => undefined);
+      if (!voiceCurrent) await eagerUpload.current?.promise.catch(() => undefined);
       for (const attachment of outgoing) {
-        if (controller.signal.aborted) return;
+        if (!isCurrent()) return false;
         if (attachment.saved) saved.set(attachment.saved.fileID, attachment.saved);
         else if (attachment.local && temporary) {
           const prepared = await prepareComposerAttachment(origin, request, attachment.local, controller.signal, preparation);
@@ -574,7 +679,7 @@ export function ChatComposer({
           saved.set(file.fileID, file);
         }
       }
-      if (!isCurrent()) return;
+      if (!isCurrent()) return false;
       const limit = filePolicy?.temporaryChatRequestMaxBytes;
       if (temporary && limit && limit > 0 && local.reduce((bytes, item) => bytes + (item.size ?? 0), 0) > limit) {
         throw new Error("附件总大小超出临时对话限制");
@@ -589,16 +694,20 @@ export function ChatComposer({
           fileKind: file.mimeType?.startsWith("image/") ? "image" : "file",
         })),
         fileIDs: [...saved.keys()],
+        keepDraft: Boolean(voiceCurrent),
       };
       const accepted = await onSend(input);
-      if (accepted === false || generation !== lifecycle.current) return;
-      if (valueRef.current === draft) setDraft("", 0, false);
+      if (!isCurrent() || voiceCurrent) return accepted !== false;
+      if (accepted === false && restoreDraftOnFailure) return false;
+      if (valueRef.current.trim() === draft) setDraft("", 0, false);
       for (const key of included) completedUploads.current.delete(key);
       updateAttachments((current) => current.filter((entry) => !included.has(entry.key)));
       setCommandTab("all");
       closeCommands();
+      return accepted !== false;
     } catch (error) {
-      if (!controller.signal.aborted && generation === lifecycle.current) setNotice(error instanceof Error ? error.message : "发送失败");
+      if (isCurrent()) setNotice(error instanceof Error ? error.message : "发送失败");
+      return false;
     } finally {
       if (uploadController.current === controller) { uploadController.current = null; setSubmitting(false); }
     }
@@ -612,6 +721,21 @@ export function ChatComposer({
     setCameraMode(mode);
   }
 
+  function continueCameraQuestion(input: CameraFollowUpInput) {
+    if (currentExtras.current.scopeKey !== scopeKey || !input.pages.length || !input.prompt.trim()) return false;
+    const context = cameraFollowUpContext(input);
+    const current = valueRef.current;
+    const next = current.trim() ? `${current}\n\n${context}` : context;
+    const figures = input.relatedAttachments ?? [];
+    addAttachments([...input.pages.map(({ attachment }) => attachment), ...figures], {
+      uploaded: input.pages.map(({ uploaded }) => uploaded),
+    }, new Set(figures));
+    setVoiceMode(false);
+    setDraft(next, next.length, false);
+    setCameraMode(undefined);
+    return true;
+  }
+
   function switchVoiceMode() {
     if (voiceMode) { focusInput(); return; }
     setVoiceMode(true);
@@ -620,28 +744,53 @@ export function ChatComposer({
     Keyboard.dismiss();
   }
 
-  const voiceStartSelection = useRef<{ generation: number; text: string; range: DraftSelection } | null>(null);
+  function cancelVoice() {
+    voiceAttempt.current = null;
+    setVoiceHeld(false);
+    setVoiceCancel(false);
+    voiceRef.current.cancel();
+  }
+
   function startVoice() {
+    if (!voiceEnabled || disabled || busy || uploadController.current || voiceAttempt.current || voiceRef.current.status !== "idle") return false;
+    const attempt = { released: false };
+    voiceAttempt.current = attempt;
+    setVoiceHeld(true);
     setNotice(undefined);
     setVoiceCancel(false);
     setModelPanel(null);
     setAttachmentTray(false);
-    voiceStartSelection.current = { generation: lifecycle.current, text: valueRef.current, range: selectionRef.current };
-    void voice.start().catch(() => {});
+    void voiceRef.current.start().then((recording) => {
+      if (!recording && voiceAttempt.current === attempt && !attempt.released) cancelVoice();
+    }, () => {
+      if (voiceAttempt.current !== attempt || attempt.released) return;
+      voiceAttempt.current = null;
+      setVoiceHeld(false);
+      setVoiceCancel(false);
+    });
+    return true;
   }
 
   function endVoice(cancel: boolean) {
-    const session = voiceStartSelection.current;
-    voiceStartSelection.current = null;
+    const attempt = voiceAttempt.current;
+    if (!attempt || attempt.released) return;
+    if (cancel) { cancelVoice(); return; }
+    attempt.released = true;
+    setVoiceHeld(false);
     setVoiceCancel(false);
-    if (cancel) { voice.cancel(); return; }
-    void voice.finish().then((transcript) => {
-      if (!transcript || !session || session.generation !== lifecycle.current) return;
-      const source = valueRef.current;
-      const range = source === session.text ? session.range : { start: source.length, end: source.length };
-      const result = replaceDraftRange(source, range, transcript);
-      setDraft(result.text, result.caret, false);
+    const isCurrent = () => attempt === voiceAttempt.current;
+    if (voiceRef.current.status === "preparing") setNotice("录音尚未开始，请按住说话");
+    void voiceRef.current.finish().then(async (transcript) => {
+      if (!transcript || !isCurrent()) return;
+      const sent = await sendVoice.current(transcript, [], isCurrent);
+      if (sent || !isCurrent()) return;
+      const current = valueRef.current;
+      const draft = current ? `${current}\n${transcript}` : transcript;
       setVoiceMode(false);
+      setDraft(draft, draft.length, false);
+      setNotice("语音未发送，转写已保留在草稿中");
+    }).finally(() => {
+      if (isCurrent()) voiceAttempt.current = null;
     });
   }
 
@@ -649,16 +798,21 @@ export function ChatComposer({
   for (const entry of attachments) if (entry.saved) selectKeys.add(`file:${entry.saved.fileID}`);
   if (activeID) selectKeys.add(`model:${activeID}`);
   const showTextInput = composing && !voiceMode;
+  const voiceDisabled = !voiceEnabled || disabled || submitting || busy || voice.status === "transcribing";
+  const showVoiceSurface = voiceActive || !showTextInput || (!value && !voiceDisabled);
+  const voiceTint = voiceCancel ? palette.cancel : palette.active;
+  const voicePrompt = voiceCancel ? "松手取消" : voice.atLimit ? "已达录音上限，松手发送" : "松手发送，上移取消";
+  const voiceLabel = voice.status === "recording" ? voicePrompt : voice.status === "transcribing" ? "正在转写"
+    : voiceHeld ? voiceCancel ? "松手取消" : "正在启动录音" : voiceMode ? "按住说话" : placeholder;
   const effectiveNotice = notice || voice.error;
 
   return (
     <View style={styles.wrap}>
-      {voice.status === "recording" ? <VoiceHalo tint={voiceCancel ? palette.cancel : palette.active} /> : null}
       {commandKind ? <CommandMenu origin={origin} palette={palette} kind={commandKind} temporary={temporary} knowledgeEnabled={knowledgeEnabled}
         results={results} tab={activeCommandTab} selected={selectKeys} onTab={(tab) => { setCommandTab(tab); setCommandPage(1); }}
         onSelect={chooseCommand} onClose={closeCommands} onMore={() => setCommandPage((page) => page + 1)} /> : null}
       <ModelControls model={model} models={models} recent={preferences.recent} pins={preferences.pins} selections={selections}
-        tools={activeTools} options={options} panel={modelPanel} palette={palette} origin={origin}
+        tools={activeTools} options={options} panel={modelPanel} palette={palette} origin={origin} session={session} billingEnabled={billingEnabled}
         onPanel={(panel) => { if (panel && panel.kind !== "advanced" && panel.kind !== "control") Keyboard.dismiss(); setModelPanel(panel); closeCommands(); setAttachmentTray(false); }}
         onSelect={chooseModel} onControl={chooseControl} onTool={(tool: ComposerTool) => chooseOptions(toggleTool(options, tool, activeTools))}
         onPin={choosePin}
@@ -695,11 +849,14 @@ export function ChatComposer({
         ) : null}
         <View style={styles.inputRow}>
           <ComposerIcon label="相机" disabled={disabled || submitting || voiceActive} onPress={() => openCamera("camera")}>
-            <Camera size={26} color={palette.ink} strokeWidth={2.15} />
+            <InputGlyph kind="camera" color={palette.ink} />
           </ComposerIcon>
+          <View style={styles.draftField}>
           {showTextInput ? (
             <TextInput ref={input} editable={!disabled} multiline value={value} placeholder={placeholder} placeholderTextColor={palette.muted}
-              accessibilityLabel={placeholder} autoCapitalize="none" underlineColorAndroid="transparent"
+              accessibilityLabel={placeholder} importantForAccessibility={voiceActive ? "no" : "auto"} autoCapitalize="none" underlineColorAndroid="transparent"
+              submitBehavior={submitWithEnter ? "submit" : "newline"} returnKeyType={submitWithEnter ? "send" : "default"}
+              onSubmitEditing={submitWithEnter ? () => void send() : undefined}
               selection={forcedSelection} onChangeText={onDraftChange}
               onKeyPress={(event) => { if (event.nativeEvent.key === "Escape") closeCommands(); }}
               onFocus={() => { setEditing(true); setModelPanel(null); setAttachmentTray(false); }}
@@ -710,16 +867,15 @@ export function ChatComposer({
                 selectionRef.current = next;
                 setSelection(next);
               }}
-              onContentSizeChange={(event) => setInputHeight(Math.min(103, Math.max(24, event.nativeEvent.contentSize.height)))}
-              style={[styles.textInput, { color: palette.ink, height: inputHeight }]} />
-          ) : (
-            <VoiceSurface label={voice.status === "transcribing" ? "正在转写" : voiceActive
-              ? voiceCancel ? "松开取消" : voice.status === "preparing" ? "正在启动录音" : voice.atLimit ? "达到录音时限 · 松开转写" : "松开转写 · 上滑取消"
-              : voiceMode ? "按住说话" : placeholder}
-              disabled={disabled || submitting || busy || voice.status === "transcribing"} active={voiceActive}
-              accent={voiceCancel ? palette.cancel : palette.active} color={voiceMode ? palette.ink : palette.muted}
-              onTap={voiceMode ? undefined : focusInput} onStart={startVoice} onEnd={endVoice} onCancelChange={setVoiceCancel} />
-          )}
+              onContentSizeChange={(event) => setInputHeight(Math.min(156, Math.max(24, event.nativeEvent.contentSize.height)))}
+              style={[styles.textInput, { color: palette.ink, height: displayedHeight }]} />
+          ) : null}
+          <VoiceSurface key={scopeKey} label={voiceLabel} held={voiceHeld} handlesTouch={showVoiceSurface}
+            accessible={voiceActive || !showTextInput}
+            disabled={voiceDisabled}
+            color={voiceActive ? voice.status === "recording" ? "transparent" : voiceTint : voiceMode ? palette.ink : palette.muted}
+            onTap={voiceMode ? undefined : focusInput} onStart={startVoice} onEnd={endVoice} onCancelChange={setVoiceCancel} />
+          </View>
           {busy && onStop ? (
             <ComposerIcon label="停止生成" onPress={onStop} primary={palette}><Square size={14} fill={palette.inverse} color={palette.inverse} /></ComposerIcon>
           ) : shouldShowActivity(submitting, voice.status) ? (
@@ -730,52 +886,37 @@ export function ChatComposer({
             </ComposerIcon>
           ) : (
             <ComposerIcon label={voiceMode ? "切换到键盘" : "切换到按住说话"} disabled={disabled || voiceActive} onPress={switchVoiceMode}>
-              {voiceMode ? <KeyboardIcon size={25} color={palette.ink} strokeWidth={1.9} /> : (
-                <View style={[styles.voiceRing, { borderColor: palette.ink }]}><AudioLines size={15} color={palette.ink} strokeWidth={2} /></View>
-              )}
+              <InputGlyph kind={voiceMode ? "keyboard" : "voice"} color={palette.ink} />
             </ComposerIcon>
           )}
           <ComposerIcon label={attachmentTray ? "关闭附件面板" : "添加附件"} expanded={attachmentTray} disabled={disabled || submitting || voiceActive}
             onPress={() => { closeCommands(); setModelPanel(null); setAttachmentTray(!attachmentTray); Keyboard.dismiss(); }}>
-            <CirclePlus size={26} strokeWidth={2.1} color={palette.ink} style={attachmentTray ? styles.rotated : undefined} />
+            <CirclePlus size={28} strokeWidth={2.05} color={palette.ink} style={attachmentTray ? styles.rotated : undefined} />
           </ComposerIcon>
         </View>
       </View>
       {attachmentTray ? (
         <View style={[styles.tray, { borderColor: palette.line }]}>
-          <TrayItem icon={<Camera size={18} strokeWidth={1.7} color={palette.ink} />} label="相机" palette={palette} onPress={() => openCamera("camera")} />
+          <TrayItem icon={<InputGlyph kind="camera" size={19} color={palette.ink} />} label="相机" palette={palette} onPress={() => openCamera("camera")} />
           <TrayItem icon={<Images size={18} strokeWidth={1.7} color={palette.ink} />} label="相册" palette={palette} onPress={() => void selectAttachments(pickImageAttachments)} />
           <TrayItem icon={<Paperclip size={18} strokeWidth={1.7} color={palette.ink} />} label="文件" palette={palette} onPress={() => void selectAttachments(pickFileAttachments)} />
         </View>
       ) : null}
       {effectiveNotice ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{effectiveNotice}</Text> : null}
-      {cameraMode ? <CameraComposer visible mode={cameraMode} onClose={() => setCameraMode(undefined)} onSubmit={(files, mode) => {
+      {voice.status === "recording" && voiceHeld ? <VoiceHoldOverlay tint={voiceTint} label={voicePrompt} labelColor={palette.ink}
+        live={!voice.atLimit} hasLevel={voice.hasLevel} level={voice.level} /> : null}
+      {cameraMode ? <CameraComposer visible mode={cameraMode} onClose={() => setCameraMode(undefined)} options={cameraOptions} onSubmit={(files, mode, details) => {
+        if (currentExtras.current.scopeKey !== scopeKey) return;
         setCameraMode(undefined);
-        addAttachments(files);
-        if (mode === "problem" && files.length) {
-          const current = valueRef.current;
-          const prompt = current.includes(defaultPrompt) ? current : current.trim() ? `${current}\n\n${defaultPrompt}` : defaultPrompt;
-          setDraft(prompt, prompt.length, false);
-          void send(prompt, currentExtras.current.attachments);
-        }
+        addAttachments(files, details);
+        const prompt = details?.prompt?.trim() || (mode === "problem" ? defaultPrompt : "");
+        if (!files.length || !prompt) return;
+        const current = valueRef.current;
+        const next = current.includes(prompt) ? current : current.trim() ? `${current}\n\n${prompt}` : prompt;
+        setVoiceMode(false);
+        setDraft(next, next.length, false);
+        if (mode === "problem") void send(next, currentExtras.current.attachments);
       }} /> : null}
-    </View>
-  );
-}
-
-function VoiceHalo({ tint }: { tint: string }) {
-  return (
-    <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.voiceHalo}>
-      <Svg width="100%" height="100%" viewBox="0 0 600 180" preserveAspectRatio="none">
-        <Defs>
-          <RadialGradient id="voice-halo" cx="50%" cy="108%" r="85%">
-            <Stop offset="0%" stopColor={tint} stopOpacity={0.55} />
-            <Stop offset="54%" stopColor={tint} stopOpacity={0.22} />
-            <Stop offset="100%" stopColor={tint} stopOpacity={0} />
-          </RadialGradient>
-        </Defs>
-        <Rect x={0} y={0} width={600} height={180} fill="url(#voice-halo)" />
-      </Svg>
     </View>
   );
 }
@@ -803,78 +944,17 @@ function TrayItem({ icon, label, palette, onPress }: { icon: ReactNode; label: s
   );
 }
 
-function VoiceSurface({ label, color, accent, disabled, active, onTap, onStart, onEnd, onCancelChange }: {
-  label: string; color: string; accent: string; disabled: boolean; active: boolean;
-  onTap?: () => void; onStart: () => void; onEnd: (cancel: boolean) => void; onCancelChange: (canceled: boolean) => void;
-}) {
-  const track = useRef<{ x: number; y: number; began: boolean; canceled: boolean; moved: boolean } | null>(null);
-  const timeout = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (timeout.current) clearTimeout(timeout.current); }, []);
-  const onDown = (event: GestureResponderEvent) => {
-    const { pageX, pageY } = event.nativeEvent;
-    const frame = { x: pageX, y: pageY, began: false, canceled: false, moved: false };
-    track.current = frame;
-    timeout.current = setTimeout(() => {
-      if (track.current !== frame || frame.moved) return;
-      frame.began = true;
-      onStart();
-    }, onTap ? 260 : 110);
-  };
-  const onUp = (terminated: boolean) => {
-    if (timeout.current) clearTimeout(timeout.current);
-    timeout.current = null;
-    const frame = track.current;
-    track.current = null;
-    if (frame?.began) onEnd(terminated || frame.canceled);
-    else if (!terminated && !frame?.moved) onTap?.();
-  };
-  return (
-    <View accessibilityRole="button" accessibilityLabel={label} accessible accessibilityState={{ disabled }}
-      accessibilityHint={onTap ? "轻点输入，按住开始录音" : "按住开始录音，上滑取消"}
-      accessibilityActions={[{ name: "activate" }, { name: "longpress", label: active ? "结束录音" : "开始录音" }]}
-      onAccessibilityAction={(event) => {
-        if (disabled) return;
-        if (active) onEnd(false);
-        else if (event.nativeEvent.actionName === "activate" && onTap) onTap();
-        else onStart();
-      }}
-      onStartShouldSetResponder={() => !disabled} onResponderGrant={onDown}
-      onResponderMove={(event) => {
-        const frame = track.current;
-        if (!frame) return;
-        const y = event.nativeEvent.pageY - frame.y;
-        const x = event.nativeEvent.pageX - frame.x;
-        if (!frame.began && Math.max(Math.abs(y), Math.abs(x)) > 12) frame.moved = true;
-        if (frame.began && (y <= -60) !== frame.canceled) {
-          frame.canceled = y <= -60;
-          onCancelChange(frame.canceled);
-        }
-      }}
-      onResponderRelease={() => onUp(false)} onResponderTerminate={() => onUp(true)}
-      onResponderTerminationRequest={() => !track.current?.began}
-      style={[styles.voiceSurface, !onTap && styles.centeredVoice]}>
-      {active ? <Mic size={16} strokeWidth={1.7} color={accent} /> : null}
-      <Text numberOfLines={1} style={[styles.holdText, { color: active ? accent : color }, !onTap && styles.holdBold]}>{label}</Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   wrap: { width: "100%", maxWidth: 720, alignSelf: "center", paddingHorizontal: 12, paddingBottom: 7, zIndex: 4 },
   card: { borderWidth: 1, borderRadius: 15, shadowOpacity: 0.08, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 2 },
   inputRow: { flexDirection: "row", alignItems: "center", minHeight: 47, gap: 1, paddingHorizontal: 3 },
   icon: { width: 40, height: 44, alignItems: "center", justifyContent: "center", flexShrink: 0 },
   primaryIcon: { width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center" },
-  voiceRing: { width: 25, height: 25, borderWidth: 2, borderRadius: 13, alignItems: "center", justifyContent: "center" },
-  voiceHalo: { position: "absolute", bottom: 0, left: 0, right: 0, height: 180 },
   rotated: { transform: [{ rotate: "45deg" }] },
   disabled: { opacity: 0.4 },
   pressed: { opacity: 0.62 },
-  textInput: { flex: 1, flexBasis: 0, minWidth: 0, paddingHorizontal: 2, paddingVertical: 0, fontSize: 15, lineHeight: 22, includeFontPadding: false, textAlignVertical: "center" },
-  voiceSurface: { alignSelf: "stretch", flex: 1, flexBasis: 0, minWidth: 0, flexDirection: "row", gap: 5, alignItems: "center", paddingHorizontal: 2 },
-  centeredVoice: { justifyContent: "center" },
-  holdText: { flexShrink: 1, fontSize: 15, includeFontPadding: false, textAlignVertical: "center" },
-  holdBold: { fontWeight: "600", fontSize: 14 },
+  draftField: { alignSelf: "stretch", flex: 1, flexBasis: 0, minWidth: 0, justifyContent: "center" },
+  textInput: { paddingHorizontal: 2, paddingVertical: 0, fontSize: 15, lineHeight: 22, includeFontPadding: false, textAlignVertical: "center" },
   chips: { paddingTop: 7, paddingHorizontal: 6, gap: 5, alignItems: "center" },
   attachment: { borderRadius: 7, minHeight: 30, minWidth: 56, paddingLeft: 5, flexDirection: "row", gap: 4, alignItems: "center" },
   thumbnail: { width: 24, height: 24, borderRadius: 4 },

@@ -1,5 +1,5 @@
 import { File, Paths } from 'expo-file-system';
-import { ExternalLink, X } from 'lucide-react-native';
+import { X } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Modal, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,7 +11,7 @@ import type { ChatTheme } from './theme';
 
 const readerAssets = () => require('./rich-reader.generated.js') as ReaderAssets;
 
-export function RichReader({ content, colors, dark, onClose, onOpenWeb }: { content: string; colors: ChatTheme; dark: boolean; onClose: () => void; onOpenWeb?: () => void }) {
+export function RichReader({ content, colors, dark, onClose }: { content: string; colors: ChatTheme; dark: boolean; onClose: () => void }) {
   const insets = useSafeAreaInsets();
   const document = useMemo(() => readerDocument(content, dark, colors, readerAssets()), [content, dark, colors]);
   const [uri, setURI] = useState('');
@@ -29,10 +29,9 @@ export function RichReader({ content, colors, dark, onClose, onOpenWeb }: { cont
   return (
     <Modal animationType="fade" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
       <View style={[styles.screen, { backgroundColor: colors.background, paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }]}>
-        <AndroidSystemBars dark={dark} />
+        <AndroidSystemBars dark={dark} backgroundColor={colors.background} />
         <View style={[styles.header, { borderBottomColor: colors.border }]}>
           <Text accessibilityRole="header" style={{ flex: 1, color: colors.foreground, fontSize: 16, fontWeight: '600' }}>完整内容</Text>
-          {onOpenWeb && <IconButton icon={ExternalLink} colors={colors} label="在网页版对话中打开" onPress={onOpenWeb} />}
           <IconButton icon={X} colors={colors} label="关闭" onPress={onClose} />
         </View>
         {failed ? <Text accessibilityRole="alert" style={{ color: colors.danger, padding: 18 }}>无法打开内容</Text> : uri ? (

@@ -1,7 +1,9 @@
-import type { ConversationResponse, PublicModelResponse, SendMessageResponse } from "@deeix/api-contract";
+import type { ConversationProjectResponse, ConversationResponse, PublicModelResponse, SendMessageResponse } from "@deeix/api-contract";
+import { createToolDetailCache } from "@deeix/core/chat/tool-detail-cache";
 import { randomUUID } from "expo-crypto";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChatApiError, createChatApi } from "./chat-api";
+import { ChatApiError, createChatApi, currentEditValue } from "./chat-api";
+import { reconcileConversationTitle } from "./conversation-title";
 import { type ActiveGeneration, followGeneration } from "./generation";
 import { mediaRequest, submissionTask } from "./media";
 import { type GenerationTarget, savedPayload, temporaryPayload } from "./request";
@@ -16,12 +18,14 @@ import {
   visibleBranch,
 } from "./thread";
 import type { ChatClient, ChatLocalAttachment, ChatMessage, ChatSendInput } from "./types";
+import type { UpstreamDebug } from "./upstream-debug";
 import { useConversationHistory } from "./use-conversation-history";
 
 const messagePageSize = 60;
 
 type ThreadView = {
   conversation: ConversationResponse | null;
+  project?: ConversationProjectResponse;
   rows: ChatMessage[];
   selections: BranchSelections;
   focus?: string;
@@ -39,17 +43,19 @@ type ThreadScope = {
   localFiles: Map<string, ChatLocalAttachment[]>;
   view: ThreadView;
   editing: boolean;
+  modelChosen?: boolean;
+  opening?: { id: string; updated?: ConversationResponse };
   pendingRevision?: { key: string; id: string };
 };
 
-function createScope(temporary = false): ThreadScope {
+function createScope(temporary = false, project?: ConversationProjectResponse): ThreadScope {
   return {
     controller: new AbortController(),
     temporaryID: temporary ? randomUUID() : "",
     localFiles: new Map(),
     editing: false,
     view: {
-      conversation: null, rows: [], selections: new Map(), temporary,
+      conversation: null, project, rows: [], selections: new Map(), temporary,
       total: 0, loading: false, loadingEarlier: false, optimisticUser: null,
     },
   };
@@ -76,32 +82,51 @@ function messageFileIDs(message: ChatMessage): string[] {
 type EditAttachments = Pick<ChatSendInput, "fileIDs" | "temporaryAttachments" | "attachments">;
 type RetryOptions = Omit<ChatSendInput, "content">;
 
-export function useChatRuntime(client: ChatClient) {
+export function useChatRuntime(client: ChatClient, preferredModel = "", visible = true) {
   const api = useMemo(() => createChatApi(client), [client.origin, client.request]);
   const scopeRef = useRef<ThreadScope>(null);
   if (!scopeRef.current) scopeRef.current = createScope();
   const [view, setView] = useState(scopeRef.current.view);
   const [error, setError] = useState<string | null>(null);
+  const [errorContext, setErrorContext] = useState<{ requestID?: string; debug?: UpstreamDebug }>();
   const [models, setModels] = useState<PublicModelResponse[]>([]);
   const catalog = useRef<PublicModelResponse[]>([]);
+  const catalogRead = useRef({ time: 0, revision: -1 });
   const [selectedModel, updateSelectedModel] = useState("");
   const modelRef = useRef("");
+  const modelChoiceRevision = useRef(0);
   const defaultModelRef = useRef("");
+  const suggestedModel = useRef("");
+  const preferred = useRef(preferredModel);
+  preferred.current = preferredModel;
   const [streamingMessage, setStreamingMessage] = useState<ChatMessage | null>(null);
   const active = useRef<ActiveGeneration | null>(null);
   const [busy, setBusy] = useState(false);
   const mounted = useRef(true);
 
-  const reportError = useCallback((cause: unknown) => {
+  const reportError = useCallback((cause: unknown, context?: { requestID?: string; debug?: UpstreamDebug }) => {
     if (!mounted.current) return;
     setError(cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "请求失败，请重试。");
+    setErrorContext(context ?? (cause instanceof ChatApiError ? { requestID: cause.requestID, debug: cause.debug } : undefined));
   }, []);
-  const { upsertConversation, removeConversation, ...history } = useConversationHistory(api, reportError);
+  const savedTitles = useRef(new Map<string, { title: string }>());
+  const { upsertConversation, removeConversation, ...history } = useConversationHistory(api, reportError, savedTitles.current);
 
-  const setSelectedModel = useCallback((value: string) => {
+  const readConversation = useCallback(async (id: string, signal?: AbortSignal) => {
+    const titleAtRequest = savedTitles.current.get(id);
+    const conversation = await api.getConversation(id, signal);
+    return reconcileConversationTitle(conversation, titleAtRequest, savedTitles.current.get(id));
+  }, [api]);
+
+  const applyModel = useCallback((value: string) => {
     modelRef.current = value;
     updateSelectedModel(value);
   }, []);
+  const setSelectedModel = useCallback((value: string) => {
+    if (scopeRef.current) scopeRef.current.modelChosen = true;
+    modelChoiceRevision.current += 1;
+    applyModel(value);
+  }, [applyModel]);
 
   useEffect(() => {
     mounted.current = true;
@@ -109,31 +134,55 @@ export function useChatRuntime(client: ChatClient) {
       scopeRef.current = createScope();
       setView(scopeRef.current.view);
     }
+    return () => {
+      mounted.current = false;
+      scopeRef.current?.controller.abort();
+      active.current?.controller.abort();
+    };
+  }, [api]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const revision = client.modelCatalogRevision ?? 0;
+    if (revision === catalogRead.current.revision && Date.now() - catalogRead.current.time < 60_000) return;
     const controller = new AbortController();
+    const choiceAtRequest = modelChoiceRevision.current;
     void Promise.all([
       api.listModels(controller.signal),
       api.defaultModel(controller.signal).catch(() => undefined),
     ]).then(([entries, candidate]) => {
       if (controller.signal.aborted) return;
       const options = entries ?? [];
-      const defaultModel = candidate?.platformModelName ?? "";
-      defaultModelRef.current = options.some((model) => model.platformModelName === defaultModel)
-        ? defaultModel : options[0]?.platformModelName ?? "";
+      const previousDefault = defaultModelRef.current;
+      const recommended = candidate?.platformModelName ?? "";
+      suggestedModel.current = options.some((model) => model.platformModelName === recommended)
+        ? recommended : options[0]?.platformModelName ?? "";
+      defaultModelRef.current = options.some((model) => model.platformModelName === preferred.current)
+        ? preferred.current : suggestedModel.current;
       catalog.current = options;
-      if (!options.some((model) => model.platformModelName === modelRef.current)) {
-        setSelectedModel(defaultModelRef.current);
+      catalogRead.current = { time: Date.now(), revision };
+      const scope = scopeRef.current;
+      const empty = !scope?.view.conversation && !scope?.view.rows.length && !active.current;
+      const selectionAvailable = options.some((model) => model.platformModelName === modelRef.current);
+      if (choiceAtRequest === modelChoiceRevision.current && (!selectionAvailable || (empty && !scope?.modelChosen && modelRef.current === previousDefault))) {
+        applyModel(defaultModelRef.current);
       }
       setModels(options);
     }).catch((cause: unknown) => {
       if (!controller.signal.aborted) reportError(cause);
     });
-    return () => {
-      mounted.current = false;
-      controller.abort();
-      scopeRef.current?.controller.abort();
-      active.current?.controller.abort();
-    };
-  }, [api, reportError, setSelectedModel]);
+    return () => controller.abort();
+  }, [api, applyModel, client, reportError, visible]);
+
+  useEffect(() => {
+    const previousDefault = defaultModelRef.current;
+    defaultModelRef.current = catalog.current.some((model) => model.platformModelName === preferredModel)
+      ? preferredModel : suggestedModel.current;
+    const scope = scopeRef.current;
+    if (!scope?.modelChosen && !scope?.view.conversation && !scope?.view.project && !scope?.view.rows.length && !active.current && modelRef.current === previousDefault) {
+      applyModel(defaultModelRef.current);
+    }
+  }, [applyModel, preferredModel]);
 
   const currentScope = useCallback((scope: ThreadScope) =>
     scopeRef.current === scope && !scope.controller.signal.aborted, []);
@@ -143,30 +192,37 @@ export function useChatRuntime(client: ChatClient) {
     setView(scope.view);
   }, [currentScope]);
 
-  const clearError = useCallback(() => setError(null), []);
+  const clearError = useCallback(() => { setError(null); setErrorContext(undefined); }, []);
 
-  const changeScope = useCallback((temporary: boolean) => {
-    const scope = createScope(temporary);
+  const changeScope = useCallback((temporary: boolean, project?: ConversationProjectResponse) => {
+    const scope = createScope(temporary, project);
     scopeRef.current?.controller.abort();
     active.current?.controller.abort();
     active.current = null;
     scopeRef.current = scope;
     setStreamingMessage(null);
     setBusy(false);
-    setError(null);
+    clearError();
     setView(scope.view);
     return scope;
-  }, []);
+  }, [clearError]);
 
-  const newConversation = useCallback((temporary = false) => {
-    changeScope(temporary);
-  }, [changeScope]);
+  const newConversation = useCallback((temporary = false, project?: ConversationProjectResponse) => {
+    const projectDefault = temporary ? undefined : project?.defaultModel;
+    const allowed = projectDefault && (!catalog.current.length || catalog.current.some((item) => item.platformModelName === projectDefault));
+    changeScope(temporary, temporary ? undefined : project);
+    applyModel(allowed ? projectDefault : defaultModelRef.current);
+  }, [applyModel, changeScope]);
 
   const updateConversation = useCallback((conversation: ConversationResponse, moveToTop = false) => {
     if (!mounted.current) return;
     if (conversation.status === "active") upsertConversation(conversation, moveToTop);
     const scope = scopeRef.current;
-    if (scope && scope.view.conversation?.publicID === conversation.publicID) patch(scope, { conversation });
+    if (scope?.opening?.id === conversation.publicID) scope.opening.updated = conversation;
+    if (scope && scope.view.conversation?.publicID === conversation.publicID) {
+      const project = scope.view.project;
+      patch(scope, { conversation, project: project?.publicID === conversation.projectID ? project : undefined });
+    }
   }, [patch, upsertConversation]);
 
   const refreshMetadata = useCallback(async (scope: ThreadScope, id: string, pending: boolean) => {
@@ -175,22 +231,26 @@ export function useChatRuntime(client: ChatClient) {
     for (const wait of waits) {
       if (wait) await new Promise<void>((resolve) => setTimeout(resolve, wait));
       if (!currentScope(scope)) return;
-      const conversation = await api.getConversation(id, scope.controller.signal).catch(() => undefined);
+      const conversation = await readConversation(id, scope.controller.signal).catch(() => undefined);
       if (!currentScope(scope)) return;
       if (conversation) {
         updateConversation(conversation);
         if (!pending || conversation.title !== title) break;
       }
     }
-  }, [api, currentScope, updateConversation]);
+  }, [currentScope, readConversation, updateConversation]);
 
   const commitExchange = useCallback((
     scope: ThreadScope,
     result: SendMessageResponse,
     options?: { target: GenerationTarget; user: ChatMessage; files?: ChatLocalAttachment[]; firstLatencyMS?: number; totalLatencyMS?: number },
+    failure?: { requestID?: string; debug?: UpstreamDebug },
   ) => {
     let user = chatMessage(result.userMessage);
     let assistant = chatMessage(result.assistantMessage);
+    if (failure && assistant.status !== "blocked") {
+      assistant = { ...assistant, upstreamDebug: failure.debug, errorRequestID: assistant.errorRequestID || failure.requestID || "" };
+    }
     const presentation = catalog.current.find((model) => model.platformModelName === assistant.platformModelName);
     if (presentation) {
       assistant = {
@@ -272,12 +332,12 @@ export function useChatRuntime(client: ChatClient) {
           ...options,
           firstLatencyMS: run.saved ? run.snapshot.firstLatencyMS : terminal.result.assistantMessage.latencyMS,
           totalLatencyMS: Math.max(0, Math.round(performance.now() - run.startedAt)),
-        });
+        }, terminal.error ? { requestID: terminal.requestID, debug: terminal.debug } : undefined);
         const id = scope.view.conversation?.publicID;
         if (id) void refreshMetadata(scope, id, terminal.result.metadataRefreshHint === "pending");
       }
       if (terminal.error && !run.stopRequested) {
-        reportError(terminal.requestID ? `${terminal.error}（${terminal.requestID}）` : terminal.error);
+        reportError(terminal.error, { requestID: terminal.requestID, debug: terminal.debug });
       }
       if (terminal.result) return true;
       if (run.saved) return Boolean(await recoverSavedMessages(scope, run));
@@ -325,31 +385,34 @@ export function useChatRuntime(client: ChatClient) {
     void consume(scope, run, start);
   }, [api, consume]);
 
-  const openConversation = useCallback(async (publicID: string) => {
-    const scope = changeScope(false);
+  const openConversation = useCallback(async (publicID: string, project?: ConversationProjectResponse) => {
+    const scope = changeScope(false, project);
+    scope.opening = { id: publicID };
     patch(scope, { loading: true });
     try {
       const signal = scope.controller.signal;
-      const [conversation, page] = await Promise.all([
-        api.getConversation(publicID, signal),
+      const [loadedConversation, page] = await Promise.all([
+        readConversation(publicID, signal),
         api.listMessages(publicID, messagePageSize, undefined, signal),
       ]);
       if (!currentScope(scope)) return false;
-      if (conversation.model && (!catalog.current.length || catalog.current.some((model) => model.platformModelName === conversation.model))) {
-        setSelectedModel(conversation.model);
+      const conversation = scope.opening?.updated ?? loadedConversation;
+      if (!scope.modelChosen && conversation.model && (!catalog.current.length || catalog.current.some((model) => model.platformModelName === conversation.model))) {
+        applyModel(conversation.model);
       }
       if (conversation.status === "active") upsertConversation(conversation);
       const rows = (page.results ?? []).map(chatMessage);
-      patch(scope, { conversation, rows, total: page.total });
+      patch(scope, { conversation, project: conversation.projectID === project?.publicID ? project : undefined, rows, total: page.total });
       attachPendingLeaf(scope, visibleBranch(rows, scope.view.selections).at(-1));
       return true;
     } catch (cause) {
       if (currentScope(scope)) reportError(cause);
       return false;
     } finally {
+      scope.opening = undefined;
       patch(scope, { loading: false });
     }
-  }, [api, attachPendingLeaf, changeScope, currentScope, patch, reportError, setSelectedModel, upsertConversation]);
+  }, [api, applyModel, attachPendingLeaf, changeScope, currentScope, patch, readConversation, reportError, upsertConversation]);
 
   const loadEarlier = useCallback(async () => {
     const scope = scopeRef.current;
@@ -429,7 +492,7 @@ export function useChatRuntime(client: ChatClient) {
       }
       let conversation = scope.view.conversation;
       if (!conversation) {
-        conversation = await api.createConversation(model, signal);
+        conversation = await api.createConversation(model, signal, scope.view.project?.publicID);
         if (!currentScope(scope) || signal.aborted) throw new Error("请求已取消。");
         patch(scope, { conversation });
         upsertConversation(conversation, true);
@@ -437,7 +500,16 @@ export function useChatRuntime(client: ChatClient) {
       if (signal.aborted) throw new Error("请求已取消。");
       run.launched = true;
       run.startedAt = performance.now();
-      if (task === "chat") return api.startRun(conversation.publicID, savedPayload(input, model, runID, target), signal);
+      if (task === "chat") {
+        const project = scope.view.project;
+        const request = project ? {
+          ...input,
+          selectedToolIDs: input.selectedToolIDs ?? (project.mcpDefaultMode === "custom" ? project.defaultMCPToolIDs : undefined),
+          skillIDs: input.skillIDs ?? project.defaultSkillIDs,
+          knowledgeBaseIDs: input.knowledgeBaseIDs ?? project.defaultKnowledgeBaseIDs,
+        } : input;
+        return api.startRun(conversation.publicID, savedPayload(request, model, runID, target), signal);
+      }
       return api.startMediaRun(conversation.publicID, mediaRequest(task, input, model, runID, target, decision.options), signal);
     };
     return consume(scope, run, start, { target, user: pendingUser, files });
@@ -498,14 +570,17 @@ export function useChatRuntime(client: ChatClient) {
     try {
       return await operation(scope);
     } catch (cause) {
-      if (currentScope(scope)) reportError(cause);
+      if (currentScope(scope)) {
+        if (currentEditValue(cause, "content") !== undefined) throw cause;
+        reportError(cause);
+      }
       return false;
     } finally {
       scope.editing = false;
     }
   }, [currentScope, reportError]);
 
-  const reviseMessage = useCallback((message: ChatMessage, input: ChatSendInput, { resend = false } = {}) => {
+  const reviseMessage = useCallback((message: ChatMessage, input: ChatSendInput, { resend = false, expectedContent = message.content } = {}) => {
     const scope = scopeRef.current;
     if (!scope?.view.rows.some((row) => row.publicID === message.publicID)) return Promise.resolve(false);
     const content = input.content.trim();
@@ -550,9 +625,12 @@ export function useChatRuntime(client: ChatClient) {
         if (!currentScope(targetScope)) return false;
         const row = page.results?.[0];
         const source = row && chatMessage(row);
-        if (!source || source.publicID !== message.publicID || source.content !== message.content
+        if (!source || source.publicID !== message.publicID
           || JSON.stringify(messageFileIDs(source)) !== JSON.stringify(previousFileIDs)) {
           throw new Error("这条消息已更新，请重新打开会话后编辑。");
+        }
+        if (source.content !== expectedContent) {
+          throw new ChatApiError("消息正文已更新", 409, "message.content_conflict", undefined, undefined, { currentContent: source.content });
         }
         const expectedUpdatedAt = source.updatedAt;
         const key = JSON.stringify([message.publicID, expectedUpdatedAt, content, fileIDs]);
@@ -568,15 +646,15 @@ export function useChatRuntime(client: ChatClient) {
         const focus = data.selectedLeafMessagePublicID;
         patch(targetScope, { rows, focus, selections: selectBranch(rows, targetScope.view.selections, focus), total: targetScope.view.total + 1 });
       } else {
-        const updated = chatMessage(await api.editMessage(message.publicID, content, signal));
+        const updated = chatMessage(await api.editMessage(message.publicID, content, expectedContent, signal));
         patch(targetScope, { rows: mergeMessages(targetScope.view.rows, [updated]) });
       }
       return currentScope(targetScope);
     });
   }, [api, currentScope, mutateMessage, patch, startGeneration]);
 
-  const editMessage = useCallback((message: ChatMessage, content: string, attachments?: EditAttachments) =>
-    reviseMessage(message, { content, ...attachments }), [reviseMessage]);
+  const editMessage = useCallback((message: ChatMessage, content: string, expectedContent: string, attachments?: EditAttachments) =>
+    reviseMessage(message, { content, ...attachments }, { expectedContent }), [reviseMessage]);
 
   const retryMessage = useCallback((message: ChatMessage, options?: RetryOptions) => {
     const scope = scopeRef.current;
@@ -622,7 +700,7 @@ export function useChatRuntime(client: ChatClient) {
     const fork = await api.forkMessage(conversation.publicID, message.publicID, scope.controller.signal);
     if (!currentScope(scope)) return false;
     upsertConversation(fork, true);
-    return openConversation(fork.publicID);
+    return openConversation(fork.publicID, scope.view.project);
   }), [api, currentScope, mutateMessage, openConversation, upsertConversation]);
 
   const setMessageFeedback = useCallback((message: ChatMessage, feedback: "up" | "down" | "") =>
@@ -638,37 +716,68 @@ export function useChatRuntime(client: ChatClient) {
       return true;
     }), [api, currentScope, mutateMessage, patch]);
 
-  const mutateConversation = useCallback(async (operation: () => Promise<ConversationResponse>) => {
+  const mutateConversation = useCallback(async (operation: () => Promise<ConversationResponse>, savesTitle = false): Promise<ConversationResponse | false> => {
     try {
-      updateConversation(await operation());
-      return true;
+      const updated = await operation();
+      if (savesTitle) savedTitles.current.set(updated.publicID, { title: updated.title });
+      updateConversation(updated);
+      return updated;
     } catch (cause) {
+      if (currentEditValue(cause, "title") !== undefined) throw cause;
       reportError(cause);
       return false;
     }
   }, [reportError, updateConversation]);
 
-  const renameConversation = useCallback((id: string, title: string) =>
-    title.trim() ? mutateConversation(() => api.renameConversation(id, title.trim())) : Promise.resolve(false),
+  const renameConversation = useCallback((id: string, title: string, expectedTitle: string) =>
+    title.trim() ? mutateConversation(() => api.renameConversation(id, title.trim(), expectedTitle), true) : Promise.resolve(false as const),
   [api, mutateConversation]);
   const regenerateTitle = useCallback((id: string) =>
-    mutateConversation(() => api.regenerateTitle(id)), [api, mutateConversation]);
+    mutateConversation(() => api.regenerateTitle(id), true), [api, mutateConversation]);
   const setConversationStar = useCallback((id: string, starred: boolean) =>
     mutateConversation(() => api.setConversationStar(id, starred)), [api, mutateConversation]);
-  const deleteConversation = useCallback(async (id: string) => {
+  const setConversationProject = useCallback((id: string, projectID: string) =>
+    mutateConversation(() => api.setConversationProject(id, projectID)), [api, mutateConversation]);
+  const updateConversationLabels = useCallback((id: string, labels: string[]) =>
+    mutateConversation(() => api.updateConversationLabels(id, labels)), [api, mutateConversation]);
+  const removeFromActiveHistory = useCallback((id: string, onCurrentRemoved?: () => void) => {
+    removeConversation(id);
+    const scope = scopeRef.current;
+    if (scope?.view.conversation?.publicID === id || scope?.opening?.id === id) {
+      newConversation();
+      onCurrentRemoved?.();
+    }
+  }, [newConversation, removeConversation]);
+  const setConversationArchive = useCallback(async (id: string, archived: boolean, onCurrentRemoved?: () => void) => {
+    const result = await mutateConversation(() => api.setConversationArchive(id, archived));
+    if (result && archived && mounted.current) removeFromActiveHistory(id, onCurrentRemoved);
+    return result;
+  }, [api, mutateConversation, removeFromActiveHistory]);
+  const deleteConversation = useCallback(async (id: string, deleteFiles: boolean, onCurrentRemoved?: () => void) => {
     try {
-      await api.deleteConversation(id);
+      await api.deleteConversation(id, deleteFiles);
       if (!mounted.current) return false;
-      removeConversation(id);
-      if (scopeRef.current?.view.conversation?.publicID === id) newConversation();
+      removeFromActiveHistory(id, onCurrentRemoved);
       return true;
     } catch (cause) {
       reportError(cause);
       return false;
     }
-  }, [api, newConversation, removeConversation, reportError]);
+  }, [api, removeFromActiveHistory, reportError]);
+  const refreshConversation = useCallback((id: string) =>
+    mutateConversation(() => readConversation(id)), [mutateConversation, readConversation]);
+  const exportConversation = useCallback((id: string) => api.exportConversation(id), [api]);
   const getFileContent = useCallback((id: string, signal?: AbortSignal) => api.getFileContent(id, signal), [api]);
   const getMessageTrace = useCallback((id: string, signal?: AbortSignal) => api.getMessageTrace(id, signal), [api]);
+  const toolDetails = useMemo(createToolDetailCache, [api]);
+  const getToolCallDetail = useCallback(async (runID: string, callID: string, signal: AbortSignal) => {
+    const key = JSON.stringify([runID, callID]);
+    const cached = toolDetails.get(key);
+    if (cached) return cached;
+    const detail = await api.getToolCallDetail(runID, callID, signal);
+    if (!signal.aborted) toolDetails.set(key, detail);
+    return detail;
+  }, [api, toolDetails]);
 
   const messages = useMemo(() => {
     const selected = visibleBranch(view.rows, view.selections, view.focus);
@@ -686,18 +795,20 @@ export function useChatRuntime(client: ChatClient) {
     ...history,
     conversation: view.conversation,
     messages, streamingMessage, models, selectedModel, setSelectedModel,
-    temporary: view.temporary, loading: view.loading, loadingEarlier: view.loadingEarlier,
+    project: view.project, temporary: view.temporary, loading: view.loading, loadingEarlier: view.loadingEarlier,
     hasEarlier: !view.temporary && view.rows.length < view.total,
-    busy, error, clearError, newConversation, openConversation, loadEarlier,
-    send, stop, renameConversation, deleteConversation, regenerateTitle, setConversationStar,
+    busy, error, errorContext, clearError, newConversation, openConversation, loadEarlier,
+    send, stop, renameConversation, deleteConversation, regenerateTitle, setConversationStar, setConversationProject,
+    setConversationArchive, updateConversationLabels, refreshConversation, exportConversation,
     editMessage, reviseMessage, deleteMessage, retryMessage, continueMessage, forkMessage,
-    setMessageFeedback, selectVersion, getFileContent, getMessageTrace,
+    setMessageFeedback, selectVersion, getFileContent, getMessageTrace, getToolCallDetail,
   }), [
     history, view, messages, streamingMessage, models, selectedModel, setSelectedModel,
-    busy, error, clearError, newConversation, openConversation, loadEarlier,
-    send, stop, renameConversation, deleteConversation, regenerateTitle, setConversationStar,
+    busy, error, errorContext, clearError, newConversation, openConversation, loadEarlier,
+    send, stop, renameConversation, deleteConversation, regenerateTitle, setConversationStar, setConversationProject,
+    setConversationArchive, updateConversationLabels, refreshConversation, exportConversation,
     editMessage, reviseMessage, deleteMessage, retryMessage, continueMessage, forkMessage,
-    setMessageFeedback, selectVersion, getFileContent, getMessageTrace,
+    setMessageFeedback, selectVersion, getFileContent, getMessageTrace, getToolCallDetail,
   ]);
 }
 

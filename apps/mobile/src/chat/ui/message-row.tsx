@@ -1,26 +1,34 @@
 import * as Clipboard from 'expo-clipboard';
-import { ChevronDown, ChevronLeft, ChevronRight, Check, Copy, FileText, Image as ImageIcon, MoreHorizontal, Paperclip, RefreshCw, Square, Volume2, X } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, Check, Copy, FileText, Image as ImageIcon, MoreHorizontal, Paperclip, RefreshCw, Sparkles, Square, Volume2, X } from 'lucide-react-native';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ImageSourcePropType } from 'react-native';
 import { pickFileAttachments, pickImageAttachments } from '../../media/attachments';
 import type { ChatLocalAttachment, ChatMessage, ChatMessageAttachment } from '../runtime/types';
+import { currentEditValue } from '../runtime/chat-api';
+import { messageUpstreamDebug, type UpstreamDebug } from '../runtime/upstream-debug';
 import { resolveHttpURL } from './chat-web-api';
 import { IconButton, TextButton, type PanelAnchor } from './controls';
 import { MessageMarkdown } from './message-markdown';
-import { ModelMark } from './model-mark';
+import { MessageTrace } from './message-trace';
+import { hasInlineTrace } from './message-trace-model';
+import type { ChatRuntime } from '../runtime/use-chat-runtime';
+import { MessageTime } from './message-time';
+import type { ChatDisplay } from '../../settings/display';
 import type { ChatTheme } from './theme';
 
 export type RowActions = {
-  details(message: ChatMessage, anchor?: PanelAnchor): void;
+  details(message: ChatMessage, anchor: React.RefObject<View | null>): void;
   menu(message: ChatMessage, anchor?: PanelAnchor): void;
   retry(message: ChatMessage): void;
   read(message: ChatMessage): void;
   select(id: string): void;
   rich(message: ChatMessage): void;
   image(url: string, label: string, frame?: PanelAnchor): void;
-  file(attachment: ChatMessageAttachment, frame?: PanelAnchor): void;
-  edit(message: ChatMessage, content: string, kept: ChatMessageAttachment[], added: ChatLocalAttachment[], resend: boolean, signal: AbortSignal): Promise<boolean>;
-  trace(message: ChatMessage): void;
+  file(attachment: ChatMessageAttachment, frame?: PanelAnchor, message?: ChatMessage): void;
+  edit(message: ChatMessage, content: string, kept: ChatMessageAttachment[], added: ChatLocalAttachment[], resend: boolean, signal: AbortSignal, expectedContent: string): Promise<boolean>;
+  getMessageTrace: ChatRuntime['getMessageTrace'];
+  getToolCallDetail: ChatRuntime['getToolCallDetail'];
+  debug(details: UpstreamDebug, requestID?: string): void;
 };
 
 const duration = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
@@ -65,8 +73,8 @@ function AttachmentCard({ file, origin, accessToken, colors, onPress }: { file: 
   );
 }
 
-export const MessageRow = memo(function MessageRow({ message, actions, colors, origin, accessToken, busy, speaking, editing, onEditEnd }: {
-  message: ChatMessage; actions: RowActions; colors: ChatTheme; origin: string; accessToken: string; busy: boolean; speaking: boolean; editing: boolean; onEditEnd: () => void;
+export const MessageRow = memo(function MessageRow({ message, actions, colors, origin, accessToken, busy, speaking, editing, onEditEnd, display, temporary }: {
+  message: ChatMessage; actions: RowActions; colors: ChatTheme; origin: string; accessToken: string; busy: boolean; speaking: boolean; editing: boolean; onEditEnd: () => void; display: ChatDisplay; temporary: boolean;
 }) {
   const user = message.role === 'user';
   const actionLabel = user ? '消息' : '回复';
@@ -74,14 +82,14 @@ export const MessageRow = memo(function MessageRow({ message, actions, colors, o
   const detailAnchor = useRef<View>(null);
   const menuAnchor = useRef<View>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const time = !user && !message.streaming ? generationDuration(message.latencyMS) : undefined;
+  const hasDetails = display.showModel || display.showTokens || display.showLatency || (display.showCost && Boolean(message.billingCost));
   const onRich = useCallback(() => actions.rich(message), [actions, message]);
   const onImage = actions.image;
-  const traceText = message.reasoningText || message.processTrace?.upstreamThink?.contentMarkdown;
   const mediaReply = !user && ['image', 'video'].includes(message.contentType) && message.attachmentsList.length > 0;
   const canChange = !busy && !message.streaming && Boolean(message.publicID);
-  const hasTrace = Boolean(traceText || message.processTrace?.process || message.processTrace?.tools);
+  const hasTrace = hasInlineTrace(message.processTrace, message.reasoningText, display.showTrace);
   const status = message.errorMessage || (message.status === 'interrupted' ? '生成已中断' : '');
+  const debug = messageUpstreamDebug(message);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
 
   const copy = () => void Clipboard.setStringAsync(message.content).then((success) => {
@@ -101,28 +109,30 @@ export const MessageRow = memo(function MessageRow({ message, actions, colors, o
   return (
     <View style={[styles.row, user && styles.userRow]}>
       {message.attachmentsList.length > 0 && <View style={[styles.attachments, user && styles.userAttachments]}>
-        {message.attachmentsList.map((file, index) => <AttachmentCard key={file.fileID || `${file.fileName}-${index}`} file={file} origin={origin} accessToken={accessToken} colors={colors} onPress={(frame) => actions.file(file, frame)} />)}
+        {message.attachmentsList.map((file, index) => <AttachmentCard key={file.fileID || `${file.fileName}-${index}`} file={file} origin={origin} accessToken={accessToken} colors={colors} onPress={(frame) => actions.file(file, frame, message)} />)}
       </View>}
       {user ? Boolean(message.content) && (
-        <View style={[styles.bubble, { backgroundColor: colors.bubble }]}><Text selectable style={[styles.userText, { color: colors.foreground }]}>{message.content}</Text></View>
+        <View style={[styles.bubble, { backgroundColor: colors.bubble }]}>
+          <Text selectable style={[styles.userText, { color: colors.foreground, fontSize: 15 + display.fontDelta, lineHeight: 23 + display.fontDelta }]}>{message.content}</Text>
+        </View>
       ) : <>
-        {hasTrace && (
-          <Pressable accessibilityRole="button" onPress={() => actions.trace(message)} style={styles.trace}>
-            <Text style={{ color: colors.muted, fontSize: 13 }}>{message.streaming ? message.activity || '正在思考' : '思考和工具'}</Text><ChevronDown size={14} color={colors.muted} />
-          </Pressable>
-        )}
-        {!mediaReply && <MessageMarkdown content={message.content} colors={colors} origin={origin} streaming={message.streaming} onOpenRich={onRich} onImage={onImage} />}
+        {hasTrace && <MessageTrace message={message} colors={colors} display={display} temporary={temporary} loaders={actions} onImage={onImage} assetAccess={{ origin, accessToken }} />}
+        {!mediaReply && <MessageMarkdown content={message.content} colors={colors} origin={origin}
+          streaming={message.streaming} plain={!display.markdown} fontDelta={display.fontDelta} fontFamily={display.fontFamily}
+          fontWeight={display.fontWeight} onOpenRich={onRich} onImage={onImage} />}
         {message.streaming && (!message.content || Boolean(message.activity)) && !hasTrace && (
           <View style={styles.activity}><ActivityIndicator size="small" color={colors.muted} /><Text style={{ color: colors.muted, fontSize: 13 }}>{message.activity || '正在生成'}</Text></View>
         )}
         {status && <Text selectable accessibilityRole="alert" style={{ color: colors.danger, lineHeight: 21, fontSize: 14 }}>{status}</Text>}
+        {message.errorRequestID ? <Text selectable style={{ color: colors.muted, fontSize: 12 }}>错误 ID · {message.errorRequestID}</Text> : null}
+        {debug && <View style={styles.trace}><TextButton colors={colors} label="查看上游请求详情" onPress={() => actions.debug(debug, message.errorRequestID)} /></View>}
       </>}
       {!message.streaming && <View style={[styles.actions, user && styles.userActions]}>
-        {!user && (
+        {!user && hasDetails && (
           <View ref={detailAnchor} collapsable={false}>
-            <Pressable accessible accessibilityRole="button" accessibilityLabel={`${message.platformModelName || '模型'} · 回复详情`} hitSlop={2}
-              onPress={() => show(detailAnchor.current, actions.details)} style={({ pressed }) => [styles.model, { backgroundColor: pressed ? colors.bubble : 'transparent' }]}>
-              <ModelMark icon={message.modelIcon} origin={origin} color={colors.muted} size={17} />
+            <Pressable accessible accessibilityRole="button" accessibilityLabel="回复详情" hitSlop={2}
+              onPress={() => actions.details(message, detailAnchor)} style={({ pressed }) => [styles.model, { backgroundColor: pressed ? colors.bubble : 'transparent' }]}>
+              <Sparkles size={16} color={colors.muted} strokeWidth={1.65} />
             </Pressable>
           </View>
         )}
@@ -132,7 +142,7 @@ export const MessageRow = memo(function MessageRow({ message, actions, colors, o
         <View ref={menuAnchor} collapsable={false}>
           <IconButton colors={colors} icon={MoreHorizontal} label={`更多${actionLabel}操作`} size={36} iconSize={18} onPress={() => show(menuAnchor.current, actions.menu)} />
         </View>
-        {time && <Text accessibilityLabel={`生成用时 ${time}`} numberOfLines={1} style={[styles.time, { color: colors.subtle }]}>{time}</Text>}
+        <MessageTime createdAt={message.createdAt} colors={colors} />
         {message.versionIDs.length > 1 && (
           <View style={styles.versions}>
             <IconButton colors={colors} icon={ChevronLeft} label="上一分支" size={30} iconSize={14} disabled={busy || message.versionIndex < 1} onPress={() => actions.select(message.versionIDs[message.versionIndex - 1])} />
@@ -148,6 +158,8 @@ export const MessageRow = memo(function MessageRow({ message, actions, colors, o
 function MessageEditor({ message, actions, colors, onEnd }: { message: ChatMessage; actions: RowActions; colors: ChatTheme; onEnd: () => void }) {
   const user = message.role === 'user';
   const [value, setValue] = useState(message.content);
+  const [expectedContent] = useState(message.content);
+  const [currentContent, setCurrentContent] = useState<string>();
   const [kept, setKept] = useState(message.attachmentsList);
   const [added, setAdded] = useState<ChatLocalAttachment[]>([]);
   const [pending, setPending] = useState(false);
@@ -167,8 +179,13 @@ function MessageEditor({ message, actions, colors, onEnd }: { message: ChatMessa
     setPending(true);
     setError('');
     try {
-      if (await actions.edit(message, value.trim(), kept, added, resend, controller.signal)) onEnd();
-    } catch (reason) { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : '未能保存消息'); }
+      if (await actions.edit(message, value.trim(), kept, added, resend, controller.signal, currentContent ?? expectedContent)) onEnd();
+    } catch (reason) {
+      if (controller.signal.aborted) return;
+      const current = currentEditValue(reason, 'content');
+      if (current !== undefined) setCurrentContent(current);
+      else setError(reason instanceof Error ? reason.message : '未能保存消息');
+    }
     finally { active.current = null; if (!controller.signal.aborted) setPending(false); }
   };
   const invalid = !value.trim() && !kept.length && !added.length;
@@ -191,11 +208,17 @@ function MessageEditor({ message, actions, colors, onEnd }: { message: ChatMessa
         </View>
       </>}
       {error && <Text accessibilityRole="alert" style={{ color: colors.danger, paddingHorizontal: 8 }}>{error}</Text>}
+      {currentContent !== undefined && <View style={styles.conflict}>
+        <Text accessibilityRole="alert" style={{ color: colors.danger }}>消息已在其他客户端更新。你的草稿已保留。</Text>
+        <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={styles.conflictContent}>
+          <Text selectable style={{ color: colors.foreground }}>{currentContent || '（正文为空）'}</Text>
+        </ScrollView>
+      </View>}
       <View style={[styles.editActions, styles.editFooter]}>
         {pending && <ActivityIndicator style={{ marginLeft: 8 }} color={colors.muted} />}
-        <TextButton colors={colors} label="取消" disabled={pending} onPress={onEnd} />
+        <TextButton colors={colors} label={currentContent === undefined ? '取消' : '保留当前正文'} disabled={pending} onPress={onEnd} />
         {user && <TextButton colors={colors} label="修改并重发" disabled={invalid || pending} onPress={() => void commit(true)} />}
-        <TextButton colors={colors} label="保存" primary disabled={invalid || pending} onPress={() => void commit(false)} />
+        <TextButton colors={colors} label={currentContent === undefined ? '保存' : '保存我的正文'} primary disabled={invalid || pending} onPress={() => void commit(false)} />
       </View>
     </View>
   );
@@ -214,6 +237,7 @@ const styles = StyleSheet.create({
   trace: { minHeight: 37, alignSelf: 'flex-start', flexDirection: 'row', gap: 4, alignItems: 'center' }, activity: { flexDirection: 'row', gap: 8, alignItems: 'center', minHeight: 30 },
   editor: { alignSelf: 'stretch', borderRadius: 11, borderWidth: StyleSheet.hairlineWidth, padding: 6, gap: 3 },
   editInput: { minHeight: 52, maxHeight: 240, padding: 8, fontSize: 16, lineHeight: 25, textAlignVertical: 'top' },
+  conflict: { paddingHorizontal: 8, gap: 4 }, conflictContent: { maxHeight: 120 },
   editActions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' }, editFooter: { justifyContent: 'flex-end' },
   editAttachments: { flexDirection: 'row', alignItems: 'center', gap: 5 }, editAttachment: { flexDirection: 'row', alignItems: 'center', borderRadius: 7, paddingLeft: 8, gap: 2 },
 });

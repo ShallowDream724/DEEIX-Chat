@@ -1,6 +1,7 @@
 import type { PublicModelResponse } from "@deeix/api-contract";
 import type { Ref } from "react";
 import type { ChatLocalAttachment, ChatMessageAttachment } from "../chat/runtime/types";
+import type { MobileSession } from "../session/types";
 
 export type ComposerAttachment = ChatLocalAttachment;
 export type ComposerModel = PublicModelResponse;
@@ -16,7 +17,9 @@ export interface ComposerSavedFile {
 
 export interface ChatComposerHandle {
   attachAndFocus: (attachment: ComposerAttachment) => void;
+  reuseMediaFile: (file: ComposerSavedFile, modelID: string, replace: boolean) => boolean;
   hasPendingContent: () => boolean;
+  cancelVoice: () => void;
   generationSettings: () => ComposerGenerationSettings;
 }
 
@@ -34,9 +37,11 @@ export interface ComposerSendInput extends ComposerGenerationSettings {
   attachments: ComposerAttachment[];
   attachmentDetails?: ChatMessageAttachment[];
   fileIDs: string[];
+  keepDraft?: boolean;
 }
 
 export interface ChatComposerProps {
+  billingEnabled?: boolean;
   ref?: Ref<ChatComposerHandle>;
   value: string;
   onChangeText: (value: string) => void;
@@ -55,7 +60,13 @@ export interface ChatComposerProps {
   conversationKey?: string;
   accountKey?: string;
   sessionID?: string;
+  session?: MobileSession;
   preserveDrafts?: boolean;
+  restoreDraftOnFailure?: boolean;
+  reuseModelOptions?: boolean;
+  submitWithEnter?: boolean;
+  heightPreference?: string;
+  voiceEnabled?: boolean;
   savedDraftFiles?: readonly ComposerSavedFile[];
   onSavedDraftFilesChange?: (files: ComposerSavedFile[]) => void;
 }

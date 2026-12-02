@@ -12,13 +12,16 @@ import { resolveHttpURL } from './chat-web-api';
 import { IconButton, TextButton } from './controls';
 import { useChatTheme, type ChatTheme } from './theme';
 
-export function AttachmentViewer({ attachment, session, colors, onClose, onWorkspace }: { attachment: ChatMessageAttachment; session: MobileSession; colors: ChatTheme; onClose: () => void; onWorkspace: (path: string) => void }) {
+export function AttachmentViewer({ attachment, session, colors, onClose, onWorkspace, contentPath }: {
+  attachment: ChatMessageAttachment; session: MobileSession; colors: ChatTheme; onClose: () => void;
+  onWorkspace?: (path: string) => void; contentPath?: string;
+}) {
   const insets = useSafeAreaInsets();
   const { dark } = useChatTheme();
   const name = attachment.fileName;
   const fileURL = attachment.fileURL;
   const local = fileURL?.startsWith('file:') || fileURL?.startsWith('content:') ? fileURL : undefined;
-  const filePath = attachment.fileID ? `/api/v1/files/${encodeURIComponent(attachment.fileID)}/content` : undefined;
+  const filePath = contentPath ?? (attachment.fileID ? `/api/v1/files/${encodeURIComponent(attachment.fileID)}/content` : undefined);
   const workspacePath = attachment.fileID ? `/files?file=${encodeURIComponent(attachment.fileID)}` : undefined;
   const plainText = /^(?:text\/|application\/(?:json|xml))/i.test(attachment.mimeType ?? '') || /\.(?:txt|log|md|csv|tsv|json|xml|css|py|js|ts|yaml|yml)$/i.test(name);
   const [busy, setBusy] = useState(false);
@@ -55,7 +58,7 @@ export function AttachmentViewer({ attachment, session, colors, onClose, onWorks
     try {
       const file = await fetchFile(controller.signal);
       if (kind === 'share') await shareAsync(file.uri, { mimeType: attachment.mimeType, dialogTitle: name });
-      else if ((file.size ?? 0) > 2 * 1024 * 1024) throw new Error('文件较大，请下载或在网页中查看。');
+      else if ((file.size ?? 0) > 2 * 1024 * 1024) throw new Error('文件较大，请保存到设备后查看。');
       else setText(await file.text());
     } catch (reason) { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : '无法读取附件'); }
     finally { pending.current = undefined; if (!controller.signal.aborted) setBusy(false); }
@@ -63,7 +66,7 @@ export function AttachmentViewer({ attachment, session, colors, onClose, onWorks
 
   return <Modal onRequestClose={onClose} animationType="fade" statusBarTranslucent navigationBarTranslucent>
     <View style={[styles.screen, { backgroundColor: colors.background, paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }]}>
-      <AndroidSystemBars dark={dark} />
+      <AndroidSystemBars dark={dark} backgroundColor={colors.background} />
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <Text selectable numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: 16, fontWeight: '600' }}>{name}</Text>
         <IconButton colors={colors} icon={Share2} label="分享或保存文件" disabled={busy} onPress={() => void run('share')} />
@@ -75,7 +78,7 @@ export function AttachmentViewer({ attachment, session, colors, onClose, onWorks
         {busy && <ActivityIndicator color={colors.muted} />}
         {error && <Text selectable accessibilityRole="alert" style={{ color: colors.danger, margin: 10 }}>{error}</Text>}
         {plainText && <TextButton colors={colors} label="查看文本" disabled={busy} onPress={() => void run('preview')} />}
-        {workspacePath && <TextButton colors={colors} label="在网页中预览" primary onPress={() => onWorkspace(workspacePath)} />}
+        {workspacePath && onWorkspace && <TextButton colors={colors} label="文件详情" primary onPress={() => onWorkspace(workspacePath)} />}
       </View>}
     </View>
   </Modal>;

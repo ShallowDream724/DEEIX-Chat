@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
+import com.facebook.react.bridge.ReactContext
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -18,12 +19,20 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -31,16 +40,23 @@ private const val SOURCE_LIMIT = 64L * 1024 * 1024
 private const val PIXEL_LIMIT = 64L * 1024 * 1024
 private const val WORKING_LIMIT = 256L * 1024 * 1024
 private const val JPEG_QUALITY = 90
+private const val BANK_UPLOAD_LIMIT = 20L * 1024 * 1024
 
 private class SourceNotReady : IOException("图片还未保存，请重新选择。")
 
 private class ImageJob {
-  val cancelled = AtomicBoolean(false)
+  private val cancelled = AtomicBoolean(false)
+  val upload = AtomicReference<Call?>()
   var stagedFile: File? = null
   var metadata: ImageMetadata? = null
 
   fun checkpoint() {
     if (cancelled.get()) throw IllegalStateException("图片准备已取消。")
+  }
+
+  fun cancel() {
+    cancelled.set(true)
+    upload.get()?.cancel()
   }
 
   fun release() {
@@ -55,6 +71,15 @@ class ImageInputModule : Module() {
   // Decode on one worker. The platform supplies the sampled decode and cannot
   // cancel halfway through one bitmap, so cancellation is checked at stages.
   private val permit = Semaphore(1)
+  private val bankClient by lazy {
+    OkHttpClient.Builder()
+      .followRedirects(false)
+      .followSslRedirects(false)
+      .retryOnConnectionFailure(false)
+      .callTimeout(300, TimeUnit.SECONDS)
+      .writeTimeout(300, TimeUnit.SECONDS)
+      .build()
+  }
   private val context: Context
     get() = requireNotNull(appContext.reactContext)
   private val staging: File
@@ -66,7 +91,7 @@ class ImageInputModule : Module() {
     OnCreate { staging.listFiles()?.forEach { it.delete() } }
 
     OnDestroy {
-      jobs.values.forEach { it.cancelled.set(true) }
+      jobs.values.forEach { it.cancel() }
     }
 
     AsyncFunction("inspect") Coroutine { id: String, source: String, declaredImage: Boolean ->
@@ -90,8 +115,40 @@ class ImageInputModule : Module() {
       }
     }
 
-    Function("cancel") { id: String -> jobs[id]?.cancelled?.set(true) }
+    AsyncFunction("putQuestionBankImage") Coroutine { id: String, signedUrl: String ->
+      val job = checkNotNull(jobs[id])
+      withContext(Dispatchers.IO) { putQuestionBankImage(job, signedUrl) }
+    }
+
+    AsyncFunction("captureConversationView") Coroutine { reactTag: Int, destination: String ->
+      val reactContext = requireNotNull(appContext.reactContext as? ReactContext) { "截图暂不可用，请重试。" }
+      captureConversationView(reactContext, reactTag, destination)
+    }
+
+    Function("cancel") { id: String -> jobs[id]?.cancel() }
     Function("release") { id: String -> jobs.remove(id)?.release() }
+  }
+
+  private fun putQuestionBankImage(job: ImageJob, signedUrl: String): Int {
+    val file = checkNotNull(job.stagedFile)
+    require(file.length() in 1..BANK_UPLOAD_LIMIT)
+    val url = signedUrl.toHttpUrlOrNull()
+    val host = url?.host.orEmpty()
+    val storageHost = host.endsWith(".yun.139.com") || host.endsWith(".mcloud.139.com") ||
+      host.matches(Regex("(?:[a-z0-9-]+\\.)*eos[-a-z0-9]*\\.cmecloud\\.cn"))
+    require(url != null && url.isHttps && url.port == 443 && storageHost &&
+      url.username.isEmpty() && url.password.isEmpty() && url.fragment == null && !url.query.isNullOrEmpty()) {
+      "移动云盘返回了无效的图片上传地址。"
+    }
+    val request = Request.Builder().url(url).put(file.asRequestBody("application/octet-stream".toMediaType())).build()
+    val call = bankClient.newCall(request)
+    check(job.upload.compareAndSet(null, call))
+    try {
+      job.checkpoint()
+      return call.execute().use { it.code }
+    } finally {
+      job.upload.compareAndSet(call, null)
+    }
   }
 
   private fun open(uri: Uri): InputStream = when {
