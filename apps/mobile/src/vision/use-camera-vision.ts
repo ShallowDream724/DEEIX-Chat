@@ -4,6 +4,7 @@ import { uploadComposerAttachment } from '../composer/composer-api';
 import type { ComposerSavedFile } from '../composer/composer-contract';
 import type { ChatLocalAttachment } from '../media/attachments';
 import { hasQuestionBankBinding, isQuestionBankBindingRequired, searchQuestionBank } from '../question-bank';
+import type { BankOwner } from '../question-bank/binding';
 import type { QuestionBankTiming } from '../question-bank/client';
 import { composeQuestionCrop, isQuestionCropAvailable, proposePageRegions, type QuestionCropResult } from '../question-crop';
 import { detectedProblemId, mergeDetection, orderedRegions, overlap, questionVersion, type CameraProblem, type QuestionRegion } from './camera-problems';
@@ -60,6 +61,8 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
   const [results, setResults] = useState<Record<string, QuestionResults>>({});
   const [busySolving, setBusySolving] = useState(false);
   const [bankBindingRequired, setBankBindingRequired] = useState(false);
+  // Page selection and the answer tabs can remount the binding panel within one worksheet.
+  const [promptedBankOwners] = useState(() => new WeakSet<BankOwner>());
   const [questionBankEnabled, setQuestionBankEnabled] = useState(false);
   const optionsRef = useRef(options);
   optionsRef.current = options;
@@ -553,6 +556,6 @@ export function useCameraVision(questionMode: boolean, options?: CameraVisionOpt
     return selected.map(({ id, attachment }) => ({ id, attachment, uploaded: work.current.get(id)?.upload.ready }));
   }
 
-  return { pages, problems, results, busySolving, questionBankEnabled, bankBindingRequired, addAttachments, removePages, editPage, freezeProblem, wholePage, questionByNumber,
+  return { pages, problems, results, busySolving, questionBankEnabled, bankBindingRequired, promptedBankOwners, addAttachments, removePages, editPage, freezeProblem, wholePage, questionByNumber,
     lookup, cancelLookup, requireBankBinding, resumeBankLookup: () => setBankBindingRequired(false), solve, cancelSolve, submitDetails, followUpPages, stop };
 }

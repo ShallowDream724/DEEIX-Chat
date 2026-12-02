@@ -337,7 +337,7 @@ export function CameraQuestionReview(props: Props) {
           </View>
         ) : null}
         {editingPanel ? null : showBinding && bankOwner ? <ScrollView contentContainerStyle={styles.bindingPanel}>
-          <QuestionBankBinding owner={bankOwner} openWhenRequired={vision.bankBindingRequired && !managingBinding} onUnbound={vision.requireBankBinding} onBound={() => {
+          <QuestionBankBinding owner={bankOwner} promptedOwners={vision.promptedBankOwners} openWhenRequired={vision.bankBindingRequired && !managingBinding} onUnbound={vision.requireBankBinding} onBound={() => {
             setManagingBinding(false);
             vision.resumeBankLookup();
           }} />

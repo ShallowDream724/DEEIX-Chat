@@ -5,16 +5,13 @@ import { TextButton } from '../chat/ui/controls';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { clearQuestionBankBinding, hasQuestionBankBinding, importQuestionBankBinding, importQuestionBankConfig, openQuestionBankLogin, QuestionBankImportError, type BankOwner } from './binding';
 
-type Props = { owner: BankOwner; openWhenRequired?: boolean; onBound?: () => void; onUnbound?: () => void };
-// The composer supplies one owner object per signed-in session. Cancelling the
-// browser should leave the worksheet usable until the user chooses to try again.
-const promptedOwners = new WeakSet<BankOwner>();
+type Props = { owner: BankOwner; promptedOwners: WeakSet<BankOwner>; openWhenRequired?: boolean; onBound?: () => void; onUnbound?: () => void };
 
 export function QuestionBankBinding(props: Props) {
   return <BindingSettings key={JSON.stringify([props.owner.origin, props.owner.userId])} {...props} />;
 }
 
-function BindingSettings({ owner, openWhenRequired = false, onBound, onUnbound }: Props) {
+function BindingSettings({ owner, promptedOwners, openWhenRequired = false, onBound, onUnbound }: Props) {
   const { origin, userId } = owner;
   const { colors } = useMobileTheme();
   const [bound, setBound] = useState<boolean>();
@@ -56,7 +53,7 @@ function BindingSettings({ owner, openWhenRequired = false, onBound, onUnbound }
     open();
     const listener = AppState.addEventListener('change', open);
     return () => listener.remove();
-  }, [openWhenRequired, bound, error, owner, perform]);
+  }, [openWhenRequired, bound, error, owner, promptedOwners, perform]);
 
   async function bind(source: 'file' | 'paste') {
     if (source === 'paste') {

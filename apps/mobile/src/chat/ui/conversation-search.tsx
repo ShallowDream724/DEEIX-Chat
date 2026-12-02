@@ -98,11 +98,18 @@ export function ConversationSearch({ session, colors, dark, recent, currentID, o
   const input = useRef<TextInput>(null);
   const query = value.trim().toLocaleLowerCase();
   const { page, more, retry } = useSearchPage(session.request, query);
-  const rows = !query && (!page || page.number === 1 && page.status !== 'ready') ? recent : page?.rows ?? emptyResults;
+  const searchRows = page?.rows ?? emptyResults;
+  const rows = useMemo(() => {
+    if (query) return searchRows;
+    if (!searchRows.length) return recent;
+    const recentIDs = new Set(recent.map((item) => item.publicID));
+    return [...recent, ...searchRows.filter((item) => !recentIDs.has(item.publicID))];
+  }, [query, recent, searchRows]);
   const sections = useMemo(() => dateGroups(rows), [rows]);
   const firstResult = sections[0]?.data[0]?.item;
   const failed = page?.status === 'error';
   const loading = !page || page.status === 'loading';
+  const searching = query.length > 0;
   const dismiss = () => { Keyboard.dismiss(); onClose(); };
   const choose = (item: Result) => { dismiss(); onSelect(item); };
 
@@ -148,9 +155,9 @@ export function ConversationSearch({ session, colors, dark, recent, currentID, o
               </Pressable>;
             }}
             ListEmptyComponent={<View style={styles.empty}>
-              {loading && <ActivityIndicator color={colors.muted} />}
-              <Text style={[styles.meta, { color: colors.muted }]}>{loading ? '正在搜索相关内容…' : failed ? '暂时无法加载对话' : '没有找到匹配的结果'}</Text>
-              {failed && <TextButton colors={colors} label="重试" onPress={retry} />}
+              {searching && loading && <ActivityIndicator color={colors.muted} />}
+              <Text style={[styles.meta, { color: colors.muted }]}>{!searching ? '暂无最近对话' : loading ? '正在搜索相关内容…' : failed ? '暂时无法加载对话' : '没有找到匹配的结果'}</Text>
+              {searching && failed && <TextButton colors={colors} label="重试" onPress={retry} />}
             </View>}
             ListFooterComponent={rows.length && page && page.number > 1 && (failed || loading) ? <View style={styles.more}>
               {failed ? <TextButton colors={colors} label="重新加载更多对话" onPress={retry} /> : <ActivityIndicator color={colors.muted} />}
