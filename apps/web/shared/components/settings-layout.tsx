@@ -70,6 +70,7 @@ function SettingsSectionHeader({
 type SettingsFieldRowProps = React.ComponentProps<typeof Field> & {
   title: React.ReactNode;
   description?: React.ReactNode;
+  inlineControl?: boolean;
   controlClassName?: string;
 };
 
@@ -78,17 +79,18 @@ function SettingsFieldRow({
   description,
   children,
   className,
+  inlineControl,
   controlClassName,
   ...props
 }: SettingsFieldRowProps) {
   return (
     <Field className={className} {...props}>
-      <div className="flex flex-col gap-2 md:flex-row md:items-start md:gap-4 xl:gap-6">
+      <div className={cn("flex gap-2 md:gap-4 xl:gap-6", inlineControl ? "items-center" : "flex-col md:flex-row md:items-start")}>
         <div className="min-w-0 flex-1">
           <FieldLabel>{title}</FieldLabel>
           {description ? <FieldDescription className="text-[11px]">{description}</FieldDescription> : null}
         </div>
-        <div className={cn("flex w-full min-w-0 justify-start md:w-44 md:shrink-0 md:justify-end xl:w-52", controlClassName)}>
+        <div className={cn("flex min-w-0", inlineControl ? "shrink-0 justify-end" : "w-full justify-start md:w-44 md:shrink-0 md:justify-end xl:w-52", controlClassName)}>
           {children}
         </div>
       </div>

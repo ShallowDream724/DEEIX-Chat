@@ -105,6 +105,7 @@ export function BillingToolsSection({ billingConfig, setBillingConfig, loading }
           <SettingsFieldRow
             title={t("toolPricing.nativeToolBilling")}
             description={t("toolPricing.nativeToolBillingDescription")}
+            inlineControl
           >
             <Switch
               checked={nativeToolBillingEnabled}

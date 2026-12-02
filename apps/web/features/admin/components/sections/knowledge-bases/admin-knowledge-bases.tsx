@@ -79,7 +79,7 @@ export function AdminKnowledgeBasesPage() {
           <SettingsFieldRow
             title={t("featureToggle.label")}
             description={t("featureToggle.description")}
-            controlClassName="items-end"
+            inlineControl
           >
             <Switch
               checked={featureEnabled ?? true}

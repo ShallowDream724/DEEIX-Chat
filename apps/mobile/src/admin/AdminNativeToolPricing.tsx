@@ -111,7 +111,7 @@ export function AdminNativeToolPricing({ session, config, onSaved }: { session: 
     </Pressable>}
     actions={changed && <AdminConfigButton label={action.busy ? t('保存中', 'Saving…') : t('保存', 'Save')} primary icon={Save}
       disabled={invalid || action.busy} onPress={save} />}>
-    <AdminConfigField label={label}
+    <AdminConfigField label={label} inlineControl
       detail={t('开启后，管理员启用的官方原生工具会按下方价格计入账单；自用模式仍只记录用量。', 'When enabled, administrator-enabled official native tools are billed using the prices below. Self-use mode still records usage only.')}
       control={<AdminConfigSwitch label={label} value={enabled} onChange={setEnabledDraft} disabled={action.busy} />} />
     {enabled && <ScrollView horizontal showsHorizontalScrollIndicator keyboardShouldPersistTaps="handled">

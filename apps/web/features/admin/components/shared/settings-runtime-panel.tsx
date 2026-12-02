@@ -515,7 +515,7 @@ export function SettingsFieldEditor({
     <SettingsFieldFrame animateLayout={animateLayout}>
       <Field>
         <div className="min-w-0 space-y-2">
-          <div className="flex min-w-0 flex-col gap-2 md:flex-row md:items-start md:gap-4 xl:gap-6">
+          <div className={cn("flex min-w-0 gap-2 md:gap-4 xl:gap-6", field.type === "bool" ? "items-center" : "flex-col md:flex-row md:items-start")}>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <FieldLabel htmlFor={field.id}>{field.label}</FieldLabel>
@@ -525,11 +525,9 @@ export function SettingsFieldEditor({
               {field.description ? <FieldDescription className="text-[11px]">{field.description}</FieldDescription> : null}
             </div>
 
-            <div className="w-full min-w-0 md:w-44 md:shrink-0 xl:w-52">
+            <div className={cn("min-w-0", field.type === "bool" ? "shrink-0" : "w-full md:w-44 md:shrink-0 xl:w-52")}>
               {field.type === "bool" ? (
-                <div className="flex items-end justify-start md:justify-end">
-                  <Switch id={field.id} checked={value === "true"} onCheckedChange={(checked) => onChange?.(checked ? "true" : "false")} disabled={disabled} />
-                </div>
+                <Switch id={field.id} checked={value === "true"} onCheckedChange={(checked) => onChange?.(checked ? "true" : "false")} disabled={disabled} />
               ) : field.type === "multi-check" ? (
                 <MultiCheckField field={field} value={value} disabled={disabled} onChange={onChange} />
               ) : field.type === "tabs" ? (

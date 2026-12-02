@@ -207,6 +207,7 @@ function ConfigEditor({ session, section, slots, onNavigate, hasImageAttachmentT
   const dirtyFields = fields.filter((field) => draft[field.id] && !isLocked(field.id));
   const providers = paymentProviders(liveValue('billing.payment_providers'));
   const stripeWebhook = `${session.origin}/api/v1/billing/payments/stripe/webhook`;
+  const webhookLabel = t('Webhook 回调地址', 'Webhook endpoint');
   const hasSpeechKey = (role: 'asr' | 'tts') => {
     const key = `speech.deepseek_${role}_api_key`;
     return !draft[key]?.clear && (Boolean(liveValue(key).trim()) || fields.some((field) => field.id === key && field.configured));
@@ -328,7 +329,7 @@ function ConfigEditor({ session, section, slots, onNavigate, hasImageAttachmentT
         {currentFields.filter((field) => field.id === 'billing.payment_providers').map((field) => <Fragment key={field.id}>
           <AdminConfigField label={t(...field.label)} detail={field.detail && t(...field.detail)} control={<AdminConfigTabs label={t(...field.label)}
             options={[{ value: 'stripe', label: 'Stripe' }, { value: 'epay', label: 'EPay' }]} value={paymentTab} onChange={setPaymentTab} />} />
-          <AdminConfigField label={paymentTab === 'stripe' ? t('启用 Stripe', 'Enable Stripe') : t('启用易支付', 'Enable EPay')}
+          <AdminConfigField inlineControl label={paymentTab === 'stripe' ? t('启用 Stripe', 'Enable Stripe') : t('启用易支付', 'Enable EPay')}
             detail={paymentTab === 'stripe' ? t('启用后用户可使用 Stripe 收银台。', 'When enabled, users can use Stripe Checkout.')
               : t('启用后用户可选择易支付支持的具体支付方式。', 'When enabled, users can choose an EPay payment method.')}
             control={<AdminConfigSwitch small label={paymentTab === 'stripe' ? t('启用 Stripe', 'Enable Stripe') : t('启用易支付', 'Enable EPay')}
@@ -338,11 +339,11 @@ function ConfigEditor({ session, section, slots, onNavigate, hasImageAttachmentT
               }} />} />
         </Fragment>)}
         {providers.includes(paymentTab) && <>
-          {paymentTab === 'stripe' && <AdminConfigField label="Webhook Endpoint"
+          {paymentTab === 'stripe' && <AdminConfigField label={webhookLabel}
             detail={t('请在 Stripe Dashboard 添加此回调地址。', 'Add this endpoint in the Stripe Dashboard.')}
             control={<View style={styles.clipboard}><View style={styles.webhookValue}>
-              <AdminConfigInput label="Webhook Endpoint" editable={false} value={stripeWebhook} />
-            </View><AdminConfigButton label={t('复制', 'Copy')} icon={Copy} onPress={() => {
+              <AdminConfigInput label={webhookLabel} readOnly value={stripeWebhook} />
+            </View><AdminConfigButton label={t('复制回调地址', 'Copy webhook endpoint')} icon={Copy} iconOnly onPress={() => {
               void setStringAsync(stripeWebhook).then(() => toast.show(t('已复制', 'Copied')),
                 () => toast.show(t('复制失败', 'Copy failed')));
             }} /></View>} />}
@@ -350,8 +351,8 @@ function ConfigEditor({ session, section, slots, onNavigate, hasImageAttachmentT
         </>}
       </AdminConfigList> : <AdminConfigList>
         {id === 'speech-pricing' && liveValue('speech.input_provider') === 'browser' &&
-          <AdminConfigField label={t('语音输入收费', 'Charge for voice input')}
-            detail={t('浏览器语音输入免费。', 'Browser voice input is free.')}
+          <AdminConfigField inlineControl label={t('语音输入收费', 'Charge for voice input')}
+            detail={t('系统语音识别免费。', 'System speech recognition is free.')}
             control={<AdminConfigHint>{t('免费', 'Free')}</AdminConfigHint>} />}
         {id === 'mcp-image' && <AdminConfigHint>{t('适用于已启用图片附件处理的 MCP 工具。设置为 0 表示不限制。', 'Applies to MCP tools with image attachment processing enabled. Set to 0 for no limit.')}</AdminConfigHint>}
         {groupsOfFields.map((group) => group.inset ? <AdminConfigList key={group.key} inset>{group.fields.map(renderField)}</AdminConfigList>
@@ -418,7 +419,7 @@ function ConfigFieldControl({ field, value, clear, disabled, dirty, models, mode
   }
 
   if (readOnlyFields.has(field.id)) return <AdminConfigField {...relative} control={<AdminConfigHint>{value || t('尚未生成', 'Not generated yet')}</AdminConfigHint>} />;
-  if (field.valueType === 'bool') return <AdminConfigField {...relative} control={<AdminConfigSwitch label={label} disabled={disabled}
+  if (field.valueType === 'bool') return <AdminConfigField {...relative} inlineControl control={<AdminConfigSwitch label={label} disabled={disabled}
     value={checkedValue(value)} onChange={(next) => onChange(String(next))} />} />;
 
   const modelDefault = modelDefaults[field.id];
@@ -456,8 +457,8 @@ function ConfigFieldControl({ field, value, clear, disabled, dirty, models, mode
     dirty={dirty} suffix={valueUnit} zeroLabel={zeroLabel} placeholder={placeholder} multiline={multiline} maxLength={field.id === 'speech.mimo_style' ? 500 : undefined}
     style={json && !payment ? styles.jsonInput : payment ? styles.monospace : undefined}
     autoCapitalize="none" autoCorrect={false}
-    keyboardType={numeric ? (decimalFields.has(field.id) || megabyteFields.has(field.id) ? 'decimal-pad' : 'numbers-and-punctuation') : 'default'}
-    right={field.id.startsWith('billing.')} onChangeText={(next) => onChange(next)} />}>
+    keyboardType={numeric ? (decimalFields.has(field.id) || megabyteFields.has(field.id) ? 'decimal-pad' : 'numeric') : 'default'}
+    right={field.id.startsWith('billing.') || undefined} onChangeText={(next) => onChange(next)} />}>
     {payment && !disabled && <AdminConfigButton ghost label={t('编辑支付方式', 'Edit payment methods')} onPress={() => setPaymentEditor(true)} />}
     {paymentEditor && methods && <AdminEPayEditor label={label} initial={methods} onApply={onChange} onClose={() => setPaymentEditor(false)} />}
     {paymentEditor && !methods && <View style={styles.actions}>

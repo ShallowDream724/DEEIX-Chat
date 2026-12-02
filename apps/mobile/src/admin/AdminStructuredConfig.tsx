@@ -1,12 +1,13 @@
 import type { UpstreamListResponseDoc } from '@deeix/api-contract';
-import { useCallback, useEffect, useState } from 'react';
+import { Plus, Trash2 } from 'lucide-react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { View } from 'react-native';
 
 import type { SessionHost } from '../session/host';
 import { settingRequest, useSettingsResource } from '../settings/api';
-import {
-  ResourceState, SettingActions, SettingButton, SettingGroup, SettingInput, SettingNote, useSettingsText,
-} from '../settings/controls';
-import { AdminConfigDialog, AdminConfigField, AdminConfigHint, AdminConfigInput, AdminConfigList, AdminConfigSelect } from './AdminConfigLayout';
+import { ResourceState, useSettingsText } from '../settings/controls';
+import { AdminConfigButton, AdminConfigDialog, AdminConfigField, AdminConfigHint, AdminConfigInput, AdminConfigList, AdminConfigSelect } from './AdminConfigLayout';
+import { AdminAction } from './AdminPageControls';
 import type { ConfigField, Localized } from './config-schema';
 
 type LimitField = readonly [key: string, unit: 'count' | 'mb' | 'pages', ...label: Localized];
@@ -184,34 +185,35 @@ export function AdminInputLimitsEditor({ session, field, value, disabled, onChan
 
 export function AdminEPayEditor({ label, initial, onApply, onClose }: EditorProps<EPayMethod[]>) {
   const t = useSettingsText();
-  const [methods, setMethods] = useState(initial);
+  const [methods, setMethods] = useState(() => initial.map((method, id) => ({ ...method, id })));
+  const nextID = useRef(initial.length);
   const normalized = methods.map(({ name, type }) => ({ name: name.trim(), type: type.trim() }));
   const valid = normalized.length > 0 && normalized.length <= 10 && normalized.every(({ name, type }) =>
     !!name && /^[a-zA-Z0-9_-]{1,32}$/.test(type),
   ) && new Set(normalized.map(({ type }) => type)).size === normalized.length;
+  const nameLabel = t('显示名称', 'Display name');
+  const typeLabel = t('平台支付类型', 'Provider payment type');
 
   return <AdminConfigDialog title={label} onClose={onClose} actions={<>
-    <SettingButton label={t('取消', 'Cancel')} onPress={onClose} />
-    <SettingButton label={t('应用修改', 'Apply changes')} primary disabled={!valid} onPress={() => {
+    <AdminConfigButton label={t('取消', 'Cancel')} ghost onPress={onClose} />
+    <AdminConfigButton label={t('应用修改', 'Apply changes')} primary disabled={!valid} onPress={() => {
       if (JSON.stringify(normalized) !== JSON.stringify(initial)) onApply(JSON.stringify(normalized));
       onClose();
     }} />
   </>}>
-    {methods.map((method, index) => <SettingGroup key={index} title={method.name || t('支付方式', 'Payment method')}>
-      <SettingInput label={t('显示名称', 'Display name')} value={method.name} onChangeText={(name) => {
-        setMethods((current) => current.map((item, position) => position === index ? { ...item, name } : item));
-      }} />
-      <SettingInput label={t('平台支付类型', 'Provider payment type')} value={method.type} autoCapitalize="none" autoCorrect={false}
-        onChangeText={(type) => setMethods((current) => current.map((item, position) => position === index ? { ...item, type } : item))} />
-      <SettingButton label={t('移除此方式', 'Remove payment method')} danger onPress={() => {
-        setMethods((current) => current.filter((_, position) => position !== index));
-      }} />
-    </SettingGroup>)}
-    {!valid && <SettingNote error>{t('请填写显示名称与不同的平台支付类型。类型可使用字母、数字、下划线和连字符。', 'Enter a display name and unique provider type for each method. Types support letters, numbers, underscores, and hyphens.')}</SettingNote>}
-    <SettingActions>
-      <SettingButton label={t('添加支付方式', 'Add payment method')} disabled={methods.length >= 10} onPress={() => {
-        setMethods((current) => [...current, { name: '', type: '' }]);
-      }} />
-    </SettingActions>
+    {methods.map(({ id, name, type }) => <AdminConfigList key={id} inset>
+      <AdminConfigField label={nameLabel} control={<AdminConfigInput label={nameLabel} value={name} onChangeText={(value) => {
+        setMethods((current) => current.map((item) => item.id === id ? { ...item, name: value } : item));
+      }} />} />
+      <AdminConfigField label={typeLabel} control={<AdminConfigInput label={typeLabel} value={type} autoCapitalize="none" autoCorrect={false}
+        onChangeText={(value) => setMethods((current) => current.map((item) => item.id === id ? { ...item, type: value } : item))} />} />
+      <View style={{ alignItems: 'flex-start' }}><AdminAction label={t('移除此方式', 'Remove payment method')} icon={Trash2} danger
+        onPress={() => setMethods((current) => current.filter((item) => item.id !== id))} /></View>
+    </AdminConfigList>)}
+    {!valid && <AdminConfigHint error>{t('请填写显示名称与不同的平台支付类型。类型可使用字母、数字、下划线和连字符。', 'Enter a display name and unique provider type for each method. Types support letters, numbers, underscores, and hyphens.')}</AdminConfigHint>}
+    <AdminConfigButton label={t('添加支付方式', 'Add payment method')} icon={Plus} disabled={methods.length >= 10} onPress={() => {
+      const id = nextID.current++;
+      setMethods((current) => [...current, { id, name: '', type: '' }]);
+    }} />
   </AdminConfigDialog>;
 }
