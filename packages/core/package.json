@@ -6,6 +6,7 @@
   "description": "Platform-agnostic client logic shared by web, desktop and mobile. No React, no DOM, no React Native.",
   "types": "./src/index.ts",
   "exports": {
+    "./auth/provider-icons": "./src/auth/provider-icons.ts",
     "./type-guards": "./src/type-guards.ts",
     "./billing/*": "./src/billing/*.ts",
     ".": {

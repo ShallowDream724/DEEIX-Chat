@@ -24,6 +24,7 @@ import {
 	verifyOrigin,
 } from "./host";
 import { providerLogin } from "./oauth";
+import { ProviderButton } from "./ProviderButton";
 import { useMobileTheme } from "../theme/mobile-theme";
 
 type Mode = "login" | "register" | "reset" | "domain";
@@ -458,7 +459,7 @@ export function LoginScreen({ host, onOrigin, initialError = "" }: Props) {
 									action("忘记密码", () => changeMode("reset"))}
 							</View>
 						)}
-						{mode !== "domain" &&
+						{(mode === "login" || mode === "register") &&
 							!challenge &&
 							options?.providerAuthBridge?.enabled &&
 							options.providers
@@ -466,9 +467,11 @@ export function LoginScreen({ host, onOrigin, initialError = "" }: Props) {
 									mode === "register" ? p.registrationEnabled : p.loginEnabled,
 								)
 								.map((provider) => (
-									<Pressable
+									<ProviderButton
 										key={provider.publicID}
-										accessibilityRole="button"
+										origin={host.origin}
+										provider={provider}
+										register={mode === "register"}
 										disabled={busy}
 										onPress={() =>
 											run(async () =>
@@ -481,14 +484,7 @@ export function LoginScreen({ host, onOrigin, initialError = "" }: Props) {
 												),
 											)
 										}
-										style={[styles.provider, { borderColor: line }]}
-									>
-										<Text style={{ fontSize: 15, color: ink }}>
-											{"使用 " +
-												provider.name +
-												(mode === "register" ? " 注册" : " 登录")}
-										</Text>
-									</Pressable>
+									/>
 								))}
 						{error &&
 							(!options || initialError) &&
@@ -557,14 +553,6 @@ const styles = StyleSheet.create({
 	},
 	primaryText: { fontSize: 16, fontWeight: "600" },
 	secondary: { flexDirection: "row", justifyContent: "space-between" },
-	provider: {
-		minHeight: 44,
-		borderRadius: 10,
-		borderWidth: 1,
-		alignItems: "center",
-		justifyContent: "center",
-		marginTop: 8,
-	},
 	link: { minHeight: 44, justifyContent: "center", paddingHorizontal: 6 },
 	bottom: { alignItems: "flex-end", paddingRight: 17, paddingBottom: 3 },
 	feedback: { fontSize: 14, lineHeight: 20, marginBottom: 8 },
