@@ -1,7 +1,9 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 const web = readFileSync(new URL("../../../web/app/globals.css", import.meta.url), "utf8");
+const appearances = readFileSync(new URL("../../../web/features/settings/components/sections/general/general-appearance.tsx", import.meta.url), "utf8");
 const target = new URL("./web-palette.ts", import.meta.url);
+const previewTarget = new URL("./web-preview-palette.ts", import.meta.url);
 const presets = ["default", ...Array.from(web.matchAll(/^:root\[data-theme="([^"]+)"\] \{/gm), ([, name]) => name)];
 const tokens = {
   background: "background",
@@ -12,7 +14,17 @@ const tokens = {
   input: "input",
   bubble: "secondary",
   accent: "primary",
+  primaryForeground: "primary-foreground",
   danger: "destructive",
+  dangerForeground: "destructive-foreground",
+  controlAccent: "accent",
+  focusRing: "ring",
+  chart1: "chart-1",
+  chart2: "chart-2",
+  mutedSurface: "muted",
+  sidebarForeground: "sidebar-foreground",
+  sidebarAccent: "sidebar-accent",
+  sidebarAccentForeground: "sidebar-accent-foreground",
 };
 
 function toHex(lightness, chroma, hue) {
@@ -51,8 +63,29 @@ const entries = presets.map((preset) => {
   return `  ${preset}: {\n    light: { ${colorsFor(`:root${attribute}`)} },\n    dark: { ${colorsFor(`.dark${attribute}`)} },\n  },`;
 });
 const generated = `// Generated from apps/web/app/globals.css by extract-web-palette.mjs.\nexport const webPalette = {\n${entries.join("\n")}\n} as const;\n`;
+const basicPreviews = appearances.slice(appearances.indexOf("const THEME_PREVIEW_PALETTES"), appearances.indexOf("const THEME_PRESET_PREVIEWS"));
+const additionalPreviews = appearances.slice(appearances.indexOf("const THEME_PRESET_PREVIEWS"), appearances.indexOf("const FONT_SIZE_OPTIONS"));
+const previewTokens = ["background", "sidebar", "surface", "surfaceBorder", "textStrong", "accent"];
+const previewEntries = presets.map((preset) => {
+  const start = additionalPreviews.indexOf(`value: "${preset}"`);
+  if (start < 0) throw new Error(`Missing Web preview ${preset}`);
+  const definition = preset === "default" ? basicPreviews : additionalPreviews.slice(start, additionalPreviews.indexOf("\n  },", start));
+  const modes = ["light", "dark"].map((mode) => {
+    const block = new RegExp(`\\b${mode}: \\{([^}]+)\\}`).exec(definition)?.[1] ?? "";
+    const tokens = previewTokens.map((token) => {
+      const match = new RegExp(`\\b${token}: "oklch\\(([-\\d.%]+) ([-\\d.]+) ([-\\d.]+)\\)"`).exec(block);
+      if (!match) throw new Error(`Missing Web preview colour ${token} for ${preset} ${mode}`);
+      return `${token}: "${toHex(match[1], match[2], match[3])}"`;
+    }).join(", ");
+    return `    ${mode}: { ${tokens} },`;
+  });
+  return `  ${preset}: {\n${modes.join("\n")}\n  },`;
+});
+const generatedPreviews = `// Generated from the Web settings appearance previews by extract-web-palette.mjs.\nexport const webPreviewPalette = {\n${previewEntries.join("\n")}\n} as const;\n`;
 if (process.argv.includes("--check")) {
   if (readFileSync(target, "utf8").replaceAll("\r\n", "\n") !== generated) throw new Error("Mobile theme colors differ from the Web presets. Rerun extract-web-palette.mjs.");
+  if (readFileSync(previewTarget, "utf8").replaceAll("\r\n", "\n") !== generatedPreviews) throw new Error("Mobile theme preview colors differ from the Web presets. Rerun extract-web-palette.mjs.");
 } else {
   writeFileSync(target, generated);
+  writeFileSync(previewTarget, generatedPreviews);
 }

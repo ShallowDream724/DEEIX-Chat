@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorSpace
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
@@ -40,6 +41,7 @@ private const val SOURCE_LIMIT = 64L * 1024 * 1024
 private const val PIXEL_LIMIT = 64L * 1024 * 1024
 private const val WORKING_LIMIT = 256L * 1024 * 1024
 private const val JPEG_QUALITY = 90
+private const val THUMBNAIL_BYTES = 512L * 1024
 private const val BANK_UPLOAD_LIMIT = 20L * 1024 * 1024
 
 private class SourceNotReady : IOException("图片还未保存，请重新选择。")
@@ -115,6 +117,19 @@ class ImageInputModule : Module() {
       }
     }
 
+    AsyncFunction("thumbnail") Coroutine { id: String, source: String, destination: String, dimension: Int ->
+      val job = ImageJob()
+      check(jobs.putIfAbsent(id, job) == null)
+      try {
+        withContext(Dispatchers.IO) {
+          permit.withPermit { createThumbnail(job, Uri.parse(source), Uri.parse(destination), dimension) }
+        }
+      } finally {
+        jobs.remove(id, job)
+        job.release()
+      }
+    }
+
     AsyncFunction("putQuestionBankImage") Coroutine { id: String, signedUrl: String ->
       val job = checkNotNull(jobs[id])
       withContext(Dispatchers.IO) { putQuestionBankImage(job, signedUrl) }
@@ -127,6 +142,47 @@ class ImageInputModule : Module() {
 
     Function("cancel") { id: String -> jobs[id]?.cancel() }
     Function("release") { id: String -> jobs.remove(id)?.release() }
+  }
+
+  private fun createThumbnail(job: ImageJob, source: Uri, destination: Uri, dimension: Int) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) throw UnsupportedOperationException("设备不支持图片缩略图。")
+    require(dimension in 1..768)
+    require(destination.scheme == "file" && destination.authority.isNullOrEmpty())
+    val output = File(requireNotNull(destination.path)).canonicalFile
+    require(output.path.startsWith(context.cacheDir.canonicalPath + File.separator))
+    val input = when {
+      source.scheme == "content" -> ImageDecoder.createSource(context.contentResolver, source)
+      source.scheme == "file" && source.authority.isNullOrEmpty() -> ImageDecoder.createSource(File(requireNotNull(source.path)))
+      else -> throw IllegalArgumentException("无法读取图片。")
+    }
+    job.checkpoint()
+    val bitmap = ImageDecoder.decodeBitmap(input) { decoder, info, _ ->
+      job.checkpoint()
+      val width = info.size.width
+      val height = info.size.height
+      require(width > 0 && height > 0 && width.toLong() * height <= PIXEL_LIMIT) { "图片超过设备的安全解码范围。" }
+      val ratio = minOf(1.0, dimension.toDouble() / maxOf(width, height))
+      decoder.setTargetSize(maxOf(1, (width * ratio).roundToInt()), maxOf(1, (height * ratio).roundToInt()))
+      decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+      decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+    }
+    try {
+      val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP
+      for (quality in listOf(82, 68)) {
+        job.checkpoint()
+        output.outputStream().buffered().use { stream ->
+          check(bitmap.compress(format, quality, stream)) { "无法导出图片缩略图。" }
+        }
+        job.checkpoint()
+        if (output.length() in 1..THUMBNAIL_BYTES) return
+      }
+      throw IllegalArgumentException("图片缩略图超过允许的大小。")
+    } catch (failure: Throwable) {
+      output.delete()
+      throw failure
+    } finally {
+      bitmap.recycle()
+    }
   }
 
   private fun putQuestionBankImage(job: ImageJob, signedUrl: String): Int {

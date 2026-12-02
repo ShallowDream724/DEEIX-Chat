@@ -1,5 +1,5 @@
 import type { MessageResponse } from "@deeix/api-contract";
-import { isRecord, readFiniteNumber, readString } from "@deeix/core/type-guards";
+import { isRecord, readString } from "@deeix/core/type-guards";
 import type { ChatLocalAttachment, ChatMessage, ChatMessageAttachment } from "./types";
 
 export type BranchSelections = ReadonlyMap<string, string>;
@@ -14,29 +14,42 @@ export function attachmentFromLocal(attachment: ChatLocalAttachment): ChatMessag
   };
 }
 
-function parseAttachments(source: string): ChatMessageAttachment[] {
-  if (!source) return [];
-  try {
-    const entries: unknown = JSON.parse(source);
-    if (!Array.isArray(entries)) return [];
-    return entries.flatMap((entry) => {
-      if (!isRecord(entry)) return [];
-      const fileName = readString(entry, "file_name");
-      if (!fileName) return [];
-      const duration = Number(entry.duration_seconds);
-      return [{
-        fileID: readString(entry, "file_id"),
-        fileName,
-        mimeType: readString(entry, "detected_mime") || readString(entry, "mime_type"),
-        fileKind: entry.kind === "image" ? "image" as const : "file" as const,
-        fileURL: readString(entry, "file_url"),
-        sizeBytes: readFiniteNumber(entry, "file_size"),
-        durationSeconds: Number.isFinite(duration) && duration > 0 ? Math.ceil(duration) : undefined,
-      }];
-    });
-  } catch {
-    return [];
+function positiveNumber(value: unknown) {
+  const number = typeof value === "string" || typeof value === "number" ? Number(value) : NaN;
+  return Number.isFinite(number) && number > 0 ? number : undefined;
+}
+
+function parseAttachments(source: unknown): ChatMessageAttachment[] {
+  let entries = source;
+  if (typeof source === "string" && source) {
+    try { entries = JSON.parse(source); }
+    catch { return []; }
   }
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((entry) => {
+    if (!isRecord(entry)) return [];
+    const field = (...keys: string[]) => keys.map((key) => readString(entry, key)?.trim()).find(Boolean);
+    const fileID = field("file_id", "fileID", "fileId");
+    const fileURL = field("file_url", "fileURL", "fileUrl", "url");
+    const detected = field("detected_mime", "detectedMime");
+    const declared = field("mime_type", "mimeType");
+    const mimeType = detected && !/^application\/octet-stream(?:;|$)/i.test(detected) ? detected : declared || detected;
+    const fileKind = field("kind", "file_kind", "fileKind")?.toLowerCase();
+    const category = field("file_category", "fileCategory")?.toLowerCase();
+    const image = fileKind === "image" || category === "image" || /^image\//i.test(mimeType ?? "");
+    const name = field("file_name", "fileName", "name");
+    if (!fileID && !fileURL && !name) return [];
+    const duration = positiveNumber(entry.duration_seconds ?? entry.durationSeconds);
+    return [{
+      fileID,
+      fileName: name || (image ? "图片" : "附件"),
+      mimeType,
+      fileKind: image ? "image" as const : "file" as const,
+      fileURL,
+      sizeBytes: positiveNumber(entry.file_size ?? entry.size_bytes ?? entry.sizeBytes ?? entry.fileSize),
+      durationSeconds: duration ? Math.ceil(duration) : undefined,
+    }];
+  });
 }
 
 export function chatMessage(message: MessageResponse): ChatMessage {

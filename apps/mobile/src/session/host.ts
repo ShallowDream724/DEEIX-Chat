@@ -292,6 +292,9 @@ export class SessionHost implements MobileSession {
 			if (/^\/api\/v1\/admin\/(?:permission-groups|settings|users)(?:[/?]|$)/.test(path)) {
 				invalidateSessionReads(this, ["providerAccess"]);
 			}
+			if (/^\/api\/v1\/admin\/settings(?:[/?]|$)/.test(path)) {
+				invalidateSessionReads(this, ["featurePolicy"]);
+			}
 		}
 		return response;
 	};

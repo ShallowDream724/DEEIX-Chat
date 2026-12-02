@@ -1,7 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
 import { requireOptionalNativeModule } from 'expo';
 import type { File } from 'expo-file-system';
-import { Camera, Check, Copy, Download, MousePointerClick, Share2 } from 'lucide-react-native';
+import { Camera, Copy, Download, MousePointerClick, Share2, X } from 'lucide-react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, findNodeHandle, Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { loadPicture } from '../../pictures/picture-file';
@@ -10,12 +10,12 @@ import type { MobileSession } from '../../session/types';
 import { createSessionCacheFile, discardSessionCacheFile } from '../../workspace/session-cache';
 import type { ChatMessage } from '../runtime/types';
 import { outputFileName, saveConversationFile, shareConversationFile } from './conversation-output';
-import { MenuRow, Panel, TextButton } from './controls';
+import { IconButton, MenuRow, Panel, TextButton } from './controls';
 import { MessageMarkdown } from './message-markdown';
 import { isImageAttachment } from './message-row';
 import type { ChatTheme } from './theme';
 
-const maxMessages = 100;
+export const maxScreenshotMessages = 100;
 const maxEmbeddedImageBytes = 6 * 1024 * 1024;
 const acceptedImages = /^image\/(?:png|jpeg|webp|gif|avif)$/i;
 const clock = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
@@ -84,66 +84,55 @@ async function screenshotMessages(messages: readonly ChatMessage[], session: Mob
   return rendered;
 }
 
-function eligibleMessages(messages: readonly ChatMessage[]) {
-  return messages.filter((message) => !message.streaming && (message.role === 'user' || message.role === 'assistant') && Boolean(message.publicID));
+export function isScreenshotMessage(message: ChatMessage) {
+  return !message.streaming && message.status !== 'pending' && (message.role === 'user' || message.role === 'assistant') && Boolean(message.publicID);
 }
 
-export function ConversationScreenshot({ mode, messages, title, session, colors, temporary, hasEarlier, loadingEarlier, onLoadEarlier, onClose }: {
-  mode: ScreenshotMode; messages: readonly ChatMessage[]; title: string; session: MobileSession; colors: ChatTheme; temporary: boolean;
-  hasEarlier: boolean; loadingEarlier: boolean; onLoadEarlier: () => void; onClose: () => void;
+export function LatestConversationScreenshot({ messages, title, session, colors, temporary, hasEarlier, earlierCursor, loadingEarlier, onLoadEarlier, onClose }: {
+  messages: readonly ChatMessage[]; title: string; session: MobileSession; colors: ChatTheme; temporary: boolean;
+  hasEarlier: boolean; earlierCursor?: number; loadingEarlier: boolean; onLoadEarlier: () => void; onClose: () => void;
 }) {
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [capture, setCapture] = useState<ChatMessage[] | null>(null);
   const requestedBoundary = useRef<number | undefined>(undefined);
-  const available = useMemo(() => eligibleMessages(messages), [messages]);
+  const available = useMemo(() => messages.filter(isScreenshotMessage), [messages]);
   useEffect(() => {
-    if (mode !== 'latest' || capture || loadingEarlier) return;
-    const boundary = available[0]?.id ?? 0;
-    if (hasEarlier && available.length < maxMessages && requestedBoundary.current !== boundary) {
-      requestedBoundary.current = boundary;
+    if (capture || loadingEarlier) return;
+    if (hasEarlier && earlierCursor !== undefined && available.length < maxScreenshotMessages && requestedBoundary.current !== earlierCursor) {
+      requestedBoundary.current = earlierCursor;
       onLoadEarlier();
     } else {
-      setCapture(available.slice(-maxMessages));
+      setCapture(available.slice(-maxScreenshotMessages));
     }
-  }, [available, capture, hasEarlier, loadingEarlier, mode, onLoadEarlier]);
+  }, [available, capture, earlierCursor, hasEarlier, loadingEarlier, onLoadEarlier]);
   if (capture) return <ScreenshotPreview messages={capture} title={title} session={session} colors={colors} temporary={temporary}
-    onClose={onClose} onBack={mode === 'select' ? () => setCapture(null) : undefined} />;
-  if (mode === 'latest') return <Panel title="对话截图" colors={colors} onClose={onClose}>
+    onClose={onClose} />;
+  return <Panel title="对话截图" colors={colors} onClose={onClose}>
     <ActivityIndicator accessibilityLabel="正在加载消息" style={styles.activity} color={colors.muted} />
   </Panel>;
+}
 
-  function toggle(id: string) {
-    setSelected((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else if (next.size < maxMessages) next.add(id);
-      return next;
-    });
-  }
-  const selectedMessages = available.filter((message) => selected.has(message.publicID));
-  return <Panel title="选择消息截图" colors={colors} onClose={onClose}>
-    <View style={styles.buttons}>
-      <TextButton label={available.length > maxMessages ? '选择最近 100 条' : '全选'} colors={colors}
-        disabled={!available.length} onPress={() => setSelected(new Set(available.slice(-maxMessages).map((message) => message.publicID)))} />
-      <TextButton label="清空" colors={colors} disabled={!selected.size} onPress={() => setSelected(new Set())} />
-      <TextButton label={`生成截图 (${selectedMessages.length})`} colors={colors} primary
-        disabled={!selectedMessages.length} onPress={() => setCapture(selectedMessages)} />
+export function ScreenshotSelectionBar({ selected, total, colors, onSelectAll, onClear, onCapture, onExit }: {
+  selected: number; total: number; colors: ChatTheme; onSelectAll: () => void; onClear: () => void; onCapture: () => void; onExit: () => void;
+}) {
+  const selectable = Math.min(total, maxScreenshotMessages);
+  const full = selectable > 0 && selected >= selectable;
+  return <View style={[styles.selection, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+    <View style={styles.selectionSummary}>
+      <Text style={[styles.selectionTitle, { color: colors.foreground }]}>选择消息截图</Text>
+      <Text accessibilityLiveRegion="polite" style={[styles.selectionCount, { color: colors.muted }]}>{selected}/{selectable}</Text>
     </View>
-    {hasEarlier && <TextButton label={loadingEarlier ? '正在加载' : '加载更早消息'} disabled={loadingEarlier} colors={colors} onPress={onLoadEarlier} />}
-    {available.map((message) => {
-      const checked = selected.has(message.publicID);
-      const content = message.contentType === 'text' ? message.content : message.attachmentsList.map((file) => file.fileName).join('、');
-      const label = `${message.role === 'user' ? '你' : '助手'} · ${content?.trim().replace(/\s+/g, ' ').slice(0, 96) || message.errorMessage || '附件'}`;
-      return <MenuRow key={message.publicID} label={label} colors={colors} onPress={() => toggle(message.publicID)}
-        disabled={!checked && selected.size >= maxMessages} accessibilityRole="checkbox" accessibilityState={{ checked }}
-        tail={checked ? <Check size={17} color={colors.accent} /> : undefined} />;
-    })}
-  </Panel>;
+    <View style={styles.selectionActions}>
+      <TextButton label={full ? '清空' : total > maxScreenshotMessages ? '选择最近 100 条' : '全选'} colors={colors}
+        disabled={!selectable} onPress={full ? onClear : onSelectAll} />
+      <TextButton label="生成截图" colors={colors} primary disabled={!selected} onPress={onCapture} />
+      <IconButton icon={X} label="退出选择" colors={colors} onPress={onExit} />
+    </View>
+  </View>;
 }
 
 type ScreenshotImage = { file: File; width: number; height: number };
 
-function ScreenshotPreview({ messages, title, session, colors, temporary, onClose, onBack }: {
+export function ScreenshotPreview({ messages, title, session, colors, temporary, onClose, onBack }: {
   messages: ChatMessage[]; title: string; session: MobileSession; colors: ChatTheme; temporary: boolean; onClose: () => void; onBack?: () => void;
 }) {
   const { width } = useWindowDimensions();
@@ -290,7 +279,11 @@ function ScreenshotPreview({ messages, title, session, colors, temporary, onClos
 }
 
 const styles = StyleSheet.create({
-  buttons: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4, margin: 5 },
+  selection: { width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 9, paddingVertical: 4, gap: 4 },
+  selectionSummary: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, minHeight: 28 },
+  selectionTitle: { fontSize: 13, fontWeight: '500' },
+  selectionCount: { fontSize: 12, fontVariant: ['tabular-nums'] },
+  selectionActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 'auto', gap: 2 },
   activity: { padding: 12 },
   renderer: { position: 'absolute', top: 0, left: 0, width: canvasWidth, opacity: 0.01 },
   preview: { width: '100%', borderRadius: 9 },

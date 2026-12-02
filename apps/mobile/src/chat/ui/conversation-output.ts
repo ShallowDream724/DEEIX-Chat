@@ -2,7 +2,7 @@ import { Directory, type File } from 'expo-file-system';
 import { isAvailableAsync, shareAsync } from 'expo-sharing';
 import { Platform } from 'react-native';
 
-export function outputFileName(title: string, extension: 'json' | 'png', timestamp?: string) {
+export function outputFileName(title: string, extension: 'json' | 'png' | 'zip', timestamp?: string) {
   const name = Array.from(title.trim()).slice(0, 48).join('')
     .replace(/[<>:"/\\|?*%\u0000-\u001f\s]+/g, '-').replace(/^-|-$/g, '');
   const date = timestamp && Number.isFinite(Date.parse(timestamp)) ? new Date(timestamp) : new Date();

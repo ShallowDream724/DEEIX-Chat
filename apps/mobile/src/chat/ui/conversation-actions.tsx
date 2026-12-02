@@ -1,6 +1,6 @@
 import type { ConversationProjectResponse, ConversationResponse, ConversationSearchResultResponse, ConversationShareResponse } from '@deeix/api-contract';
 import { Archive, ArchiveRestore, ArrowLeft, Check, ChevronRight, FileJson, Folder, PencilLine, Plus, Share2, Sparkles, Star, StarOff, Tags, Trash2, X } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, TextInput, ToastAndroid, View } from 'react-native';
 import type { MobileSession } from '../../session/types';
 import { useSessionProjects } from '../../session/session-data';
@@ -18,6 +18,13 @@ import type { ChatTheme } from './theme';
 export type HistoryConversation = ConversationResponse | ConversationSearchResultResponse;
 export type HistoryActions = Pick<ChatRuntime, 'setConversationStar' | 'renameConversation' | 'regenerateTitle' | 'setConversationProject'
   | 'setConversationArchive' | 'updateConversationLabels' | 'deleteConversation' | 'refreshConversation' | 'exportConversation'>;
+export const HistoryActionsContext = createContext<{
+  actions: HistoryActions;
+  onNewConversation: () => void;
+  onCurrentRemoved: (id: string, deleted: boolean) => void;
+  onDeleted: (id: string) => void;
+  onScreenshot: (id: string, mode: ScreenshotMode, project?: ConversationProjectResponse) => void;
+} | null>(null);
 type Stage = 'menu' | 'project' | 'transfer' | 'rename' | 'labels' | 'delete' | 'share';
 type Change = 'mutation' | 'archive' | 'delete' | 'share';
 
@@ -25,7 +32,7 @@ function normalizeLabel(value: string) {
   return value.trim().replace(/^#+/u, '').trim().replace(/\s+/gu, ' ');
 }
 
-function initialLabels(json: string): string[] {
+export function conversationLabels(json: string): string[] {
   let values: unknown;
   try { values = JSON.parse(json); } catch { values = [json]; }
   if (!Array.isArray(values)) return [];
@@ -50,9 +57,9 @@ async function shareExport(session: MobileSession, data: Awaited<ReturnType<Hist
   }
 }
 
-export function ConversationActions({ item, getAnchor, projects, actions, canShare, initialStage = 'menu', defaultMessageIDs, onScreenshot, colors, dark, session, onClose, onChanged, onCurrentRemoved }: {
+export function ConversationActions({ item, getAnchor, projects, actions, canShare, initialStage = 'menu', defaultBranchIDs, onScreenshot, colors, dark, session, onClose, onChanged, onCurrentRemoved }: {
   item: HistoryConversation; getAnchor: () => View | null; projects?: ConversationProjectResponse[]; actions: HistoryActions;
-  initialStage?: 'menu' | 'transfer'; defaultMessageIDs?: string[]; onScreenshot?: (mode: ScreenshotMode) => void;
+  initialStage?: 'menu' | 'transfer'; defaultBranchIDs?: string[]; onScreenshot?: (mode: ScreenshotMode) => void;
   canShare: boolean; colors: ChatTheme; dark: boolean; session: MobileSession; onClose: () => void;
   onChanged: (id: string, item?: ConversationResponse, change?: Change) => void;
   onCurrentRemoved: (id: string, deleted: boolean) => void;
@@ -61,16 +68,17 @@ export function ConversationActions({ item, getAnchor, projects, actions, canSha
   const [rename, setRename] = useState(item.title);
   const [expectedTitle, setExpectedTitle] = useState(item.title);
   const [currentTitle, setCurrentTitle] = useState<string>();
-  const [labels, setLabels] = useState(() => initialLabels(item.labelsJSON));
+  const [labels, setLabels] = useState(() => conversationLabels(item.labelsJSON));
   const [labelInput, setLabelInput] = useState('');
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [preparingDelete, setPreparingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [searchShareActive, setSearchShareActive] = useState(false);
+  const [latestShareActive, setLatestShareActive] = useState<boolean>();
   const available = useSessionProjects(session, stage === 'project');
   const availableProjects = available.value === undefined ? projects : available.rows.filter((entry) => entry.status === 'active');
   const pending = useRef(false);
+  const onShareBusy = useCallback((working: boolean) => { pending.current = working; setBusy(working); }, []);
   const id = item.publicID;
   const name = item.title || '新对话';
   const archived = item.status === 'archived';
@@ -103,7 +111,7 @@ export function ConversationActions({ item, getAnchor, projects, actions, canSha
     const controller = new AbortController();
     const path = `/api/v1/conversations/${encodeURIComponent(id)}/share`;
     void requestData<ConversationShareResponse>(session.request, path, { signal: controller.signal }).then((share) => {
-      if (!controller.signal.aborted) setSearchShareActive(share.status === 'active' && Boolean(share.shareID.trim()));
+      if (!controller.signal.aborted) setLatestShareActive(share.status === 'active' && Boolean(share.shareID.trim()));
     }, () => undefined);
     return () => controller.abort();
   }, [canShare, id, session.request, shareKnown, stage]);
@@ -151,10 +159,6 @@ export function ConversationActions({ item, getAnchor, projects, actions, canSha
     {error ? <Text accessibilityRole="alert" style={[styles.status, { color: colors.danger }]}>{error}</Text> : null}
   </>;
   const inputStyle = [styles.input, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.background }];
-
-  if (stage === 'share' && canShare) return <ChatShare conversation={item} request={session.request} origin={session.origin} colors={colors} onClose={onClose}
-    defaultMessageIDs={defaultMessageIDs ?? (item.messageCount === 0 ? [] : undefined)}
-    onShareChange={() => void actions.refreshConversation(id).then((updated) => { if (updated) onChanged(id, updated, 'share'); })} />;
 
   if (stage === 'rename') return <Panel title="重新命名" colors={colors} onClose={close}>
     <TextInput autoFocus selectTextOnFocus accessibilityLabel="新的会话名称" placeholder="请输入新的会话名称" placeholderTextColor={colors.subtle}
@@ -211,14 +215,23 @@ export function ConversationActions({ item, getAnchor, projects, actions, canSha
 
   const back = (label: string) => initialStage === 'menu' && <MenuRow icon={ArrowLeft} label={label} colors={colors} disabled={busy} onPress={() => go('menu')} />;
   const more = <ChevronRight size={15} color={colors.muted} />;
-  const activeShare = shareKnown ? item.shareStatus === 'active' && Boolean(item.shareID?.trim()) : searchShareActive;
+  const activeShare = latestShareActive ?? (shareKnown && item.shareStatus === 'active' && Boolean(item.shareID?.trim()));
   const onBack = () => {
     if (pending.current) return;
-    if (initialStage === 'menu' && (stage === 'project' || stage === 'transfer')) go('menu');
+    if (stage === 'share') go('transfer');
+    else if (initialStage === 'menu' && (stage === 'project' || stage === 'transfer')) go('menu');
     else close();
   };
   return <AnchoredMenu getAnchor={getAnchor} dark={dark} colors={colors} stage={stage} onClose={close} onBack={onBack}>
-    {stage === 'project' ? <>
+    {stage === 'share' && canShare ? <>
+      <MenuRow icon={ArrowLeft} label="分享此对话" colors={colors} disabled={busy} onPress={onBack} />
+      <ChatShare conversation={item} request={session.request} origin={session.origin} colors={colors} defaultBranchIDs={defaultBranchIDs}
+        onBusyChange={onShareBusy}
+        onShareChange={(share) => {
+          setLatestShareActive(share.status === 'active' && Boolean(share.shareID?.trim()));
+          void actions.refreshConversation(id).then((updated) => { if (updated) onChanged(id, updated, 'share'); });
+        }} />
+    </> : stage === 'project' ? <>
       {back('移至项目')}
       {[{ publicID: '', name: '默认' }, ...(availableProjects ?? [])].map((project) => <MenuRow icon={Folder} label={project.name} colors={colors}
         key={project.publicID} disabled={busy} accessibilityState={{ selected: (item.projectID || '') === project.publicID }}
@@ -259,7 +272,7 @@ export function ConversationActions({ item, getAnchor, projects, actions, canSha
       <View style={[styles.separator, { backgroundColor: colors.border }]} />
       <MenuRow icon={Trash2} label="删除" colors={colors} danger disabled={busy} onPress={() => go('delete')} />
     </>}
-    {inlineStatus}
+    {stage !== 'share' && inlineStatus}
   </AnchoredMenu>;
 }
 

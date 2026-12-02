@@ -3,8 +3,9 @@ import type {
   LoginOptionsResponse, TwoFactorRecoveryCodesResponse, TwoFactorSetupStartResponse, TwoFactorStatusResponse,
 } from '@deeix/api-contract';
 import * as Clipboard from 'expo-clipboard';
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { Linking } from 'react-native';
+import { Copy, Ellipsis, Unlink } from 'lucide-react-native';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Linking, StyleSheet, Text, View, type TextInputProps } from 'react-native';
 import { SvgXml } from 'react-native-svg';
 import { isPasswordPolicyValid } from '@deeix/core';
 import { createQRCodeSVG } from '../../../web/shared/lib/qr-code';
@@ -14,13 +15,20 @@ import { useMobileCapabilities } from '../session/use-mobile-capabilities';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { settingRequest, useSettingsResource } from './api';
 import {
-  ActionState, confirmSetting, ResourceState, SettingActions, SettingButton, SettingDialog, SettingGroup, SettingInput, SettingItem, SettingNote,
-  SettingPicker, useSettingAction, useSettingsText,
+  ActionState, confirmSetting, ResourceState, SettingActions, SettingButton, SettingDialog, SettingNote,
+  useSettingAction, useSettingsText, useSettingsToast,
 } from './controls';
+import { useSettingsMessages } from './messages';
+import { SettingsTable } from './SettingsTable';
+import { SettingsButton, SettingsDropdown, SettingsField, SettingsSection, SettingsSelect, SettingsSeparator, SettingsTextInput, colorOpacity } from './settings-layout';
 
 type Verification = 'none' | 'email' | 'two_factor';
 type SecurityAction = 'password' | 'email' | 'verifyEmail' | 'delete';
 type Identity = { id: number; providerSlug: string; providerName: string; providerDisplayName: string; email: string; linkedAt: string };
+
+function SettingInput({ label, ...props }: TextInputProps & { label: string }) {
+  return <SettingsField compact label={label}><SettingsTextInput {...props} accessibilityLabel={label} /></SettingsField>;
+}
 
 function VerificationCode({ session, path, payload, label, code, setCode, disabled }: {
   session: SessionHost; path?: string; payload?: object; label: string; code: string; setCode: (value: string) => void; disabled?: boolean;
@@ -120,8 +128,8 @@ function SecurityDialog({ session, mode, methods, emailVerification, close }: {
     (mode === 'password' && (!isPasswordPolicyValid(password) || requiresCurrentPassword && !currentPassword)) ||
     (mode === 'email' && (!validEmail || emailVerification && newCode.trim().length !== 6)) ||
     (mode === 'delete' && method === 'none');
-  return <SettingDialog title={titles[mode]} onClose={() => { if (!action.busy) close(); }}>
-    {mode === 'delete' && <SettingNote error>{t('此操作将永久删除账号。', 'This permanently deletes your account.')}</SettingNote>}
+  return <SettingDialog workspace title={titles[mode]} maxWidth={480} onClose={() => { if (!action.busy) close(); }}
+    description={mode === 'delete' ? t('此操作将永久删除账号。', 'This permanently deletes your account.') : undefined}>
     {mode === 'password' && <>
       {requiresCurrentPassword && <SettingInput label={t('当前密码', 'Current password')} secureTextEntry autoComplete="current-password" value={currentPassword} onChangeText={setCurrentPassword} />}
       <SettingInput label={t('新密码', 'New password')} secureTextEntry autoComplete="new-password" value={password} onChangeText={setPassword} maxLength={128} />
@@ -129,8 +137,10 @@ function SecurityDialog({ session, mode, methods, emailVerification, close }: {
     </>}
     {mode === 'verifyEmail' && <SettingNote>{user.email}</SettingNote>}
     {mode === 'email' && <SettingInput label={t('新邮箱', 'New email')} autoCapitalize="none" keyboardType="email-address" autoComplete="email" value={email} onChangeText={setEmail} />}
-    {usesMethod && methodsOptions.length > 1 && <SettingPicker label={t('验证方式', 'Verification method')} value={method} options={methodsOptions}
-      onChange={(value) => { setMethod(value); setCode(''); }} disabled={action.busy} />}
+    {usesMethod && methodsOptions.length > 1 && <SettingsField compact label={t('验证方式', 'Verification method')}>
+      <SettingsSelect label={t('验证方式', 'Verification method')} value={method} options={methodsOptions}
+        onChange={(value) => { setMethod(value); setCode(''); }} disabled={action.busy} />
+    </SettingsField>}
     {needsCurrent && <VerificationCode key={method + mode} session={session}
       path={method === 'email' || mode === 'verifyEmail' ? startCurrent[mode] : undefined}
       payload={mode === 'verifyEmail' ? undefined : { verificationMethod: method }}
@@ -140,16 +150,21 @@ function SecurityDialog({ session, mode, methods, emailVerification, close }: {
       path={bootstrap ? '/me/email/bootstrap/start' : '/me/email/change/start-new'} payload={{ email: email.trim() }}
       label={t('新邮箱验证码', 'New email verification code')} code={newCode} setCode={setNewCode} disabled={action.busy || !validEmail} />}
     <ActionState state={action} />
-    <SettingActions><SettingButton label={mode === 'delete' ? titles[mode] : t('确认', 'Confirm')} danger={mode === 'delete'} primary={mode !== 'delete'}
-      disabled={disabled} onPress={submit} /></SettingActions>
+    <View style={styles.footer}>
+      <SettingsButton label={t('取消', 'Cancel')} onPress={close} disabled={action.busy} variant="ghost" />
+      <SettingsButton label={mode === 'delete' ? titles[mode] : t('确认', 'Confirm')} variant={mode === 'delete' ? 'danger' : 'primary'}
+        disabled={disabled} onPress={submit} />
+    </View>
   </SettingDialog>;
 }
 
 type FactorMode = 'setup' | 'disable' | 'regenerate';
-function TwoFactorDialog({ session, mode, reload, close }: { session: SessionHost; mode: FactorMode; reload: () => void; close: () => void }) {
+function TwoFactorDialog({ session, mode, initialSetup, reload, close }: {
+  session: SessionHost; mode: FactorMode; initialSetup?: TwoFactorSetupStartResponse; reload: () => void; close: () => void;
+}) {
   const t = useSettingsText();
   const action = useSettingAction();
-  const [setup, setSetup] = useState<TwoFactorSetupStartResponse>();
+  const [setup, setSetup] = useState(initialSetup);
   const [code, setCode] = useState('');
   const [recovery, setRecovery] = useState<string[]>();
   const [setupIncomplete, setSetupIncomplete] = useState(mode === 'setup');
@@ -189,7 +204,7 @@ function TwoFactorDialog({ session, mode, reload, close }: { session: SessionHos
   };
   const title = mode === 'setup' ? t('启用两步验证', 'Set up two-factor authentication') :
     mode === 'disable' ? t('停用两步验证', 'Disable two-factor authentication') : t('重新生成恢复码', 'Regenerate recovery codes');
-  return <SettingDialog title={recovery ? t('恢复码', 'Recovery codes') : title} onClose={dismiss}>
+  return <SettingDialog workspace title={recovery ? t('恢复码', 'Recovery codes') : title} onClose={dismiss}>
     {recovery ? <>
       <SettingNote>{t('请妥善保存恢复码。每个恢复码仅可使用一次。', 'Save these recovery codes securely. Each code works once.')}</SettingNote>
       <SettingInput label={t('恢复码', 'Recovery codes')} multiline editable={false} value={recovery.join('\n')} />
@@ -224,17 +239,35 @@ function TwoFactorDialog({ session, mode, reload, close }: { session: SessionHos
       </>}
     </>}
     <ActionState state={action} />
+    <View style={styles.footer}><SettingsButton label={t('关闭', 'Close')} variant="ghost" disabled={action.busy} onPress={dismiss} /></View>
   </SettingDialog>;
+}
+
+function AccountActionRow({ label, value, children }: { label: string; value?: string; children: ReactNode }) {
+  const { colors } = useMobileTheme();
+  return (
+    <View style={styles.accountRow}>
+      <View style={styles.accountCopy}>
+        <Text numberOfLines={1} style={[styles.accountTitle, { color: colors.foreground }]}>{label}</Text>
+        {value && <Text numberOfLines={1} style={[styles.accountValue, { color: colors.muted }]}>{value}</Text>}
+      </View>
+      <View style={styles.accountActions}>{children}</View>
+    </View>
+  );
 }
 
 export function AccountSettings({ session }: { session: SessionHost }) {
   useSyncExternalStore(session.subscribe, session.snapshot);
   const t = useSettingsText();
+  const text = useSettingsMessages().accountPage;
   const { colors } = useMobileTheme();
+  const toast = useSettingsToast();
   const capabilities = useMobileCapabilities(session);
   const action = useSettingAction();
   const [dialog, setDialog] = useState<SecurityAction>();
-  const [factorDialog, setFactorDialog] = useState<FactorMode>();
+  const [factorDialog, setFactorDialog] = useState<FactorMode | 'manage'>();
+  const [factorSetup, setFactorSetup] = useState<TwoFactorSetupStartResponse>();
+  const factorSetupAction = useSettingAction();
   const login = useSettingsResource(useCallback((signal: AbortSignal) => session.publicJSON<LoginOptionsResponse>('/auth/login-options', undefined, signal), [session]));
   const sessions = useSettingsResource(useCallback((signal: AbortSignal) => settingRequest<ActiveSessionListResponse>(session, '/auth/sessions', 'GET', undefined, signal), [session]), capabilities.accountSecurity);
   const status = useSettingsResource(useCallback((signal: AbortSignal) => settingRequest<TwoFactorStatusResponse>(session, '/me/2fa', 'GET', undefined, signal), [session]), capabilities.accountSecurity);
@@ -252,85 +285,161 @@ export function AccountSettings({ session }: { session: SessionHost }) {
   const bound = identities.value?.results ?? [];
   const providers: IdentityProviderResponse[] = login.value?.providerAuthBridge?.enabled
     ? (login.value.providers ?? []).filter((item) => item.loginEnabled && !bound.some((identity) => identity.providerSlug === item.slug)) : [];
-  const labels = { cancel: t('取消', 'Cancel'), confirm: t('确认', 'Confirm') };
-  const date = (value: string | null | undefined) => value ? new Date(value).toLocaleString(user.locale || undefined) : '—';
+  const labels = { cancel: text.actions.cancel, confirm: t('确认', 'Confirm') };
+  const dateFormat = new Intl.DateTimeFormat(user.locale || undefined, {
+    year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  });
+  const date = (value: string | null | undefined) => {
+    const timestamp = Date.parse(value ?? '');
+    return Number.isFinite(timestamp) ? dateFormat.format(timestamp) : '-';
+  };
+  const cell = (value: string, strong = false) => <Text numberOfLines={1}
+    style={{ fontSize: 12, lineHeight: 18, fontWeight: strong ? '500' : '400', color: strong ? colors.foreground : colors.muted }}>{value || '-'}</Text>;
+  const bind = (provider: IdentityProviderResponse) => void action.run(async () => {
+    if (await bindIdentityProvider(session, provider.slug, colors)) {
+      identities.retry();
+      await session.reloadUser();
+    }
+  });
   return <>
-    <SettingGroup title={t('账号', 'Account')}>
-      <SettingItem title={t('用户名', 'Username')} detail={user.username} />
-      <SettingItem title={t('注册时间', 'Joined')} detail={date(user.createdAt)} />
+    <SettingsSection title={text.title}>
       {capabilities.accountSecurity && <>
-        <SettingItem title={t('邮箱', 'Email')} detail={user.email ?
-          [user.email, emailVerification ? user.emailVerifiedAt ? t('已验证', 'Verified') : t('未验证', 'Unverified') : ''].filter(Boolean).join(' · ') : t('未设置', 'Unset')}>
-          <SettingButton label={bootstrap ? t('设置', 'Set') : t('更改', 'Change')} disabled={!login.value || action.busy} onPress={() => setDialog('email')} />
-        </SettingItem>
-        {emailVerification && !!user.email && !user.emailVerifiedAt && <SettingActions><SettingButton label={t('验证当前邮箱', 'Verify current email')} onPress={() => setDialog('verifyEmail')} disabled={action.busy} /></SettingActions>}
-        <SettingItem title={t('密码', 'Password')} detail={user.passwordEnabled ? t('已设置', 'Set') : t('未设置', 'Unset')}>
-          <SettingButton label={user.passwordEnabled ? t('更改', 'Change') : t('设置', 'Set')} disabled={!login.value || action.busy} onPress={() => setDialog('password')} />
-        </SettingItem>
+        <AccountActionRow label={user.email ? text.email.withAddress.replace('{email}', user.email) : text.email.label}
+          value={user.email && emailVerification ? user.emailVerifiedAt ? text.email.verified : text.email.unverified : undefined}>
+          {emailVerification && !!user.email && !user.emailVerifiedAt && (
+            <SettingsButton label={text.actions.verify} onPress={() => setDialog('verifyEmail')} disabled={action.busy} />
+          )}
+          <SettingsButton label={bootstrap ? text.actions.set : text.actions.update} disabled={!login.value || action.busy} onPress={() => setDialog('email')} />
+        </AccountActionRow>
+        <AccountActionRow label={text.password}>
+          <SettingsButton label={user.passwordEnabled ? text.actions.update : text.actions.set} disabled={!login.value || action.busy} onPress={() => setDialog('password')} />
+        </AccountActionRow>
         {!login.value && <ResourceState error={login.error} retry={login.retry} />}
-        {totpAvailable && <>
-          <SettingItem title={t('两步验证', 'Two-factor authentication')} detail={totpEnabled
-            ? t(`已启用 · 剩余恢复码 ${status.value?.recoveryCount ?? user.twoFactorRecoveryCount}`, `Enabled · ${status.value?.recoveryCount ?? user.twoFactorRecoveryCount} recovery codes left`)
-            : t('未启用', 'Disabled')}>
-            {!totpEnabled && <SettingButton label={t('启用', 'Enable')} onPress={() => setFactorDialog('setup')} disabled={action.busy} />}
-          </SettingItem>
-          {totpEnabled && <SettingActions>
-            <SettingButton label={t('生成新恢复码', 'New recovery codes')} onPress={() => setFactorDialog('regenerate')} disabled={action.busy} />
-            <SettingButton label={t('停用两步验证', 'Disable 2FA')} danger onPress={() => setFactorDialog('disable')} disabled={action.busy || status.value?.required || user.twoFactorRequired} />
-          </SettingActions>}
-        </>}
+        {totpAvailable && <AccountActionRow label={text.twoFactor}>
+          <SettingsButton label={factorSetupAction.busy ? text.actions.generating : totpEnabled ? text.actions.manage : text.actions.set}
+            disabled={action.busy || factorSetupAction.busy} onPress={() => {
+              if (totpEnabled) { setFactorDialog('manage'); return; }
+              void factorSetupAction.run(async () => {
+                setFactorSetup(await settingRequest<TwoFactorSetupStartResponse>(session, '/me/2fa/setup/start', 'POST'));
+                setFactorDialog('setup');
+              });
+            }} />
+        </AccountActionRow>}
+        {factorSetupAction.error && <SettingNote error>{factorSetupAction.error}</SettingNote>}
         {status.error && <ResourceState error={status.error} retry={status.retry} />}
-        <SettingActions>
-          <SettingButton label={t('退出所有设备', 'Sign out all devices')} disabled={action.busy} onPress={() => confirmSetting(
-            t('退出所有设备', 'Sign out all devices'), t('当前设备也会退出登录。', 'This device will also be signed out.'), labels,
+        <AccountActionRow label={text.logoutAllDevices}>
+          <SettingsButton label={text.actions.logOut} disabled={action.busy} onPress={() => confirmSetting(
+            text.logoutAllDevices, t('当前设备也会退出登录。', 'This device will also be signed out.'), labels,
             () => void action.run(async () => { await settingRequest(session, '/auth/logout-all', 'POST'); await session.clear(); }),
           )} />
-          <SettingButton label={t('删除账号', 'Delete account')} danger disabled={action.busy || methods[0] === 'none'}
-            onPress={() => confirmSetting(t('删除账号', 'Delete account'), t('确认后需要验证身份。', 'You will need to verify your identity.'), labels, () => setDialog('delete'))} />
-        </SettingActions>
+        </AccountActionRow>
+        <AccountActionRow label={text.deleteAccount}>
+          <SettingsButton label={text.actions.deleteAccount} variant="danger" disabled={action.busy || methods[0] === 'none'}
+            onPress={() => confirmSetting(text.deleteDialog.title, text.deleteDialog.description, labels, () => setDialog('delete'))} />
+        </AccountActionRow>
         {methods[0] === 'none' && <SettingNote>{t('删除账号前，请启用两步验证或验证邮箱。', 'Enable two-factor authentication or verify your email before deleting the account.')}</SettingNote>}
       </>}
-      <ActionState state={action} />
-    </SettingGroup>
-    {capabilities.identityProviders && (!!bound.length || !!providers.length || identities.error) && <SettingGroup title={t('关联账号', 'Linked accounts')}>
-      {identities.error && <ResourceState error={identities.error} retry={identities.retry} />}
-      {bound.map((identity) => <SettingItem key={identity.id} title={identity.providerDisplayName || identity.providerName} detail={[identity.email, date(identity.linkedAt)].filter(Boolean).join(' · ')}>
-        <SettingButton label={t('解除关联', 'Unlink')} danger disabled={action.busy || !user.passwordEnabled && bound.length <= 1}
-          onPress={() => confirmSetting(t('解除关联', 'Unlink account'), identity.providerDisplayName || identity.providerName, labels, () => void action.run(async () => {
-            await settingRequest(session, '/me/identities/' + identity.id, 'DELETE');
-            identities.retry();
-            await session.reloadUser();
-          }, t('已解除关联', 'Account unlinked')))} />
-      </SettingItem>)}
-      {providers.map((provider) => <SettingItem key={provider.slug} title={provider.name}>
-        <SettingButton label={t('关联', 'Link')} disabled={action.busy || !identities.value} onPress={() => void action.run(async () => {
-          if (await bindIdentityProvider(session, provider.slug, colors)) {
-            identities.retry();
-            await session.reloadUser();
-          }
-        })} />
-      </SettingItem>)}
-    </SettingGroup>}
-    {capabilities.accountSecurity && <SettingGroup title={t('活动会话', 'Active sessions')}>
-      {!sessions.value ? <ResourceState error={sessions.error} retry={sessions.retry} /> : <>
-        {!sessions.value.results?.length && <SettingNote>{t('没有活动会话', 'No active sessions')}</SettingNote>}
-        {sessions.value.results?.map((item) => {
-          const current = item.sessionID === session.sessionID;
-          const title = item.deviceLabel || [item.browserName, item.osName].filter(Boolean).join(' · ') || t('未知设备', 'Unknown device');
-          const detail = [current ? t('当前设备', 'This device') : '', item.cityName, item.regionName, item.countryCode, item.clientIP, date(item.lastSeenAt)].filter(Boolean).join(' · ');
-          return <SettingItem key={item.sessionID} title={title} detail={detail}>
-            <SettingButton label={t('退出', 'Sign out')} disabled={action.busy} onPress={() => confirmSetting(
+      <AccountActionRow label={text.publicID}>
+        <View style={[styles.valuePill, { backgroundColor: colorOpacity(colors.bubble, .35) }]}>
+          <Text numberOfLines={1} selectable style={[styles.accountValue, { color: colors.muted }]}>{user.publicID || '-'}</Text>
+          <SettingsButton label={text.copyPublicID} small iconOnly icon={Copy} variant="ghost" disabled={!user.publicID || action.busy}
+            onPress={() => void action.run(async () => { await Clipboard.setStringAsync(user.publicID); toast.show(text.toasts.publicIDCopied); })} />
+        </View>
+      </AccountActionRow>
+      <AccountActionRow label={t('注册时间', 'Joined')}>
+        <View style={[styles.valuePill, { backgroundColor: colorOpacity(colors.bubble, .35) }]}>
+          <Text style={[styles.accountValue, { color: colors.muted }]}>{date(user.createdAt)}</Text>
+        </View>
+      </AccountActionRow>
+      {action.error && <SettingNote error>{action.error}</SettingNote>}
+    </SettingsSection>
+    {capabilities.identityProviders && (!!bound.length || !!providers.length || identities.error) && <>
+      <SettingsSeparator />
+      <SettingsSection title={text.identity.title} actions={providers.length > 0 ? (
+        <SettingsDropdown label={text.actions.bind} disabled={action.busy || !identities.value}
+          options={providers.map((provider) => ({ label: provider.name, action: () => bind(provider) }))} />
+      ) : undefined}>
+        {identities.error && <ResourceState error={identities.error} retry={identities.retry} />}
+        <SettingsTable empty={text.identity.empty} loading={!identities.value && !identities.error}
+          columns={[
+            { title: text.identity.provider, width: 180 }, { title: text.identity.username, width: 160 },
+            { title: text.identity.email, width: 240 }, { title: text.identity.linkedAt, width: 164 },
+          ]}
+          rows={bound.map((identity) => ({
+            id: identity.id,
+            cells: [cell(identity.providerName || identity.providerSlug, true), cell(identity.providerDisplayName), cell(identity.email), cell(date(identity.linkedAt))],
+            action: <SettingsButton label={text.identity.unlink} icon={Unlink} iconOnly variant="ghost"
+              disabled={action.busy || !user.passwordEnabled && bound.length <= 1}
+              onPress={() => confirmSetting(text.identity.unlink, identity.providerDisplayName || identity.providerName, labels, () => void action.run(async () => {
+                await settingRequest(session, '/me/identities/' + identity.id, 'DELETE');
+                identities.retry();
+                await session.reloadUser();
+                toast.show(t('已解除关联', 'Account unlinked'));
+              }))} />,
+          }))} />
+      </SettingsSection>
+    </>}
+    {capabilities.accountSecurity && <>
+      <SettingsSeparator />
+      <SettingsSection title={text.session.title}>
+        {sessions.error && <ResourceState error={sessions.error} retry={sessions.retry} />}
+        <SettingsTable empty={text.session.empty} loading={!sessions.value && !sessions.error} rowHeight={54}
+          columns={[
+            { title: text.session.device, width: 260 }, { title: text.session.location, width: 220 },
+            { title: text.session.createdAt, width: 152 }, { title: text.session.updatedAt, width: 152 },
+          ]}
+          rows={(sessions.value?.results ?? []).map((item) => {
+            const current = item.current || item.sessionID === session.sessionID;
+            const title = item.browserName && item.osName ? `${item.browserName} (${item.osName})` : item.deviceLabel || item.deviceName || text.session.unknownDevice;
+            const location = [item.cityName, item.regionName, item.countryCode].filter(Boolean).join(', ') || text.session.unknownLocation;
+            const logout = () => confirmSetting(
               t('退出设备', 'Sign out device'), title, labels, () => void action.run(async () => {
                 await settingRequest(session, '/auth/sessions/' + encodeURIComponent(item.sessionID) + '/logout', 'POST');
                 if (current) await session.clear();
                 else sessions.retry();
-              }, t('设备已退出', 'Device signed out')),
-            )} />
-          </SettingItem>;
-        })}
-      </>}
-    </SettingGroup>}
+                toast.show(t('设备已退出', 'Device signed out'));
+              }),
+            );
+            return {
+              id: item.sessionID,
+              cells: [
+                <View style={styles.device}>
+                  <Text style={[styles.deviceName, { color: colors.foreground }]} numberOfLines={1}>{title}</Text>
+                  {current && <Text style={[styles.current, { backgroundColor: colors.bubble, color: colors.foreground }]}>{text.session.current}</Text>}
+                </View>,
+                <View>{cell(location)}{cell(item.clientIP || text.session.unknownIP)}</View>,
+                cell(date(item.createdAt)), cell(date(item.updatedAt || item.lastSeenAt)),
+              ],
+              action: <SettingsDropdown label={text.session.actions} icon={Ellipsis} iconOnly disabled={action.busy}
+                options={[{ label: text.session.logoutThisSession, action: logout }]} />,
+            };
+          })} />
+      </SettingsSection>
+    </>}
     {dialog && <SecurityDialog session={session} mode={dialog} emailVerification={emailVerification} methods={methods} close={() => setDialog(undefined)} />}
-    {factorDialog && <TwoFactorDialog session={session} mode={factorDialog} close={() => setFactorDialog(undefined)} reload={status.retry} />}
+    {factorDialog === 'manage' ? <SettingDialog workspace title={text.twoFactor} onClose={() => setFactorDialog(undefined)}>
+      <SettingNote>{t(`剩余恢复码 ${status.value?.recoveryCount ?? user.twoFactorRecoveryCount}`,
+        `${status.value?.recoveryCount ?? user.twoFactorRecoveryCount} recovery codes left`)}</SettingNote>
+      <SettingActions>
+        <SettingsButton label={t('生成新恢复码', 'New recovery codes')} onPress={() => setFactorDialog('regenerate')} />
+        <SettingsButton label={t('停用两步验证', 'Disable 2FA')} variant="danger" onPress={() => setFactorDialog('disable')}
+          disabled={status.value?.required || user.twoFactorRequired} />
+      </SettingActions>
+      <View style={styles.footer}><SettingsButton label={t('关闭', 'Close')} variant="ghost" onPress={() => setFactorDialog(undefined)} /></View>
+    </SettingDialog> : factorDialog && <TwoFactorDialog session={session} mode={factorDialog} initialSetup={factorDialog === 'setup' ? factorSetup : undefined}
+      close={() => { setFactorDialog(undefined); setFactorSetup(undefined); }} reload={status.retry} />}
   </>;
 }
+
+const styles = StyleSheet.create({
+  accountRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 16 },
+  accountCopy: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'baseline', gap: 8 },
+  accountTitle: { fontSize: 12, fontWeight: '500', flexShrink: 1 },
+  accountValue: { fontSize: 12, flexShrink: 1 },
+  accountActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8, maxWidth: '66%' },
+  valuePill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, minHeight: 24, borderRadius: 8 },
+  device: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  deviceName: { fontSize: 12, fontWeight: '500', flexShrink: 1 },
+  current: { fontSize: 11, fontWeight: '500', paddingVertical: 2, paddingHorizontal: 6, borderRadius: 6, overflow: 'hidden' },
+  footer: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
+});

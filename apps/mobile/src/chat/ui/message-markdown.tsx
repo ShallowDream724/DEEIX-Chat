@@ -1,10 +1,14 @@
 import { ExternalLink, FileCode2 } from 'lucide-react-native';
 import { Marked, type Token, type Tokens } from 'marked';
-import { Fragment, memo, useMemo, useRef, type ReactNode } from 'react';
-import { Image, Linking, Pressable, ScrollView, StyleSheet, Text, View, type TextStyle } from 'react-native';
+import { Fragment, memo, useMemo, type ReactNode } from 'react';
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View, type TextStyle } from 'react-native';
+import type { MobileSession } from '../../session/types';
+import type { ChatMessageAttachment } from '../runtime/types';
 import { resolveHttpURL } from './chat-web-api';
 import type { PanelAnchor } from './controls';
+import { fileIDFromContentURL, isImageAttachment } from './message-attachment-source';
 import { MessageFormula } from './message-formula';
+import { MessageImageThumbnail } from './message-image-thumbnail';
 import { displayMathToken, inlineMathToken, mathFenceLanguage, messageMathExtensions } from './message-math-tokens';
 import type { ChatTheme } from './theme';
 
@@ -17,27 +21,18 @@ export function hasRichMarkdown(content: string) {
 
 type MarkdownProps = {
   content: string; colors: ChatTheme; origin: string; onOpenRich?: () => void; onImage?: (url: string, label: string, frame?: PanelAnchor) => void;
+  session?: MobileSession; previewEnabled?: boolean; attachments?: ChatMessageAttachment[]; onFile?: (attachment: ChatMessageAttachment) => void;
   streaming?: boolean; plain?: boolean; capture?: boolean; fontDelta?: number; fontFamily?: string; fontWeight?: TextStyle['fontWeight'];
 };
 
-function MarkdownImage({ uri, label, onOpen, colors, origin }: { uri: string; label: string; colors: ChatTheme; onOpen: NonNullable<MarkdownProps['onImage']>; origin: string }) {
-  const image = useRef<Image>(null);
-  const privateAsset = uri.startsWith(`${origin}/api/v1/`);
-  const open = () => {
-    if (!image.current) { onOpen(uri, label); return; }
-    image.current.measureInWindow((x, y, width, height) => onOpen(uri, label, width > 0 && height > 0 ? { x, y, width, height } : undefined));
-  };
-  return <Pressable accessibilityRole="imagebutton" accessibilityLabel={label} style={privateAsset ? [styles.rich, { borderColor: colors.border }] : styles.imageButton} onPress={open}>
-    {privateAsset ? <Text style={[styles.richLabel, { color: colors.accent }]}>{label}</Text> : <Image ref={image} source={{ uri }} accessibilityIgnoresInvertColors resizeMode="contain" style={[styles.image, { backgroundColor: colors.bubble }]} />}
-  </Pressable>;
-}
-
-export const MessageMarkdown = memo(function MessageMarkdown({ content, colors, origin, onOpenRich, onImage, streaming, plain, capture, fontDelta = 0, fontFamily, fontWeight }: MarkdownProps) {
+export const MessageMarkdown = memo(function MessageMarkdown({ content, colors, origin, onOpenRich, onImage, session, previewEnabled = false, attachments, onFile,
+  streaming, plain, capture, fontDelta = 0, fontFamily, fontWeight }: MarkdownProps) {
   const tokens = useMemo(() => {
     if (plain || streaming || !content) return undefined;
     try { return messageMarkdown.lexer(content); }
     catch { return undefined; }
   }, [content, plain, streaming]);
+  const attachmentByID = useMemo(() => new Map(attachments?.filter((file) => file.fileID).map((file) => [file.fileID, file])), [attachments]);
   if (!content) return null;
   const bodyColor = { color: colors.foreground };
   const typography = { fontFamily, fontWeight };
@@ -52,7 +47,10 @@ export const MessageMarkdown = memo(function MessageMarkdown({ content, colors, 
       case 'link': {
         const link = token as Tokens.Link;
         const url = capture ? undefined : resolveHttpURL(origin, link.href);
-        return <Text key={index} accessibilityRole={url ? 'link' : undefined} style={{ color: colors.accent, textDecorationLine: 'underline' }} onPress={url ? () => void Linking.openURL(url).catch(() => undefined) : undefined}>{inline(link.tokens, equationWidth)}</Text>;
+        const fileID = url && onFile ? fileIDFromContentURL(origin, url) : undefined;
+        const open = fileID && onFile ? () => onFile(attachmentByID.get(fileID) ?? { fileID, fileName: link.text || '附件' })
+          : url ? () => void Linking.openURL(url).catch(() => undefined) : undefined;
+        return <Text key={index} accessibilityRole={open ? 'link' : undefined} style={{ color: colors.accent, textDecorationLine: 'underline' }} onPress={open}>{inline(link.tokens, equationWidth)}</Text>;
       }
       case 'br': return '\n';
       case 'image': return <Text key={index} style={{ color: colors.accent }}>{token.text || '图片'}</Text>;
@@ -70,15 +68,20 @@ export const MessageMarkdown = memo(function MessageMarkdown({ content, colors, 
       group = [];
     };
     for (const part of parts) {
-      if (part.type !== 'image' || capture || !onImage) { group.push(part); continue; }
+      if (part.type !== 'image' || capture || !onImage || !session) { group.push(part); continue; }
       const image = part as Tokens.Image;
       const url = resolveHttpURL(origin, image.href);
       if (!url) { group.push(part); continue; }
+      const fileID = fileIDFromContentURL(origin, url);
+      const attachment = fileID ? attachmentByID.get(fileID) : undefined;
+      if (attachment && isImageAttachment(attachment)) continue;
       flush();
-      nodes.push(<MarkdownImage key={nodes.length} uri={url} origin={origin} label={image.text || '查看图片'} onOpen={onImage} colors={colors} />);
+      const label = image.text || '查看图片';
+      nodes.push(<MessageImageThumbnail key={nodes.length} uri={url} session={session} label={label} enabled={previewEnabled}
+        onPress={(frame) => onImage(url, label, frame)} colors={colors} style={styles.image} fit="contain" />);
     }
     flush();
-    return <View key={key} style={styles.paragraph}>{nodes}</View>;
+    return nodes.length > 0 ? <View key={key} style={styles.paragraph}>{nodes}</View> : null;
   };
 
   const blocks = (children: Token[]): ReactNode => children.map((token, index) => {
@@ -154,6 +157,6 @@ const styles = StyleSheet.create({
   table: { flexGrow: 0, borderWidth: StyleSheet.hairlineWidth, borderRadius: 7 }, tableRow: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth }, cell: { width: 145, paddingHorizontal: 9, paddingVertical: 7, fontSize: 14, lineHeight: 21 },
   captureCell: { width: undefined, flex: 1, flexBasis: 0, paddingHorizontal: 4, fontSize: 12, lineHeight: 17 },
   code: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 8 }, codeLabel: { paddingTop: 8, paddingHorizontal: 10, fontSize: 12 }, codeBody: { fontFamily: 'monospace', fontSize: 13, lineHeight: 21, padding: 10 },
-  imageButton: { width: '100%', maxWidth: 380 }, image: { width: '100%', height: 175, borderRadius: 10 },
+  image: { width: '100%', maxWidth: 380, height: 175 },
   rich: { flexDirection: 'row', alignSelf: 'flex-start', alignItems: 'center', gap: 7, borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, minHeight: 42, paddingHorizontal: 10 }, richLabel: { fontSize: 13, fontWeight: '500' },
 });

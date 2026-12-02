@@ -3,25 +3,29 @@ import type {
   PersonalProviderModelsResponse, PersonalProviderResponse, UpdatePersonalProviderRequest,
 } from '@deeix/api-contract';
 import {
-  formatProviderImportLink, maskProviderApiKey, MAX_PROVIDER_IMPORT_ENTRIES, parseProviderImportLink,
-  PROVIDER_IMPORT_PROTOCOLS, type ProviderImportLink,
+  findModelProviderPreset, formatProviderImportLink, maskProviderApiKey, MAX_PROVIDER_IMPORT_ENTRIES,
+  modelProtocolChoiceGroups, modelProtocolLabel, modelSelectionPayload, parseProviderImportLink, PROVIDER_IMPORT_PROTOCOLS,
+  resolveModelProviderIcon, type ProviderImportLink,
 } from '@deeix/core';
 import * as Clipboard from 'expo-clipboard';
+import { Ban, Check, ChevronRight, CirclePlay, Ellipsis, Link2, PencilLine, Plus, RefreshCw, Trash2 } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import { Linking } from 'react-native';
-import { findModelProviderPreset } from '../../../web/entities/model/lib/model-provider-presets';
-import { modelProtocolChoiceGroups, modelProtocolLabel, modelSelectionPayload } from '../../../web/features/settings/model/model-protocol-choices';
-import { LOBEHUB_ICON_SLUGS } from '../../../web/shared/generated/lobehub-icons';
+import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { SessionHost } from '../session/host';
+import { useMobileTheme } from '../theme/mobile-theme';
 import { settingRequest, useNativePersonalProviderAccess, useSettingsResource } from './api';
 import {
   ActionState, confirmSetting, ResourceState, SettingActions, SettingButton, SettingDialog, SettingGroup, SettingInput, SettingItem,
-  SettingNote, SettingPicker, SettingSwitch, useSettingAction, useSettingsText,
+  SettingNote, SettingPicker, SettingSwitch, useSettingAction, useSettingsText, useSettingsToast,
 } from './controls';
+import { useSettingsMessages } from './messages';
+import { ProviderNameField } from './ProviderNameField';
+import { SettingsModelIcon } from './SettingsModelIcon';
+import { SettingsTable } from './SettingsTable';
+import { SettingsButton, SettingsDropdown, SettingsField, SettingsSection, SettingsSelect, SettingsTextInput, colorOpacity } from './settings-layout';
 
 const PATH = '/me/model-providers';
 const MODEL_LIMIT = 200;
-const icons = LOBEHUB_ICON_SLUGS.split(',').filter((slug) => !/-(?:brand|brand-color|color|text|text-cn)$/.test(slug));
 type Model = PersonalProviderAvailableModelResponse;
 type Provider = PersonalProviderResponse;
 
@@ -45,6 +49,8 @@ function ProviderEditor({ session, access, provider, initial, onSaved, close }: 
   onSaved: () => void; close: () => void;
 }) {
   const t = useSettingsText();
+  const text = useSettingsMessages();
+  const { colors, input } = useMobileTheme();
   const [draft, setDraft] = useState(() => ({
     name: provider?.name ?? initial?.name ?? '', baseURL: provider?.baseURL ?? initial?.baseURL ?? '',
     apiKey: initial?.apiKey ?? '', icon: provider?.icon ?? '', protocol: provider?.protocol ?? initial?.protocol ?? '',
@@ -53,6 +59,9 @@ function ProviderEditor({ session, access, provider, initial, onSaved, close }: 
   const [selected, setSelected] = useState(() => new Map(provider ? modelsFor(provider).map((model) => [model.name, model.suggestedProtocols]) : []));
   const [query, setQuery] = useState('');
   const [take, setTake] = useState(30);
+  const [selectedOnly, setSelectedOnly] = useState(false);
+  const [previousSelection, setPreviousSelection] = useState<Map<string, string[]>>();
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const action = useSettingAction();
   const preset = findModelProviderPreset(draft.baseURL);
   const serverProtocols = access.protocols ?? [];
@@ -71,6 +80,7 @@ function ProviderEditor({ session, access, provider, initial, onSaved, close }: 
     if (!provider && (field === 'baseURL' || field === 'protocol' || field === 'apiKey')) {
       setModels(undefined);
       setSelected(new Map());
+      setCatalogLoaded(false);
     }
   };
   const path = provider ? PATH + '/' + encodeURIComponent(provider.id) : PATH;
@@ -86,7 +96,8 @@ function ProviderEditor({ session, access, provider, initial, onSaved, close }: 
       setModels(fetched);
       setSelected(new Map((fetched.length <= 12 ? fetched : []).map((model) => [model.name, model.suggestedProtocols])));
     }
-  }, t('模型目录已更新', 'Model catalog updated'));
+    setCatalogLoaded(true);
+  });
   const select = (model: Model, protocols?: string[]) => setSelected((current) => {
     const next = new Map(current);
     if (protocols && (next.has(model.name) || next.size < MODEL_LIMIT)) next.set(model.name, protocols);
@@ -114,55 +125,108 @@ function ProviderEditor({ session, access, provider, initial, onSaved, close }: 
     }
     onSaved();
   });
-  const visible = (models ?? []).filter((model) => model.name.toLowerCase().includes(query.trim().toLowerCase()));
-  const title = provider ? t('编辑服务', 'Edit provider') : initial ? t('导入服务', 'Import provider') : t('添加服务', 'Add provider');
-  const automaticIcon = preset?.icon?.startsWith('/') ? '' : preset?.icon;
-  return <SettingDialog title={title} onClose={() => { if (!action.busy) close(); }}>
-    <SettingInput label={t('服务名称', 'Provider name')} value={draft.name} placeholder={preset?.name} maxLength={64}
-      onChangeText={(value) => change('name', value)} editable={!action.busy} />
-    <SettingPicker label={t('服务图标', 'Provider icon')} value={draft.icon}
-      options={[{ value: '', label: t('自动', 'Automatic') + (automaticIcon ? ` · ${automaticIcon}` : '') }, ...icons.map((value) => ({ value, label: value }))]}
-      onChange={(value) => change('icon', value)} disabled={action.busy} search />
-    <SettingInput label={t('接口地址', 'Base URL')} value={draft.baseURL} onChangeText={(value) => change('baseURL', value)}
-      editable={!provider && !initial && !action.busy} autoCapitalize="none" autoCorrect={false} keyboardType="url" maxLength={512} placeholder="https://api.example.com/v1" />
-    {provider ? <SettingItem title={t('目录协议', 'Catalog protocol')} detail={modelProtocolLabel([provider.protocol])} />
-      : <SettingPicker label={t('目录协议', 'Catalog protocol')} value={protocol} onChange={(value) => change('protocol', value)}
-          options={serverProtocols.map((value) => ({ value, label: modelProtocolLabel([value]) }))} disabled={action.busy} />}
-    {initial ? <SettingItem title="API Key" detail={maskProviderApiKey(initial.apiKey)} /> :
-      <SettingInput label="API Key" value={draft.apiKey} onChangeText={(value) => change('apiKey', value)}
-        placeholder={provider?.keyHint} editable={!action.busy} autoComplete="off" autoCapitalize="none" autoCorrect={false} secureTextEntry maxLength={512} />}
-    <SettingActions>
-      <SettingButton label={models ? t('刷新模型目录', 'Refresh catalog') : t('获取模型目录', 'Fetch model catalog')} onPress={findModels} disabled={action.busy || !canProbe} />
-    </SettingActions>
-    {models && <>
-      <SettingInput label={t('搜索模型', 'Search models')} value={query} onChangeText={(value) => { setQuery(value); setTake(30); }} autoCorrect={false} autoCapitalize="none" />
-      <SettingActions>
-        <SettingButton label={t('选择匹配模型', 'Select matching models')} disabled={action.busy || visible.length === 0 || selected.size >= MODEL_LIMIT}
+  const messages = text.modelsPage;
+  const dialog = provider ? messages.editDialog : messages.dialog;
+  const visible = (models ?? []).filter((model) => (!selectedOnly || selected.has(model.name)) && model.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const title = provider ? messages.editDialog.title : initial ? messages.dialog.importTitle : messages.dialog.title;
+  const choose = () => {
+    setPreviousSelection(selected);
+    setSelectedOnly(false);
+    setQuery('');
+    setTake(30);
+    if (!catalogLoaded) findModels();
+  };
+  const cancelSelection = () => {
+    if (action.busy || !previousSelection) return;
+    setSelected(previousSelection);
+    setPreviousSelection(undefined);
+  };
+  const keyLabel = provider ? messages.editDialog.rotateKey : messages.dialog.apiKey;
+  const picker = messages.selectDialog;
+  return <SettingDialog workspace title={previousSelection ? picker.title : title} maxWidth={previousSelection ? 680 : 480}
+    description={previousSelection ? picker.description : !provider ? messages.dialog.description : undefined}
+    onClose={previousSelection ? cancelSelection : () => { if (!action.busy) close(); }}>
+    {previousSelection ? <>
+      <View style={styles.modelToolbar}>
+        <SettingsButton label={picker.all + ' ' + (models?.length ?? 0)} small variant={selectedOnly ? 'ghost' : 'outline'} onPress={() => setSelectedOnly(false)} />
+        <SettingsButton label={picker.selected + ' ' + selected.size} small variant={selectedOnly ? 'outline' : 'ghost'} onPress={() => setSelectedOnly(true)} />
+        <View style={styles.spacer} />
+        <SettingsButton label={picker.refresh} icon={RefreshCw} iconOnly small variant="ghost" onPress={findModels} disabled={action.busy || !canProbe} />
+      </View>
+      <SettingsTextInput accessibilityLabel={picker.search} placeholder={picker.search} value={query}
+        onChangeText={(value) => { setQuery(value); setTake(30); }} autoCorrect={false} autoCapitalize="none" />
+      <View style={styles.modelToolbar}>
+        <SettingsButton label={picker.selectVisible} small variant="ghost" disabled={action.busy || visible.length === 0 || selected.size >= MODEL_LIMIT}
           onPress={() => setSelected((current) => {
             const available = visible.filter((model) => !current.has(model.name)).slice(0, MODEL_LIMIT - current.size);
             return new Map([...current, ...available.map((model): [string, string[]] => [model.name, model.suggestedProtocols])]);
           })} />
-        <SettingButton label={t('清除选择', 'Clear selection')} disabled={action.busy || !selected.size} onPress={() => setSelected(new Map())} />
-      </SettingActions>
-      <SettingNote>{t(`已选 ${selected.size} 个模型`, `${selected.size} models selected`)}</SettingNote>
-      {!visible.length && <SettingNote>{t('没有匹配的模型', 'No matching models')}</SettingNote>}
-      {visible.slice(0, take).map((model) => {
-        const protocols = selected.get(model.name);
-        const choice = protocols?.join('+') ?? '';
-        const options = choices.some((option) => option.value === choice) ? choices :
-          [...choices, { value: choice, label: modelProtocolLabel(protocols ?? []) }];
-        return <SettingGroup key={model.name} title={model.name}>
-          <SettingSwitch label={t('使用模型', 'Use model')} value={Boolean(protocols)} disabled={action.busy || !protocols && selected.size >= MODEL_LIMIT}
-            onChange={(value) => select(model, value ? model.suggestedProtocols : undefined)} />
-          {protocols && choices.length > 0 && <SettingPicker label={t('模型协议', 'Model protocol')} value={choice} options={options}
-            disabled={action.busy} onChange={(value) => select(model, value.split('+'))} search />}
-        </SettingGroup>;
-      })}
-      {visible.length > take && <SettingButton label={t('显示更多模型', 'Show more models')} onPress={() => setTake(take + 30)} />}
+        <SettingsButton label={t('清除选择', 'Clear selection')} small variant="ghost" disabled={action.busy || !selected.size} onPress={() => setSelected(new Map())} />
+      </View>
+      <SettingsTable empty={selectedOnly && !query ? picker.emptySelected : picker.empty} loading={action.busy} actionWidth={0}
+        columns={[{ title: picker.column, width: 140 }, { title: picker.protocolColumn, width: 156 }]}
+        rows={visible.slice(0, take).map((model) => {
+          const protocols = selected.get(model.name);
+          const choice = protocols?.join('+') ?? '';
+          const options = choices.some((option) => option.value === choice) ? choices :
+            [...choices, { value: choice, label: modelProtocolLabel(protocols ?? []) }];
+          return {
+            id: model.name,
+            cells: [
+              <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: Boolean(protocols) }} style={styles.providerName}
+                disabled={action.busy || !protocols && selected.size >= MODEL_LIMIT} onPress={() => select(model, protocols ? undefined : model.suggestedProtocols)}>
+                <View style={[styles.checkbox, { borderColor: input, backgroundColor: protocols ? colors.accent : colors.background }]}>
+                  {protocols && <Check size={12} color={colors.background} />}
+                </View>
+                <Text numberOfLines={1} style={[styles.providerMeta, styles.mono, { color: colors.foreground }]}>{model.name}</Text>
+              </Pressable>,
+              protocols && choices.length > 0 ? <SettingsSelect label={picker.protocolFor.replace('{model}', model.name)} value={choice} options={options}
+                disabled={action.busy} onChange={(value) => select(model, value.split('+'))} /> :
+                <Text numberOfLines={1} style={[styles.providerMeta, { color: colors.muted }]}>{modelProtocolLabel(model.suggestedProtocols)}</Text>,
+            ],
+          };
+        })} />
+      {visible.length > take && <SettingsButton label={t('显示更多模型', 'Show more models')} small variant="ghost" onPress={() => setTake(take + 30)} />}
+      <ActionState state={action} />
+      <View style={styles.footer}>
+        <SettingsButton label={t('取消', 'Cancel')} variant="ghost" onPress={cancelSelection} disabled={action.busy} />
+        <SettingsButton label={t('确认', 'Confirm')} variant="primary" onPress={() => setPreviousSelection(undefined)} disabled={action.busy || !selected.size} />
+      </View>
+    </> : <>
+      <SettingsField label={dialog.name} compact>
+        <ProviderNameField label={dialog.name} name={draft.name} placeholder={preset?.name || messages.dialog.namePlaceholder}
+          icon={draft.icon} automaticIcon={preset?.icon} origin={session.origin} disabled={action.busy}
+          onNameChange={(value) => change('name', value)} onIconChange={(value) => change('icon', value)} />
+      </SettingsField>
+      <SettingsField label={dialog.baseURL} compact>
+        <SettingsTextInput accessibilityLabel={dialog.baseURL} value={draft.baseURL} onChangeText={(value) => change('baseURL', value)}
+          editable={!provider && !initial && !action.busy} autoCapitalize="none" autoCorrect={false} keyboardType="url" maxLength={512} placeholder="https://api.example.com/v1" />
+        <Text style={[styles.footnote, { color: colors.muted }]}>{provider ? messages.editDialog.endpointLocked : messages.dialog.baseURLHint}</Text>
+      </SettingsField>
+      {!provider && <SettingsField label={t('目录协议', 'Catalog protocol')} compact>
+        <SettingsSelect label={t('目录协议', 'Catalog protocol')} value={protocol} onChange={(value) => change('protocol', value)}
+          options={serverProtocols.map((value) => ({ value, label: modelProtocolLabel([value]) }))} disabled={action.busy} />
+      </SettingsField>}
+      <SettingsField label={keyLabel} compact>
+        <SettingsTextInput accessibilityLabel={keyLabel} value={initial ? maskProviderApiKey(initial.apiKey) : draft.apiKey} onChangeText={(value) => change('apiKey', value)}
+          placeholder={provider?.keyHint || (provider ? messages.editDialog.rotateKeyPlaceholder : messages.dialog.apiKeyPlaceholder)}
+          editable={!initial && !action.busy} autoComplete="off" autoCapitalize="none" autoCorrect={false} secureTextEntry={!initial} maxLength={512} />
+      </SettingsField>
+      <SettingsField label={dialog.models} compact>
+        <Pressable accessibilityRole="button" accessibilityLabel={picker.title} disabled={action.busy || !canProbe} onPress={choose}
+          style={[styles.modelTrigger, { borderColor: colorOpacity(input, .4), opacity: action.busy || !canProbe ? .5 : 1 }]}>
+          <Text numberOfLines={1} style={[styles.modelSummary, { color: colors.muted }]}>
+            {selected.size ? [...selected.keys()].slice(0, 3).join(' · ') + (selected.size > 3 ? `  +${selected.size - 3}` : '') : picker.placeholder}
+          </Text>
+          <ChevronRight size={14} color={colors.muted} />
+        </Pressable>
+      </SettingsField>
+      {action.error && <SettingNote error>{action.error}</SettingNote>}
+      <View style={styles.footer}>
+        <SettingsButton label={t('取消', 'Cancel')} variant="ghost" disabled={action.busy} onPress={close} />
+        <SettingsButton label={t('保存', 'Save')} variant="primary" disabled={action.busy || !models || !selected.size || !allowed} onPress={save} />
+      </View>
     </>}
-    <ActionState state={action} />
-    <SettingActions><SettingButton label={t('保存服务', 'Save provider')} primary
-      disabled={action.busy || !models || !selected.size || !allowed} onPress={save} /></SettingActions>
   </SettingDialog>;
 }
 
@@ -247,6 +311,9 @@ function ImportDialog({ session, access, remaining, initial, close, onImport }: 
 
 export function ModelSettings({ session }: { session: SessionHost }) {
   const t = useSettingsText();
+  const text = useSettingsMessages().modelsPage;
+  const { colors } = useMobileTheme();
+  const toast = useSettingsToast();
   const access = useNativePersonalProviderAccess(session);
   const list = useSettingsResource(useCallback((signal: AbortSignal) => settingRequest<PersonalProviderListResponse>(session, PATH, 'GET', undefined, signal), [session]), access.enabled);
   const action = useSettingAction();
@@ -254,6 +321,7 @@ export function ModelSettings({ session }: { session: SessionHost }) {
   const [importing, setImporting] = useState(false);
   const [queue, setQueue] = useState<ProviderImportLink[]>([]);
   const [initialLink, setInitialLink] = useState('');
+  const [details, setDetails] = useState<{ title: string; value: string }>();
   useEffect(() => {
     const read = (url: string | null) => {
       if (url?.startsWith('com.deeix.chat:/import#')) {
@@ -269,43 +337,92 @@ export function ModelSettings({ session }: { session: SessionHost }) {
   if (!access.enabled || !access.value) return <SettingNote>{t('当前账号未启用自带 API Key。', 'Personal API keys are unavailable for this account.')}</SettingNote>;
   const providers = list.value?.providers ?? [];
   const remaining = Math.max(0, access.value.maxPerUser - providers.length);
-  const labels = { cancel: t('取消', 'Cancel'), confirm: t('删除', 'Delete') };
+  const labels = { cancel: t('取消', 'Cancel'), confirm: text.actions.delete };
   const next = () => { setQueue((items) => items.slice(1)); setEditor(undefined); };
   const saved = () => { next(); list.retry(); };
   return <>
-    <SettingGroup title={t('模型服务', 'Model providers')}>
-      <SettingNote>{t(`已添加 ${providers.length} 个服务 · 上限 ${access.value.maxPerUser}`, `${providers.length} providers · Limit ${access.value.maxPerUser}`)}</SettingNote>
-      <SettingActions>
-        <SettingButton label={t('添加服务', 'Add provider')} primary disabled={!list.value || remaining === 0 || action.busy} onPress={() => setEditor(true)} />
-        <SettingButton label={t('导入链接', 'Import links')} disabled={!list.value || action.busy} onPress={() => setImporting(true)} />
-      </SettingActions>
-      {!list.value ? <ResourceState error={list.error} retry={list.retry} /> : !providers.length && <SettingNote>{t('还没有个人模型服务', 'No personal model providers yet')}</SettingNote>}
-      <ActionState state={action} />
-    </SettingGroup>
-    {providers.map((provider) => {
-      const suspended = provider.status === 'suspended';
-      const enabled = provider.status === 'active';
-      const models = modelsFor(provider);
-      return <SettingGroup key={provider.id} title={provider.name || provider.host}>
-        <SettingNote>{[provider.host, modelProtocolLabel([provider.protocol]), provider.keyHint].filter(Boolean).join(' · ')}</SettingNote>
-        <SettingItem title={t('状态', 'Status')} detail={suspended ? t('已被管理员停用', 'Suspended by an administrator') : enabled ? t('已启用', 'Active') : t('已停用', 'Disabled')} />
-        {provider.lastError && <SettingNote error>{provider.lastError}</SettingNote>}
-        {provider.lastCheckedAt && <SettingNote>{t('最近检测', 'Last checked')} {new Date(provider.lastCheckedAt).toLocaleString(session.user.locale || undefined)}</SettingNote>}
-        <SettingItem title={t('已启用模型', 'Enabled models')} detail={models.map((model) => `${model.name} · ${modelProtocolLabel(model.suggestedProtocols)}`).join('\n')} />
-        <SettingActions>
-          <SettingButton label={t('编辑', 'Edit')} disabled={action.busy || suspended} onPress={() => setEditor(provider)} />
-          <SettingButton label={enabled ? t('停用', 'Disable') : t('启用', 'Enable')} disabled={action.busy || suspended} onPress={() => void action.run(async () => {
-            await settingRequest(session, PATH + '/' + encodeURIComponent(provider.id), 'PATCH', { enabled: !enabled });
-            list.retry();
-          }, t('状态已更新', 'Status updated'))} />
-          <SettingButton label={t('删除', 'Delete')} danger disabled={action.busy} onPress={() => confirmSetting(t('删除服务', 'Delete provider'), provider.name || provider.host,
-            labels, () => void action.run(async () => { await settingRequest(session, PATH + '/' + encodeURIComponent(provider.id), 'DELETE'); list.retry(); }, t('服务已删除', 'Provider deleted')))} />
-        </SettingActions>
-      </SettingGroup>;
-    })}
+    <SettingsSection title={text.title} actions={<>
+      <SettingsButton label={text.importLink.open} icon={Link2} small variant="ghost" disabled={action.busy} onPress={() => setImporting(true)} />
+      <SettingsButton label={text.add} icon={Plus} small variant="primary" disabled={!list.value || remaining === 0 || action.busy} onPress={() => setEditor(true)} />
+    </>}>
+      {list.error && <ResourceState error={list.error} retry={list.retry} />}
+      <SettingsTable actionWidth={48} empty={text.empty} loading={!list.value && !list.error} columns={[
+        { title: text.columns.name, width: 200 }, { title: text.columns.baseURL, width: 168 },
+        { title: text.columns.models, width: 64, center: true }, { title: text.columns.status, width: 80 },
+      ]} rows={providers.map((provider) => {
+        const suspended = provider.status === 'suspended';
+        const enabled = provider.status === 'active';
+        const models = modelsFor(provider);
+        const path = PATH + '/' + encodeURIComponent(provider.id);
+        const name = provider.name || provider.host;
+        const status = suspended ? text.status.suspended : !enabled ? text.status.disabled : provider.lastError ? text.status.error : text.status.active;
+        const providerInfo = [suspended ? text.suspendedHint : status, provider.keyHint, provider.lastError, provider.lastCheckedAt
+          ? t('最近检测', 'Last checked') + ' ' + new Date(provider.lastCheckedAt).toLocaleString(session.user.locale || undefined) : ''].filter(Boolean).join('\n');
+        return {
+          id: provider.id, muted: !enabled,
+          cells: [
+            <View style={styles.providerName}>
+              <SettingsModelIcon origin={session.origin} icon={resolveModelProviderIcon(provider.icon, provider.baseURL)} />
+              <Text numberOfLines={1} style={[styles.providerTitle, { color: colors.foreground }]}>{name}</Text>
+            </View>,
+            <Text numberOfLines={1} style={[styles.providerMeta, styles.mono, { color: colors.muted }]}>{provider.baseURL}</Text>,
+            <Pressable accessibilityRole="button" accessibilityLabel={name + ' ' + text.columns.models} disabled={!models.length} hitSlop={8}
+              onPress={() => setDetails({ title: name, value: models.map((model) => `${model.name} · ${modelProtocolLabel(model.suggestedProtocols)}`).join('\n') })}>
+              <Text style={[styles.providerMeta, { color: colors.muted, fontVariant: ['tabular-nums'] }]}>{models.length}</Text>
+            </Pressable>,
+            <Pressable accessibilityRole="button" accessibilityLabel={status} hitSlop={6}
+              onPress={() => setDetails({ title: name, value: providerInfo })}>
+              <Text numberOfLines={1} style={[styles.status, { backgroundColor: colorOpacity(colors.bubble, .65),
+                color: suspended || provider.lastError ? colors.danger : enabled ? colors.foreground : colors.muted }]}>{status}</Text>
+            </Pressable>,
+          ],
+          action: <SettingsDropdown label={text.actions.more} icon={Ellipsis} iconOnly disabled={action.busy} options={[
+            { label: text.actions.edit, icon: PencilLine, disabled: suspended, action: () => setEditor(provider) },
+            { label: text.actions.check, icon: RefreshCw, disabled: suspended, action: () => void action.run(async () => {
+              try {
+                const response = await settingRequest<PersonalProviderModelsResponse>(session, path + '/models');
+                const count = response.models?.length ?? 0;
+                toast.show(t(`连接成功 · ${count} 个模型`, `Connected · ${count} models`));
+              } finally { list.retry(); }
+            }) },
+            { label: enabled ? text.actions.disable : text.actions.enable, icon: enabled ? Ban : CirclePlay, disabled: suspended, action: () => void action.run(async () => {
+              await settingRequest(session, path, 'PATCH', { enabled: !enabled });
+              list.retry();
+              toast.show(enabled ? text.toasts.disabled : text.toasts.enabled);
+            }) },
+            { label: text.actions.delete, icon: Trash2, danger: true, action: () => confirmSetting(text.deleteDialog.title,
+              text.deleteDialog.description.replace('{name}', name), labels, () => void action.run(async () => {
+                await settingRequest(session, path, 'DELETE');
+                list.retry();
+                toast.show(text.toasts.deleted);
+              })) },
+          ]} />,
+        };
+      })} />
+      <Text style={[styles.footnote, { color: colors.muted }]}>{text.footnote.replace('{max}', String(access.value.maxPerUser))}</Text>
+      {action.error && <SettingNote error>{action.error}</SettingNote>}
+    </SettingsSection>
+    {details && <SettingDialog title={details.title} onClose={() => setDetails(undefined)}>
+      <SettingNote>{details.value}</SettingNote>
+    </SettingDialog>}
     {importing && <ImportDialog session={session} access={access.value} remaining={remaining} initial={initialLink}
       close={() => { setImporting(false); setInitialLink(''); }} onImport={(items) => { setImporting(false); setInitialLink(''); setQueue(items); }} />}
     {(editor || queue.length > 0) && <ProviderEditor key={queue[0]?.host + ':' + queue.length + ':' + (typeof editor === 'object' ? editor.id : '')}
       session={session} access={access.value} provider={typeof editor === 'object' ? editor : undefined} initial={queue[0]} onSaved={saved} close={next} />}
   </>;
 }
+
+const styles = StyleSheet.create({
+  modelToolbar: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 },
+  spacer: { flex: 1, minWidth: 0 },
+  checkbox: { width: 16, height: 16, borderWidth: 1, borderRadius: 4, alignItems: 'center', justifyContent: 'center' },
+  modelTrigger: { height: 32, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 6 },
+  modelSummary: { flex: 1, fontSize: 12, minWidth: 0 },
+  footer: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
+  providerName: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 },
+  providerTitle: { fontSize: 12, fontWeight: '500', flexShrink: 1 },
+  providerMeta: { fontSize: 11, lineHeight: 16, flexShrink: 1 },
+  mono: { fontFamily: 'monospace' },
+  status: { alignSelf: 'flex-start', fontSize: 11, lineHeight: 15, borderRadius: 5, overflow: 'hidden', paddingHorizontal: 6, paddingVertical: 2 },
+  footnote: { fontSize: 11, lineHeight: 17 },
+});

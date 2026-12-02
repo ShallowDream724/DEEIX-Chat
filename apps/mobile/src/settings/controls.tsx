@@ -130,21 +130,37 @@ export function SettingSwitch({ label, detail, value, onChange, disabled }: {
   </SettingItem>;
 }
 
-export function SettingDialog({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+export function SettingDialog({ title, children, onClose, maxWidth, workspace, description }: {
+  title: string; children: ReactNode; onClose: () => void; maxWidth?: number; workspace?: boolean; description?: string;
+}) {
   const t = useSettingsText();
   const { colors, dark } = useMobileTheme();
   return <Modal transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
-    <SafeAreaView style={[styles.overlay, { backgroundColor: colors.scrim }]}>
+    <SafeAreaView style={[styles.overlay, { backgroundColor: workspace ? '#00000080' : colors.scrim }]}>
       <AndroidSystemBars dark={dark} />
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.modalPosition}>
-        <View accessibilityViewIsModal style={[styles.modal, { backgroundColor: colors.background, borderColor: colors.border }]}>
-          <View style={styles.modalHeader}>
-            <Text accessibilityRole="header" style={[styles.heading, { color: colors.foreground, flex: 1 }]}>{title}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel={t('关闭', 'Close')} onPress={onClose} hitSlop={8}>
-              <X size={21} color={colors.subtle} />
-            </Pressable>
-          </View>
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.modalContent}>{children}</ScrollView>
+        {workspace && <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={onClose} />}
+        <View accessibilityViewIsModal style={[styles.modal, workspace && styles.workspaceModal,
+          { backgroundColor: colors.background, borderColor: workspace ? colors.border + '99' : colors.border }, maxWidth !== undefined && { maxWidth }]}>
+          {workspace ? (
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.workspaceModalContent}>
+              <View style={styles.workspaceModalHeader}>
+                <Text accessibilityRole="header" style={[styles.workspaceModalTitle, { color: colors.foreground }]}>{title}</Text>
+                {description && <Text style={[styles.workspaceModalDescription, { color: colors.muted }]}>{description}</Text>}
+              </View>
+              {children}
+            </ScrollView>
+          ) : (
+            <>
+              <View style={styles.modalHeader}>
+                <Text accessibilityRole="header" style={[styles.heading, { color: colors.foreground, flex: 1 }]}>{title}</Text>
+                <Pressable accessibilityRole="button" accessibilityLabel={t('关闭', 'Close')} onPress={onClose} hitSlop={8}>
+                  <X size={21} color={colors.subtle} />
+                </Pressable>
+              </View>
+              <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.modalContent}>{children}</ScrollView>
+            </>
+          )}
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -235,6 +251,11 @@ const styles = StyleSheet.create({
   modal: { width: '100%', maxWidth: 560, maxHeight: '100%', borderWidth: 1, borderRadius: 13, overflow: 'hidden' },
   modalHeader: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 15, paddingBottom: 8, gap: 8 },
   modalContent: { padding: 16, paddingTop: 4, gap: 10 },
+  workspaceModal: { borderRadius: 8 },
+  workspaceModalContent: { padding: 20, gap: 16 },
+  workspaceModalHeader: { gap: 6 },
+  workspaceModalTitle: { fontSize: 14, lineHeight: 20, fontWeight: '600' },
+  workspaceModalDescription: { fontSize: 12, lineHeight: 20 },
   toastPosition: { position: 'absolute', maxWidth: '94%' },
   toast: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 10,
     borderRadius: 8, borderWidth: 1, elevation: 2 },

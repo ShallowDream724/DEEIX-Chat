@@ -1,13 +1,21 @@
-import { IMAGE_PRICING_DISPLAY_FIELDS, emptyImagePricingForm, imagePricingFromForm, imagePricingToForm, parseImagePricing } from '@deeix/core/billing/image-pricing';
+import type { ModelOptionPolicyResponse, NativeToolDefinitionResponse } from '@deeix/api-contract';
+import { imagePricingFromForm, imagePricingToForm, parseImagePricing } from '@deeix/core/billing/image-pricing';
 import { createSchedulePeriodForm, normalizeSchedulePeriods, parseSchedulePricing, schedulePeriodsToForm, stringifySchedulePricing, WEEKDAY_ORDER } from '@deeix/core/billing/schedule-pricing';
-import { useCallback, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { CodeXml, Copy, Pencil } from 'lucide-react-native';
+import { useCallback, useState, type ReactNode } from 'react';
+import { StyleSheet, View, type TextInputProps } from 'react-native';
 import type { SessionHost } from '../session/host';
-import { useSettingsResource } from '../settings/api';
+import { settingRequest, useSettingsResource } from '../settings/api';
 import {
-  ResourceState, SettingActions, SettingButton, SettingDialog, SettingGroup, SettingInput, SettingItem, SettingNote, SettingPicker,
-  SettingSwitch, useSettingsText,
+  ResourceState, SettingActions, SettingButton, SettingItem, useSettingsText, type SettingOption,
 } from '../settings/controls';
+import {
+  AdminConfigButton, AdminConfigDialog, AdminConfigField, AdminConfigHint as SettingNote, AdminConfigInput, AdminConfigList,
+  AdminConfigSectionFrame, AdminConfigSelect, AdminConfigSwitch,
+} from './AdminConfigLayout';
+import { AdminImagePriceFields } from './AdminNativeToolPricing';
+import { AdminModelCapabilityPresets } from './AdminModelCapabilityPresets';
+import { AdminModelParameters, applyModelParameters, modelParameters, parametersValid } from './AdminModelParameters';
 import { RelationInput, adminRequest } from './AdminResourceForm';
 import { asRows, fieldChoices, fieldLabel, isRow, parseChoices } from './admin-resource-data';
 import type { AdminRow, LocalLabel, Relation } from './admin-types';
@@ -20,8 +28,8 @@ export function supportsStructuredField(name: string): name is EditorName {
 
 type EditorProps = { session: SessionHost; value: string; onApply: (value: string) => void };
 
-export function AdminStructuredField({ name, value, session, disabled, onChange }: {
-  name: EditorName; value: string; session: SessionHost; disabled?: boolean; onChange: (value: string) => void;
+export function AdminStructuredField({ name, value, session, resourceDraft, disabled, onChange }: {
+  name: EditorName; value: string; session: SessionHost; resourceDraft?: AdminRow; disabled?: boolean; onChange: (value: string) => void;
 }) {
   const t = useSettingsText();
   const [mode, setMode] = useState<'structured' | 'advanced'>();
@@ -32,13 +40,16 @@ export function AdminStructuredField({ name, value, session, disabled, onChange 
   function onApply(next: string) { onChange(next); close(); }
   const props = { session, value, onApply };
   return <>
-    <SettingItem title={title} detail={value && value !== '[]' && value !== '{}' ? t('已配置', 'Configured') : t('未配置', 'Not configured')}>
-      <SettingButton label={t('编辑', 'Edit')} disabled={disabled} onPress={() => setMode('structured')} />
-    </SettingItem>
-    {mode && <SettingDialog title={title} onClose={close}>
+    <AdminConfigField label={title}
+      detail={value && value !== '[]' && value !== '{}' ? t('已配置', 'Configured') : t('未配置', 'Not configured')}
+      control={<AdminConfigButton label={t('编辑', 'Edit')} icon={Pencil} disabled={disabled} onPress={() => setMode('structured')} />} />
+    {mode && <AdminConfigDialog title={title} onClose={close} maxWidth={mode === 'advanced' ? 600 : 560} actions={
+      mode === 'structured' ? <AdminConfigButton label={t('高级 JSON', 'Advanced JSON')} icon={CodeXml} ghost
+        onPress={() => { setRaw(value); setMode('advanced'); }} /> : undefined
+    }>
       {mode === 'advanced' ? <>
-        <SettingInput label={t('高级 JSON', 'Advanced JSON')} value={raw} onChangeText={(next) => { setRaw(next); setInvalid(false); }}
-          multiline autoCapitalize="none" autoCorrect={false} />
+        <AdminConfigInput label={t('高级 JSON', 'Advanced JSON')} value={raw} onChangeText={(next) => { setRaw(next); setInvalid(false); }}
+          multiline autoCapitalize="none" autoCorrect={false} style={styles.advanced} />
         {invalid && <SettingNote error>{t('请检查 JSON 格式。', 'Check the JSON format.')}</SettingNote>}
         <ApplyButton onApply={() => {
           try {
@@ -54,13 +65,12 @@ export function AdminStructuredField({ name, value, session, disabled, onChange 
         {name === 'imagePricingJSON' && <ImageEditor {...props} />}
         {name === 'tieredPricingJSON' && <TierEditor {...props} />}
         {name === 'schedulePricingJSON' && <ScheduleEditor {...props} />}
-        {name === 'capabilitiesJSON' && <CapabilitiesEditor {...props} />}
+        {name === 'capabilitiesJSON' && <CapabilitiesEditor {...props} resourceDraft={resourceDraft} />}
         {name === 'policy' && <ModerationEditor {...props} />}
         {name === 'headersJSON' && <HeadersEditor {...props} />}
         {name === 'protocolDefaultsJSON' && <ProtocolDefaultsEditor {...props} />}
-        <SettingButton label={t('高级 JSON', 'Advanced JSON')} onPress={() => { setRaw(value); setMode('advanced'); }} />
       </>}
-    </SettingDialog>}
+    </AdminConfigDialog>}
   </>;
 }
 
@@ -72,7 +82,7 @@ function objectValue(value: string): AdminRow { const parsed = parse(value); ret
 
 function ApplyButton({ onApply, disabled }: { onApply: () => void; disabled?: boolean }) {
   const t = useSettingsText();
-  return <SettingActions><SettingButton primary label={t('应用', 'Apply')} onPress={onApply} disabled={disabled} /></SettingActions>;
+  return <View style={styles.apply}><AdminConfigButton primary label={t('应用', 'Apply')} onPress={onApply} disabled={disabled} /></View>;
 }
 
 const ruleOptions: readonly [string, LocalLabel][] = [
@@ -108,21 +118,11 @@ function RulesEditor({ session, value, onApply }: EditorProps) {
   </>;
 }
 
-const imageLabels: Record<string, LocalLabel> = {
-  textInput: ['文本输入', 'Text input'], textOutput: ['文本输出', 'Text output'], imageInput: ['图片输入', 'Image input'],
-  imageOutput: ['图片输出', 'Image output'], cachedTextInput: ['缓存文本输入', 'Cached text input'], cachedImageInput: ['缓存图片输入', 'Cached image input'],
-};
 function ImageEditor({ value, onApply }: EditorProps) {
-  const t = useSettingsText();
   const [draft, setDraft] = useState(() => imagePricingToForm(parseImagePricing(value)));
   const parsed = imagePricingFromForm(draft);
   return <>
-    <SettingSwitch label={t('启用图片 Token 定价', 'Enable image token pricing')} value={draft !== null}
-      onChange={(enabled) => setDraft(enabled ? emptyImagePricingForm() : null)} />
-    {draft && <SettingNote>{t('单位为美元 / 百万 Token。', 'Prices are USD per million tokens.')}</SettingNote>}
-    {draft && IMAGE_PRICING_DISPLAY_FIELDS.map(([field, key]) => <SettingInput key={field} label={t(...imageLabels[key])}
-      value={draft[field] ?? ''} onChangeText={(value) => setDraft({ ...draft, [field]: value })} keyboardType="decimal-pad" />)}
-    {draft && parsed === undefined && <SettingNote>{t('填入五项必填价格。文本输出价格可以留空。', 'Enter the five required prices. Text output pricing is optional.')}</SettingNote>}
+    <AdminImagePriceFields value={draft} onChange={setDraft} />
     <ApplyButton disabled={parsed === undefined} onApply={() => onApply(parsed ? JSON.stringify(parsed) : '')} />
   </>;
 }
@@ -194,14 +194,27 @@ const outputAliases = ['maxOutputTokens', 'max_output_tokens'];
 function readLimit(draft: AdminRow, keys: string[]) {
   return keys.map((key) => draft[key]).find((value) => Number(value) > 0);
 }
-function CapabilitiesEditor({ value, onApply }: EditorProps) {
+function CapabilitiesEditor({ session, value, onApply, resourceDraft }: EditorProps & { resourceDraft?: AdminRow }) {
   const t = useSettingsText();
   const [draft, setDraft] = useState(() => objectValue(value));
+  const [parameters, setParameters] = useState(() => modelParameters(draft));
+  const [parametersTouched, setParametersTouched] = useState(false);
+  const [toolsTouched, setToolsTouched] = useState(false);
+  const [presetOpen, setPresetOpen] = useState(false);
+  const [invalidSource, setInvalidSource] = useState(Boolean(value.trim() && !isRow(parse(value))));
   const [context, setContext] = useState(() => draft._deeixContextWindowMode === 'auto' ? '' : String(readLimit(draft, contextAliases) ?? ''));
   const [output, setOutput] = useState(() => String(readLimit(draft, outputAliases) ?? ''));
   const [reasoning, setReasoning] = useState<AdminRow | null>(() => isRow(draft.reasoning) ? draft.reasoning : null);
   const [modalities, setModalities] = useState<string[] | null>(() => Array.isArray(draft.inputModalities) ? parseChoices(draft.inputModalities) : null);
   const [tab, setTab] = useState('limits');
+  const loadNativeTools = useCallback((signal: AbortSignal) =>
+    settingRequest<ModelOptionPolicyResponse>(session, '/settings/model-option-policy', 'GET', undefined, signal), [session]);
+  const catalog = useSettingsResource(loadNativeTools, tab === 'tools');
+  const protocols = parseChoices(resourceDraft?.protocolsJSON ?? resourceDraft?.protocols);
+  const promptCacheSupported = !protocols.length || protocols.some((protocol) => protocol === 'openai_chat_completions' || protocol === 'openai_responses') || isRow(draft.promptCache);
+  const isImageModel = parseChoices(resourceDraft?.kindsJSON ?? resourceDraft?.kinds).some((kind) => kind === 'image_gen' || kind === 'image_edit') || isRow(draft.image);
+  const promptCache = isRow(draft.promptCache) ? draft.promptCache : {};
+  const tools = asRows(draft.nativeTools);
   const levels = parseChoices(reasoning?.levels);
   const budgets = isRow(reasoning?.budgets) ? reasoning.budgets : {};
   const hasBudget = typeof reasoning?.format === 'string' && (reasoning.format.endsWith('_budget') || reasoning.format === 'qwen');
@@ -213,8 +226,38 @@ function CapabilitiesEditor({ value, onApply }: EditorProps) {
     (reasoning.format === 'qwen' || !hasBudget || levels.filter((level) => level !== 'none')
       .every((level) => Number.isSafeInteger(Number(budgets[level])) && Number(budgets[level]) > 0));
   const update = (key: string, next: unknown) => setDraft((previous) => ({ ...previous, [key]: next }));
+  function replace(next: string) {
+    const parsed = objectValue(next);
+    setDraft(parsed);
+    setParameters(modelParameters(parsed));
+    setParametersTouched(false);
+    setToolsTouched(false);
+    setContext(parsed._deeixContextWindowMode === 'auto' ? '' : String(readLimit(parsed, contextAliases) ?? ''));
+    setOutput(String(readLimit(parsed, outputAliases) ?? ''));
+    setReasoning(isRow(parsed.reasoning) ? parsed.reasoning : null);
+    setModalities(Array.isArray(parsed.inputModalities) ? parseChoices(parsed.inputModalities) : null);
+    setInvalidSource(false);
+    setPresetOpen(false);
+  }
+  const parametersOK = !parametersTouched || parametersValid(parameters);
+  const toolIDs = new Set<string>();
+  const enabledTools = tools.filter((tool) => tool.enabled !== false);
+  const toolsOK = !toolsTouched || enabledTools.every((tool) => {
+    const key = String(tool.key ?? '').trim();
+    const payload = nativeToolPayload(tool);
+    if (!key || toolIDs.has(key) || !parseChoices(tool.protocols).length || !payload || (!tool.type && !payload.type)) return false;
+    toolIDs.add(key);
+    return true;
+  });
   function apply() {
     const next = { ...draft };
+    if (parametersTouched) applyModelParameters(next, parameters);
+    if (toolsTouched) {
+      if (enabledTools.length) next.nativeTools = enabledTools.map((tool) => ({
+        ...tool, key: String(tool.key).trim(), enabled: true, payload: nativeToolPayload(tool),
+      }));
+      else delete next.nativeTools;
+    }
     if (context || draft._deeixContextWindowMode !== 'auto') {
       for (const key of [...contextAliases, '_deeixContextWindowMode']) delete next[key];
       if (context) next.contextWindow = contextValue;
@@ -231,7 +274,9 @@ function CapabilitiesEditor({ value, onApply }: EditorProps) {
     onApply(Object.keys(next).length ? JSON.stringify(next) : '');
   }
   return <>
-    {value.trim() && !isRow(parse(value)) && <SettingNote error>{t('已保存的能力格式无效，请先通过高级 JSON 修正。', 'Correct the saved capability data in Advanced JSON.')}</SettingNote>}
+    {invalidSource && <SettingNote error>{t('已保存的能力格式无效，请先通过高级 JSON 修正。', 'Correct the saved capability data in Advanced JSON.')}</SettingNote>}
+    <AdminConfigButton label={t('复用模板', 'Reuse template')} icon={Copy} ghost onPress={() => setPresetOpen(true)} />
+    {presetOpen && <AdminModelCapabilityPresets session={session} resourceDraft={resourceDraft} onApply={replace} onClose={() => setPresetOpen(false)} />}
     <SettingActions>
       <SettingButton label={t('模型能力', 'Capabilities')} primary={tab === 'limits'} onPress={() => setTab('limits')} />
       <SettingButton label={t('参数', 'Parameters')} primary={tab === 'params'} onPress={() => setTab('params')} />
@@ -244,6 +289,16 @@ function CapabilitiesEditor({ value, onApply }: EditorProps) {
         label={size === 1_000_000 ? '1M' : `${size / 1000}K`} onPress={() => setContext(String(size))} />)}</SettingActions>
       <SettingInput label={t('最大输出（Token）', 'Maximum output (tokens)')} value={output} onChangeText={setOutput}
         keyboardType="number-pad" placeholder={t('自动', 'Automatic')} />
+      {isImageModel && <SettingSwitch label={t('图像流式调用', 'Image streaming calls')} value={!isRow(draft.image) || draft.image.stream !== false}
+        onChange={(enabled) => setDraft((previous) => {
+          const next = { ...previous };
+          const image = isRow(next.image) ? { ...next.image } : {};
+          if (enabled) delete image.stream;
+          else image.stream = false;
+          if (Object.keys(image).length) next.image = image;
+          else delete next.image;
+          return next;
+        })} />}
       <SettingSwitch label={t('自定义输入类型', 'Customize input modalities')} value={modalities !== null}
         onChange={(custom) => setModalities(custom ? ['text'] : null)} />
       {modalities && modalityNames.map(([key, label]) => <SettingSwitch key={key} label={t(...label)} disabled={key === 'text'}
@@ -267,53 +322,113 @@ function CapabilitiesEditor({ value, onApply }: EditorProps) {
           onChange={(value) => setReasoning({ ...reasoning, default: value })} options={levels.map((value) => ({ value, label: value }))} />
       </>}
     </>}
-    {tab === 'params' && <CapabilityRows value={draft.optionControls} field="optionControls" onChange={(next) => update('optionControls', next)} />}
-    {tab === 'tools' && <CapabilityRows value={draft.nativeTools} field="nativeTools" onChange={(next) => update('nativeTools', next)} />}
+    {tab === 'params' && <>
+      <AdminModelParameters rows={parameters} onChange={(next) => { setParameters(next); setParametersTouched(true); }} />
+      {promptCacheSupported && <PromptCacheFields value={promptCache} onChange={(next) => setDraft((previous) => {
+        const result = { ...previous };
+        if (Object.keys(next).length) result.promptCache = next;
+        else delete result.promptCache;
+        return result;
+      })} />}
+    </>}
+    {tab === 'tools' && <>
+      <CapabilityRows rows={tools} onChange={(next) => { update('nativeTools', next); setToolsTouched(true); }}
+        catalog={catalog.value?.nativeTools ?? []} protocols={protocols} />
+      {!catalog.value && <ResourceState error={catalog.error} retry={catalog.retry} />}
+    </>}
     {(!limitsValid || !reasoningValid) && <SettingNote error>{t('请检查 Token 限制和推理设置。', 'Check token limits and reasoning settings.')}</SettingNote>}
-    <ApplyButton disabled={!limitsValid || !reasoningValid || Boolean(value.trim() && !isRow(parse(value)))} onApply={apply} />
+    {!parametersOK && <SettingNote error>{t('请检查参数路径、选项和锁定参数的默认值。', 'Check parameter paths, options, and default values for locked parameters.')}</SettingNote>}
+    {!toolsOK && <SettingNote error>{t('请检查工具标识、工具类型和 Payload JSON。', 'Check tool keys, types, and payload JSON.')}</SettingNote>}
+    <ApplyButton disabled={!limitsValid || !reasoningValid || !parametersOK || !toolsOK || invalidSource} onApply={apply} />
   </>;
 }
 
-function CapabilityRows({ value, field, onChange }: {
-  value: unknown; field: 'optionControls' | 'nativeTools'; onChange: (rows: AdminRow[]) => void;
+function PromptCacheFields({ value, onChange }: { value: AdminRow; onChange: (value: AdminRow) => void }) {
+  const t = useSettingsText();
+  const availability = value.enabled === true ? 'enabled' : value.enabled === false ? 'disabled' : 'auto';
+  const mode = value.mode === 'explicit' ? 'explicit' : 'implicit';
+  const update = (enabled: string, mode: string) => {
+    const next = { ...value };
+    delete next.retention;
+    if (enabled === 'auto') delete next.enabled;
+    else next.enabled = enabled === 'enabled';
+    if (enabled !== 'disabled' && mode === 'explicit') {
+      next.mode = 'explicit';
+      next.ttl = '30m';
+    } else {
+      delete next.mode;
+      delete next.ttl;
+    }
+    onChange(next);
+  };
+  return <SettingGroup title={t('OpenAI 缓存配置', 'OpenAI cache configuration')}>
+    <SettingNote>{t('隐式缓存适用于支持自动缓存的 OpenAI 模型；显式断点仅 GPT-5.6 及后续模型支持。', 'Implicit caching is available on OpenAI models with automatic caching. Explicit breakpoints are available on GPT-5.6 and newer models.')}</SettingNote>
+    <SettingPicker label={t('启用策略', 'Availability')} value={availability} onChange={(next) => update(next, mode)} options={[
+      { value: 'auto', label: t('自动', 'Automatic') }, { value: 'enabled', label: t('开启', 'Enabled') },
+      { value: 'disabled', label: t('关闭', 'Disabled') },
+    ]} />
+    {availability !== 'disabled' && <SettingPicker label={t('缓存模式', 'Cache mode')} value={mode} onChange={(next) => update(availability, next)} options={[
+      { value: 'implicit', label: t('隐式', 'Implicit') }, { value: 'explicit', label: t('显式（GPT-5.6+）', 'Explicit (GPT-5.6+)') },
+    ]} />}
+    {availability !== 'disabled' && mode === 'explicit' && <AdminConfigField label={t('缓存时长', 'Cache duration')}
+      control={<SettingNote>30m</SettingNote>} />}
+  </SettingGroup>;
+}
+
+function nativeToolPayload(tool: AdminRow): AdminRow | undefined {
+  if (typeof tool.payload === 'string' && tool.payload.trim()) {
+    const parsed = parse(tool.payload);
+    return isRow(parsed) ? parsed : undefined;
+  }
+  return isRow(tool.payload) ? tool.payload : {};
+}
+
+function CapabilityRows({ rows, catalog, protocols, onChange }: {
+  rows: AdminRow[]; catalog: NativeToolDefinitionResponse[]; protocols: string[]; onChange: (rows: AdminRow[]) => void;
 }) {
   const t = useSettingsText();
-  const tools = field === 'nativeTools';
-  const rows = asRows(value);
+  const allProtocols = (fieldChoices({ name: 'protocol', type: 'string' }) ?? []).map(([value, label]) => ({ value, label: t(...label) }));
+  const known = new Set(rows.map((item) => item.key));
+  const choices = new Map<string, { entry: NativeToolDefinitionResponse; protocols: Set<string> }>();
+  for (const entry of catalog) {
+    if (known.has(entry.toolKey)) continue;
+    const group = choices.get(entry.toolKey);
+    if (group) group.protocols.add(entry.protocol);
+    else choices.set(entry.toolKey, { entry, protocols: new Set([entry.protocol]) });
+  }
+  const recommended = (allowed: ReadonlySet<string>) => protocols.some((item) => allowed.has(item));
+  const options = [...choices.values()].sort((left, right) => Number(recommended(right.protocols)) - Number(recommended(left.protocols)))
+    .map(({ entry }) => ({ value: entry.toolKey, label: [entry.provider, entry.label || entry.type || entry.toolKey].filter(Boolean).join(' · ') }));
   const update = (index: number, patch: AdminRow) => onChange(rows.map((item, at) => at === index ? { ...item, ...patch } : item));
   return <>
-    {rows.map((row, index) => <SettingGroup key={index} title={String(row.label || row[tools ? 'key' : 'path'] || (tools
-      ? t('原生工具', 'Native tool') : t('参数控件', 'Parameter control')))}>
-      <SettingInput label={tools ? t('工具标识', 'Tool key') : t('上游参数路径', 'Upstream parameter path')}
-        value={String(row[tools ? 'key' : 'path'] ?? '')}
-        autoCapitalize="none" onChangeText={(value) => update(index, tools ? { key: value } : { path: value })} />
+    <SettingNote>{t('配置该模型允许使用的官方原生工具；只有管理员在这里开启的官方工具才会进入会话配置。', 'Configure the official native tools available to this model. Tools enabled here can be selected in conversations.')}</SettingNote>
+    {!!options.length && <SettingPicker label={t('添加官方原生工具', 'Add official native tool')} value="" search options={options} onChange={(key) => {
+      const chosen = choices.get(key);
+      if (!chosen) return;
+      const { entry } = chosen;
+      onChange([...rows, { key, protocols: [...chosen.protocols], provider: entry.provider, type: entry.type,
+        label: entry.label, description: entry.description, payload: entry.payload, enabled: true, defaultEnabled: entry.defaultEnabled }]);
+    }} />}
+    {rows.map((row, index) => <SettingGroup key={index} title={String(row.label || row.key || t('自定义官方工具', 'Custom official tool'))}>
+      <SettingInput label={t('工具 Key', 'Tool key')} value={String(row.key ?? '')} autoCapitalize="none" onChangeText={(key) => update(index, { key })} />
+      <SettingInput label={t('厂商', 'Provider')} value={String(row.provider ?? '')} onChangeText={(provider) => update(index, { provider })} />
       <SettingInput label={t('显示名称', 'Display name')} value={String(row.label ?? '')} onChangeText={(label) => update(index, { label })} />
       <SettingInput label={t('说明', 'Description')} value={String(row.description ?? '')} onChangeText={(description) => update(index, { description })} />
-      {tools ? <>
-        <SettingInput label={t('上游工具类型', 'Upstream tool type')} value={String(row.type ?? '')}
-          onChangeText={(type) => update(index, { type, payload: { ...(isRow(row.payload) ? row.payload : {}), type } })} />
-        <SettingPicker label={t('选择协议', 'Select protocol')} value="" search
-          onChange={(protocol) => update(index, { protocols: [...new Set([...parseChoices(row.protocols), protocol])] })}
-          options={(fieldChoices({ name: 'protocol', type: 'string' }) ?? []).map(([value, label]) => ({ value, label: t(...label) }))} />
-        {parseChoices(row.protocols).map((protocol) => <SettingItem key={protocol} title={protocol}>
-          <SettingButton label={t('移除', 'Remove')} onPress={() => update(index, { protocols: parseChoices(row.protocols).filter((item) => item !== protocol) })} />
-        </SettingItem>)}
-        <SettingSwitch label={t('启用', 'Enabled')} value={row.enabled === true} onChange={(enabled) => update(index, { enabled })} />
-        <SettingSwitch label={t('默认开启', 'Default enabled')} value={row.defaultEnabled === true} onChange={(defaultEnabled) => update(index, { defaultEnabled })} />
-      </> : <>
-        <SettingPicker label={t('控件类型', 'Control type')} value={String(row.type ?? 'text')} onChange={(type) => update(index, { type })}
-          options={[
-            { value: 'text', label: t('文本', 'Text') }, { value: 'select', label: t('选项', 'Select') },
-            { value: 'number', label: t('数字', 'Number') }, { value: 'boolean', label: t('开关', 'Switch') },
-          ]} />
-        {row.type === 'select' && <SettingInput label={t('选项（用逗号分隔）', 'Options (comma-separated)')}
-          value={parseChoices(row.options).join(',')} onChangeText={(value) => update(index, { options: value.split(',') })}
-          autoCapitalize="none" />}
-      </>}
+      <SettingInput label={t('上游工具类型', 'Upstream tool type')} value={String(row.type ?? '')} onChangeText={(type) => update(index, { type })} />
+      <SettingPicker label={t('适用协议', 'Protocols')} value="" search onChange={(protocol) => {
+        update(index, { protocols: [...new Set([...parseChoices(row.protocols), protocol])] });
+      }} options={allProtocols} />
+      {parseChoices(row.protocols).map((protocol) => <SettingItem key={protocol} title={allProtocols.find((item) => item.value === protocol)?.label ?? protocol}>
+        <SettingButton label={t('移除', 'Remove')} onPress={() => update(index, { protocols: parseChoices(row.protocols).filter((item) => item !== protocol) })} />
+      </SettingItem>)}
+      <SettingInput label="Payload JSON" value={typeof row.payload === 'string' ? row.payload : JSON.stringify(row.payload ?? {}, null, 2)}
+        multiline autoCapitalize="none" autoCorrect={false} style={styles.monoInput} onChangeText={(payload) => update(index, { payload })} />
+      <SettingSwitch label={t('启用', 'Enabled')} value={row.enabled === true} onChange={(enabled) => update(index, { enabled })} />
+      <SettingSwitch label={t('默认开启', 'Default enabled')} value={row.defaultEnabled === true} onChange={(defaultEnabled) => update(index, { defaultEnabled })} />
       <SettingButton label={t('移除', 'Remove')} danger onPress={() => onChange(rows.filter((_, at) => at !== index))} />
     </SettingGroup>)}
-    <SettingActions><SettingButton label={tools ? t('添加工具', 'Add tool') : t('添加参数', 'Add parameter')}
-      onPress={() => onChange([...rows, tools ? { key: '', type: '', enabled: true, defaultEnabled: false, protocols: [] } : { path: '', type: 'text' }])} /></SettingActions>
+    <SettingActions><SettingButton label={t('自定义官方工具', 'Custom official tool')}
+      onPress={() => onChange([...rows, { key: '', type: '', payload: {}, enabled: true, defaultEnabled: false, protocols: [] }])} /></SettingActions>
   </>;
 }
 
@@ -346,8 +461,26 @@ function ModerationEditor({ session, value, onApply }: EditorProps) {
 function HeadersEditor({ value, onApply }: EditorProps) {
   const t = useSettingsText();
   const [rows, setRows] = useState(() => Object.entries(objectValue(value)).map(([key, value]) => ({ key, value: String(value) })));
-  const duplicate = new Set(rows.map((row) => row.key.toLowerCase())).size !== rows.length;
+  const [presetIssue, setPresetIssue] = useState('');
+  const duplicate = new Set(rows.map((row) => row.key.trim().toLowerCase())).size !== rows.length;
+
+  function insertPreset(id: string) {
+    const preset = headerPresets.find((option) => option.id === id);
+    if (!preset) return;
+    const current = new Map(rows.map((row) => [row.key.trim().toLowerCase(), row.value]));
+    if (id === 'affinity' && preset.values.some(([key, value]) => current.has(key.toLowerCase()) && current.get(key.toLowerCase()) !== value)) {
+      setPresetIssue(t('已有同名请求头且值不同。', 'A header with the same name already has a different value.'));
+      return;
+    }
+    const additions = preset.values.flatMap(([key, value]) => current.has(key.toLowerCase()) ? [] : [{ key, value }]);
+    setPresetIssue(additions.length ? '' : t('所选请求头已存在。', 'The selected headers already exist.'));
+    if (additions.length) setRows((previous) => [...previous, ...additions]);
+  }
+
   return <>
+    <SettingPicker label={t('快速填充请求头', 'Quick fill headers')} value=""
+      options={headerPresets.map(({ id, label }) => ({ value: id, label: t(...label) }))} onChange={insertPreset} />
+    {presetIssue && <SettingNote>{presetIssue}</SettingNote>}
     {rows.map((row, index) => <View style={styles.header} key={index}>
       <SettingInput label={t('请求头名称', 'Header name')} value={row.key} autoCapitalize="none"
         onChangeText={(key) => setRows(rows.map((item, at) => at === index ? { ...item, key } : item))} />
@@ -362,26 +495,77 @@ function HeadersEditor({ value, onApply }: EditorProps) {
   </>;
 }
 
+const headerPresets: readonly { id: string; label: LocalLabel; values: readonly (readonly [string, string])[] }[] = [
+  { id: 'conversation', label: ['会话 ID', 'Conversation ID'], values: [['X-Conversation-Id', '${DEEIX_CONVERSATION_ID}']] },
+  { id: 'session', label: ['会话认证 ID', 'Session ID'], values: [['X-Session-Id', '${DEEIX_SESSION_ID}']] },
+  { id: 'request', label: ['请求 ID', 'Request ID'], values: [['X-Request-Id', '${DEEIX_REQUEST_ID}']] },
+  { id: 'openai', label: ['OpenAI 客户端请求 ID', 'OpenAI client request ID'], values: [['X-Client-Request-Id', '${DEEIX_UPSTREAM_REQUEST_ID}']] },
+  { id: 'affinity', label: ['Codex 兼容会话亲和请求头', 'Codex-compatible affinity headers'], values: [
+    ['session-id', '${DEEIX_SESSION_ID}'], ['thread-id', '${DEEIX_CONVERSATION_ID}'], ['x-client-request-id', '${DEEIX_CONVERSATION_ID}'],
+  ] },
+];
+
+const defaultProtocols: readonly [key: string, title: LocalLabel, choices: readonly string[]][] = [
+  ['chat', ['对话', 'Chat'], ['openai_chat_completions', 'openai_responses', 'deepseek_responses', 'anthropic_messages',
+    'google_generate_content', 'gemini_interactions', 'xai_responses', 'openrouter_chat_completions', 'openrouter_responses', 'chat01_chat_completions']],
+  ['audio', ['音频', 'Audio'], ['openai_chat_completions', 'openai_responses', 'anthropic_messages', 'google_generate_content',
+    'xai_responses', 'openrouter_chat_completions', 'openrouter_responses']],
+  ['image_gen', ['图片生成', 'Image generation'], ['openai_image_generations', 'google_image_generation', 'gemini_interactions', 'xai_image', 'openrouter_images']],
+  ['image_edit', ['图片编辑', 'Image editing'], ['openai_image_edits', 'google_image_generation', 'gemini_interactions', 'xai_image_edits', 'openrouter_images']],
+  ['video_gen', ['视频生成', 'Video generation'], ['openai_video_generations', 'gemini_interactions', 'xai_video']],
+  ['video_extension', ['视频延长', 'Video extension'], ['xai_video_extensions']],
+];
+
 function ProtocolDefaultsEditor({ value, onApply }: EditorProps) {
   const t = useSettingsText();
   const [draft, setDraft] = useState(() => objectValue(value));
-  const kinds: readonly [string, LocalLabel][] = [
-    ['chat', ['对话', 'Chat']], ['image_gen', ['图片生成', 'Image generation']], ['image_edit', ['图片编辑', 'Image editing']],
-    ['video_gen', ['视频生成', 'Video generation']], ['video_extension', ['视频延长', 'Video extension']],
-  ];
+  const labels = new Map(fieldChoices({ name: 'protocol', type: 'string' }) ?? []);
   return <>
-    {kinds.map(([kind, name]) => <SettingPicker key={kind} label={t(...name)} value={String(draft[kind] ?? '')}
-      onChange={(value) => setDraft((previous) => {
-        const next = { ...previous };
-        if (value) next[kind] = value;
-        else delete next[kind];
-        return next;
-      })} search options={[
-      { value: '', label: t('自动', 'Automatic') },
-      ...(fieldChoices({ name: 'protocol', type: 'string' }) ?? []).map(([value, label]) => ({ value, label: t(...label) })),
-    ]} />)}
+    {defaultProtocols.map(([kind, name, choices]) => {
+      const current = typeof draft[kind] === 'string' ? draft[kind] : '';
+      const protocolChoices = current && !choices.includes(current) ? [...choices, current] : choices;
+      return <SettingPicker key={kind} label={t(...name)} value={current}
+        onChange={(value) => setDraft((previous) => {
+          const next = { ...previous };
+          if (value) next[kind] = value;
+          else delete next[kind];
+          return next;
+        })} options={[
+        { value: '', label: t('系统默认', 'System default') },
+        ...protocolChoices.map((value) => {
+          const label = labels.get(value);
+          return { value, label: label ? t(...label) : value };
+        }),
+      ]} />;
+    })}
+    <SettingNote>{t('新增路由时按模型类型选择默认协议。', 'Choose a default protocol by model kind when adding routes.')}</SettingNote>
     <ApplyButton onApply={() => onApply(JSON.stringify(draft))} />
   </>;
 }
 
-const styles = StyleSheet.create({ header: { gap: 8 } });
+function SettingInput(props: TextInputProps & { label: string }) {
+  return <AdminConfigField label={props.label} stacked control={<AdminConfigInput {...props} />} />;
+}
+
+function SettingPicker({ label, ...props }: {
+  label: string; value: string; options: readonly SettingOption[]; onChange: (value: string) => void; search?: boolean;
+}) {
+  return <AdminConfigField label={label} control={<AdminConfigSelect label={label} {...props} />} />;
+}
+
+function SettingSwitch({ label, ...props }: {
+  label: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean;
+}) {
+  return <AdminConfigField label={label} control={<AdminConfigSwitch label={label} {...props} />} />;
+}
+
+function SettingGroup({ title, children }: { title: string; children: ReactNode }) {
+  return <AdminConfigSectionFrame title={title}><AdminConfigList inset>{children}</AdminConfigList></AdminConfigSectionFrame>;
+}
+
+const styles = StyleSheet.create({
+  header: { gap: 8 },
+  apply: { alignItems: 'flex-end' },
+  monoInput: { fontFamily: 'monospace' },
+  advanced: { height: 260, fontFamily: 'monospace' },
+});

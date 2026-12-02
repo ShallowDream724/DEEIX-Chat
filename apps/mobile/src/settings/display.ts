@@ -1,3 +1,4 @@
+import { resolveChatContentWidthPixels } from '@deeix/core';
 import { Platform, type TextStyle } from 'react-native';
 import { parseObject, type UserSettingsMap } from './api';
 
@@ -9,7 +10,7 @@ export function resolveChatDisplay(appearance: string | undefined, settings: Use
     preferences.chatFont === 'heiti' ? (Platform.OS === 'ios' ? 'PingFang SC' : 'sans-serif') : undefined;
   const fontWeight: TextStyle['fontWeight'] = preferences.chatFontWeight === 'bold' ? '700' :
     preferences.chatFontWeight === 'semibold' ? '600' : preferences.chatFontWeight === 'medium' ? '500' : undefined;
-  const maxWidth = settings['chat.content_width'] === 'wide' ? 1080 : settings['chat.content_width'] === 'standard' ? 900 : 760;
+  const maxWidth = resolveChatContentWidthPixels(settings['chat.content_width']);
   return {
     maxWidth, fontDelta, fontFamily, fontWeight,
     markdown: settings['chat.markdown_render'] !== 'false',

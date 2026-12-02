@@ -3,117 +3,220 @@ import { randomUUID } from 'expo-crypto';
 import { getDocumentAsync } from 'expo-document-picker';
 import { Directory, File, Paths } from 'expo-file-system';
 import { isAvailableAsync, shareAsync } from 'expo-sharing';
-import { Check, ChevronRight, Square } from 'lucide-react-native';
-import { useCallback, useState, type ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ArrowDownUp, ChevronLeft, ChevronRight, FileText, Filter, Layers3, ListChecks, ListOrdered, Plus, RefreshCw, Save, Search, Trash2, Upload } from 'lucide-react-native';
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { cacheResponse, clearCacheFile } from '../chat/ui/cache-file';
 import { appendMultipartFile } from '../pictures/native-multipart';
 import type { SessionHost } from '../session/host';
 import { useMobileCapabilities } from '../session/use-mobile-capabilities';
-import { useSettingsResource } from '../settings/api';
+import { settingRequest, useSettingsResource } from '../settings/api';
+import { AboutSettings } from '../settings/AboutSettings';
 import {
-  ActionState, confirmSetting, ResourceState, SettingActions, SettingButton, SettingDialog, SettingGroup,
+  ActionState, confirmSetting, ResourceState, SettingActions, SettingButton, SettingDialog,
   SettingInput, SettingItem, SettingNote, SettingPicker, SettingsLocale, useSettingAction, useSettingsText,
 } from '../settings/controls';
+import { SettingsSelect, SettingsTextInput } from '../settings/settings-layout';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { AdminConfigSection, hasAdminConfig } from './AdminConfigSection';
+import { AdminCircuitControl } from './AdminCircuitControl';
 import { AdminBatchOperations } from './AdminBatchOperations';
 import { AdminReleaseCheck } from './AdminReleaseCheck';
 import { AdminPricingActions, OfficialPricingEditor } from './AdminPricingActions';
 import { AdminNativeToolPricing } from './AdminNativeToolPricing';
+import { AdminAction, AdminHeading, AdminOptionList, AdminPopoverAction, AdminSearch, AdminSeparator, AdminTabs, adminPageStyles } from './AdminPageControls';
+import { AdminEditorOverlay } from './AdminEditorOverlay';
+import { AdminModerationSettings } from './AdminModerationSettings';
 import { AdminResourceForm, RelationInput, adminRequest } from './AdminResourceForm';
-import { AdminStatisticsChart } from './AdminStatisticsChart';
-import { asRows, calendarRange, canShowField, choiceLabel, fieldLabel, isRow, normalizeDay, resolvePath, responseRows, validCalendarRange, withQuery } from './admin-resource-data';
-import { adminResources } from './admin-resources';
-import type { AdminRow, FormSpec, LocalLabel, Operation, Resource } from './admin-types';
+import { AdminResourceTable } from './AdminResourceTable';
+import { AdminStatisticsDashboard } from './AdminStatisticsDashboard';
+import { canShowField, choiceLabel, fieldLabel, isRow, normalizeDay, resolvePath, responseRows, withQuery } from './admin-resource-data';
+import { adminResources, usageStatisticsFilters } from './admin-resources';
+import { logDetailGroups } from './admin-log-details';
+import { loadAdminModelPrices, modelPricePath, toggleModelPrice } from './admin-model-prices';
+import { useAdminTableData } from './use-admin-table-data';
+import type { AdminRow, FormSpec, Operation, Resource } from './admin-types';
 
-const configLabel: LocalLabel = ['配置', 'Settings'];
 const emptyRow: AdminRow = {};
 
-export function NativeAdminSection({ session, section }: { session: SessionHost; section: AdminSection }) {
+type AdminNavigation = (target: 'models' | 'upstreams') => void;
+
+export function NativeAdminSection({ session, section, onNavigate }: { session: SessionHost; section: AdminSection; onNavigate?: AdminNavigation }) {
   const capabilities = useMobileCapabilities(session);
   return <SettingsLocale.Provider value={session.user.locale === 'en-US'}>
-    <SectionBody key={section} session={session} section={section} billingGating={capabilities.billingGating}
+    <SectionBody key={section} session={session} section={section} onNavigate={onNavigate}
+      billingGating={capabilities.billingGating} identityProviders={capabilities.identityProviders} multiUser={capabilities.multiUser}
       contentModeration={capabilities.contentModeration} />
   </SettingsLocale.Provider>;
 }
 
-function SectionBody({ session, section, billingGating, contentModeration }: {
-  session: SessionHost; section: AdminSection; billingGating: boolean; contentModeration: boolean;
+function SectionBody({ session, section, onNavigate, billingGating, identityProviders, multiUser, contentModeration }: {
+  session: SessionHost; section: AdminSection; onNavigate?: AdminNavigation;
+  billingGating: boolean; identityProviders: boolean; multiUser: boolean; contentModeration: boolean;
 }) {
   const resources = (adminResources[section] ?? []).filter((resource) => (
     (billingGating || !/\/(?:plans|redemptions|redemption-codes|payment-orders)$/.test(resource.path)) &&
-    (contentModeration || !resource.path.startsWith('/admin/content-moderation/'))
+    (identityProviders || resource.path !== '/admin/auth/providers') &&
+    (multiUser || resource.path !== '/admin/user-auth-events') &&
+    ((contentModeration && session.user.role === 'superadmin') || !resource.path.startsWith('/admin/content-moderation/'))
   ));
-  const config = hasAdminConfig(section);
-  const tabs = [...resources.map((resource) => resource.label), ...(config ? [configLabel] : [])];
-  const [tab, setTab] = useState(0);
-  const selected = Math.min(tab, tabs.length - 1);
-  const resource = resources[selected];
-  return <View style={styles.section}>
-    {tabs.length > 1 && <ResourceTabs labels={tabs} selected={selected} onSelect={setTab} />}
-    {resource ? <ResourcePane key={resource.label[1]} session={session} resource={resource} />
-      : config ? <AdminConfigSection section={section} session={session} /> : null}
-  </View>;
+  const find = (path: string) => resources.find((resource) => resource.path === path);
+  const pane = (resource: Resource | undefined, options?: PaneOptions) =>
+    resource && <ResourcePane key={resource.path} session={session} resource={resource} {...options} />;
+  const byPath = (path: string, options?: PaneOptions) => pane(find(path), options);
+  const combine = (items: readonly ReactNode[], compact = false) => items.filter(Boolean).map((item, index) =>
+    <Fragment key={index}>{index > 0 && <AdminSeparator compact={compact} />}{item}</Fragment>);
+
+  switch (section) {
+    case 'statistics':
+      return <AdminStatisticsDashboard session={session} moderation={contentModeration}
+        renderFilters={(props) => <ResourceFilters session={session} resource={usageStatisticsFilters} {...props} />} />;
+    case 'logs':
+      return <LogCenter session={session} resources={resources} />;
+    case 'models':
+      return byPath('/admin/llm/models', { related: resources.slice(1), headerActions: <AdminCircuitControl session={session} /> });
+    case 'content-moderation':
+      if (!contentModeration || session.user.role !== 'superadmin') return null;
+      return <View style={styles.section}>{combine([
+        <AdminModerationSettings session={session} />,
+        byPath('/admin/content-moderation/events'),
+        byPath('/admin/content-moderation/stats'),
+      ])}</View>;
+    case 'knowledge-bases':
+      return <AdminConfigSection session={session} section={section}
+        slots={{ 'knowledge-base-list': byPath('/admin/knowledge-bases', { related: resources.slice(1) }) }} />;
+    case 'user-keys':
+      return <AdminConfigSection session={session} section={section} slots={{ 'user-keys-list': pane(resources[0]) }} />;
+    case 'upstreams':
+      return <AdminConfigSection session={session} section={section} slots={{
+        'upstreams-list': pane(resources[0], { headerActions: <AdminCircuitControl session={session} /> }),
+      }} />;
+    case 'login':
+      return <AdminConfigSection session={session} section={section}
+        slots={{ 'login-providers': byPath('/admin/auth/providers'), 'login-events': byPath('/admin/user-auth-events') }} />;
+    case 'tools':
+      return <AdminConfigSection session={session} section={section} slots={{
+        'mcp-servers': byPath('/admin/mcp/servers'),
+        'tools-skills': byPath('/admin/skills'),
+      }} />;
+    case 'files':
+      return <AdminConfigSection session={session} section={section} slots={{
+        'files-embedding': byPath('/admin/settings/embedding/status', { related: resources.filter((item) => item.path.endsWith('/tasks')) }),
+      }} />;
+    case 'conversation': {
+      const operation = adminResources.logs?.find((item) => item.toolbarOnly)?.toolbar?.find((action) => action.download);
+      const exportResource = operation ? {
+        label: ['导出对话', 'Export conversations'] as const, path: '/admin/conversations/export', toolbarOnly: true, toolbar: [operation],
+      } : undefined;
+      return <AdminConfigSection session={session} section={section} slots={{
+        'conversation-prompts': <ResourceTabs session={session} resources={resources} />,
+        'conversation-export': pane(exportResource, { hideHeading: true }),
+      }} />;
+    }
+    case 'billing':
+      return <AdminConfigSection session={session} section={section} slots={{
+        'billing-tables': <View style={styles.section}>
+          {combine([
+            byPath('/admin/billing/redemption-codes'), byPath('/admin/billing/plans'),
+            byPath('/admin/billing/model-prices', { related: resources.filter((item) => item.path.includes('/official-pricing/')) }),
+            byPath('/admin/billing/config'), byPath('/admin/mcp/servers'),
+          ])}
+        </View>,
+      }} />;
+    case 'about':
+      return <AboutSettings session={session} admin versionActions={<AdminReleaseCheck />}>
+        <AdminConfigSection session={session} section={section} />
+      </AboutSettings>;
+    default:
+      return <View style={styles.section}>
+        {hasAdminConfig(section) && <AdminConfigSection section={section} session={session} onNavigate={onNavigate} />}
+        {combine(resources.map((item) => pane(item)))}
+      </View>;
+  }
 }
 
-function ResourceTabs({ labels, selected, onSelect }: {
-  labels: readonly LocalLabel[]; selected: number; onSelect: (index: number) => void;
-}) {
+function LogCenter({ session, resources }: { session: SessionHost; resources: readonly Resource[] }) {
   const t = useSettingsText();
-  const { colors } = useMobileTheme();
-  return <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
-    contentContainerStyle={[styles.tabs, { borderBottomColor: colors.border }]}>
-    {labels.map(([zh, en], index) => {
-      const active = index === selected;
-      return <Pressable key={en} accessibilityRole="tab" accessibilityState={{ selected: active }}
-        style={[styles.tab, { borderColor: active ? colors.accent : 'transparent' }]} onPress={() => onSelect(index)}>
-        <Text style={{ color: active ? colors.foreground : colors.subtle, fontSize: 14, fontWeight: active ? '600' : '400' }}>{t(zh, en)}</Text>
-      </Pressable>;
-    })}
-  </ScrollView>;
+  const logs = resources.filter((item) => !item.toolbarOnly);
+  const ops = resources.find((item) => item.toolbarOnly)?.toolbar;
+  const [active, setActive] = useState(logs[0]?.path ?? '');
+  const [cleaning, setCleaning] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const current = logs.find((item) => item.path === active) ?? logs[0];
+  if (!current) return null;
+  const cleanup = ops?.find((operation) => operation.form);
+  return <View style={adminPageStyles.page}>
+    <AdminHeading title={t('日志中心', 'Log center')} actions={cleanup &&
+      <AdminAction label={t(...cleanup.label)} icon={Trash2} danger onPress={() => setCleaning(true)} />} />
+    <AdminTabs value={current.path} onChange={setActive} options={logs.map((item) => ({ value: item.path, label: t(...item.label) }))} />
+    <ResourcePane key={current.path + revision} resource={current} session={session} hideHeading />
+    {cleaning && cleanup?.form && <AdminResourceForm session={session} form={cleanup.form} row={emptyRow}
+      path={cleanup.form.path} title={t(...cleanup.label)} existing={false} confirm={cleanup.confirm}
+      onClose={() => setCleaning(false)} onSaved={() => { setCleaning(false); setRevision((previous) => previous + 1); }} />}
+  </View>;
 }
 
 type Editor = { form: FormSpec; row: AdminRow; title: string; path: string; prefill?: string; existing: boolean; confirm?: boolean };
 type Result = { title: string; data: unknown; fields?: readonly string[]; moderationEventID?: string };
-const pageSize = 30;
+const pageSize = 25;
+const sizeChoices = [25, 50, 100, 200, 500, 1000] as const;
+type PaneOptions = { hideHeading?: boolean; related?: readonly Resource[]; headerActions?: ReactNode };
 
-function ResourcePane({ session, resource, parent }: { session: SessionHost; resource: Resource; parent?: string }) {
+function ResourcePane({ session, resource, parent, hideHeading = false, related, headerActions, onMutated }: {
+  session: SessionHost; resource: Resource; parent?: string; onMutated?: () => void;
+} & PaneOptions) {
   const t = useSettingsText();
   const flags = useMobileCapabilities(session);
+  const { width } = useWindowDimensions();
   const [params, setParams] = useState<Record<string, string>>({});
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
-  const [filters, setFilters] = useState(false);
+  const [limit, setLimit] = useState(resource.size ?? pageSize);
   const [selected, setSelected] = useState<AdminRow>();
   const [child, setChild] = useState<Resource>();
+  const [expandedModel, setExpandedModel] = useState<string>();
+  const [accessory, setAccessory] = useState<Resource>();
+  const [presentation, setPresentation] = useState(false);
   const [editor, setEditor] = useState<Editor>();
   const [result, setResult] = useState<Result>();
   const [ordering, setOrdering] = useState(false);
-  const [selecting, setSelecting] = useState(false);
   const [selection, setSelection] = useState<Map<string, AdminRow>>(() => new Map());
   const [batchOpen, setBatchOpen] = useState(false);
+  const [toolPrices, setToolPrices] = useState<Record<string, string>>({});
   const action = useSettingAction();
   const idField = resource.key ?? 'id';
   const canChangeRow = (row: AdminRow) => resource.canChange?.(row, session.user.role) ?? true;
   const canChange = !selected || canChangeRow(selected);
   const label = t(...resource.label);
   const base = resolvePath(resource.path, emptyRow, parent);
-  const query = Object.fromEntries(Object.entries(params).filter(([key]) => !resource.localPage || key !== resource.search).map(([key, value]) => [
+  const query = Object.fromEntries(Object.entries(params).filter(([key]) => resource.path !== modelPricePath && (!resource.localPage || key !== resource.search)).map(([key, value]) => [
     key, /^(?:created_from|created_to|from|to)$/.test(key) ? normalizeDay(value.trim(), key.endsWith('to')) : value,
   ]));
   const path = base ? withQuery(base, {
     ...resource.defaults, ...resource.query?.(), ...query,
-    ...(resource.paged ? { page: String(page), page_size: String(resource.size ?? pageSize) } : {}),
+    ...(resource.paged ? { page: String(page), page_size: String(limit) } : {}),
   }) : undefined;
-  const load = useCallback((signal: AbortSignal) => path
-    ? adminRequest(session, path, 'GET', undefined, signal) : Promise.resolve(undefined), [path, session]);
-  const data = useSettingsResource(load, Boolean(path) && !resource.toolbarOnly);
+  const load = useCallback((signal: AbortSignal) => {
+    if (!path) return Promise.resolve(undefined);
+    if (resource.layout === 'mcp-pricing') return loadMCPPrices(session, path, signal);
+    if (resource.path === modelPricePath) return loadAdminModelPrices(session, signal);
+    return adminRequest(session, path, 'GET', undefined, signal);
+  }, [path, resource.layout, resource.path, session]);
+  const data = useAdminTableData(load, Boolean(path) && !resource.toolbarOnly);
+  const loadBillingMode = useCallback((signal: AbortSignal) => settingRequest<{ config?: { mode?: string } }>(
+    session, '/admin/billing/config', 'GET', undefined, signal,
+  ), [session]);
+  const billingMode = useSettingsResource(loadBillingMode, resource.path === '/admin/users').value?.config?.mode ?? 'self';
   const root = isRow(data.value) ? data.value : emptyRow;
   const rows = resource.singleton ? [] : responseRows(data.value, resource.collection);
-  const limit = resource.size ?? pageSize;
   const localSearch = resource.localPage && resource.search ? params[resource.search]?.trim().toLowerCase() : undefined;
-  const filteredRows = !localSearch ? rows : rows.filter((row) => [resource.title ?? 'name', ...(resource.summary ?? [])]
+  const searchableRows = resource.path === modelPricePath ? rows.filter((row) => {
+    const availability = params.availability ?? resource.defaults?.availability;
+    if (availability && availability !== 'all' && row.modelAvailable !== (availability === 'active')) return false;
+    if (params.priced && row.pricingConfigured !== (params.priced === 'true')) return false;
+    return !params.vendor || row.vendor === params.vendor || row.modelVendor === params.vendor;
+  }) : rows;
+  const filteredRows = !localSearch ? searchableRows : searchableRows.filter((row) => [resource.title ?? 'name', ...(resource.summary ?? [])]
     .some((key) => String(row[key] ?? '').toLowerCase().includes(localSearch)));
   const visibleRows = resource.localPage ? filteredRows.slice((page - 1) * limit, page * limit) : filteredRows;
   const selectable = visibleRows.filter((row) => Boolean(row[idField]) && canChangeRow(row));
@@ -123,12 +226,25 @@ function ResourcePane({ session, resource, parent }: { session: SessionHost; res
     const primary = row[resource.title ?? 'name'] || row.name || row.title || row.platformModelName || row[idField];
     return String(primary || label);
   };
-  const display = (value: unknown) => {
-    if (typeof value === 'boolean') return value ? t('是', 'Yes') : t('否', 'No');
-    if (typeof value === 'string') return t(...choiceLabel(value));
-    if (value == null) return '';
-    return typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value);
-  };
+  const searchField = resource.search;
+  const activeFilters = (resource.filters ?? []).filter((field) => params[field.key] && params[field.key] !== resource.defaults?.[field.key]).length;
+  useEffect(() => {
+    if (!data.value || !(resource.paged || resource.localPage)) return;
+    const last = Math.max(1, Math.ceil(total / limit));
+    if (page > last) setPage(last);
+  }, [data.value, limit, page, resource.localPage, resource.paged, total]);
+  useEffect(() => {
+    if (!searchField) return;
+    const timer = setTimeout(() => {
+      setParams((previous) => {
+        const value = search.trim();
+        if ((previous[searchField] ?? '') === value) return previous;
+        return { ...previous, [searchField]: value };
+      });
+      setPage(1);
+    }, 240);
+    return () => clearTimeout(timer);
+  }, [search, searchField]);
 
   function openEditor(form: FormSpec, row: AdminRow, title: string, existing: boolean, confirm?: boolean) {
     const next = resolvePath(form.path, row, parent, idField);
@@ -161,6 +277,7 @@ function ResourcePane({ session, resource, parent }: { session: SessionHost; res
       if (operation.method !== 'GET' || !operation.result) {
         setSelected(undefined);
         data.retry();
+        if (operation.method !== 'GET') onMutated?.();
       }
     }, operation.method === 'GET' ? undefined : t('操作已完成。', 'Action completed.'));
     if (operation.confirm) {
@@ -171,7 +288,7 @@ function ResourcePane({ session, resource, parent }: { session: SessionHost; res
   }
 
   function remove(row: AdminRow) {
-    if (!resource.remove) return;
+    if (!resource.remove || !canChangeRow(row) || resource.path === '/admin/permission-groups' && row.isDefault === true) return;
     const title = t('删除', 'Delete');
     perform({ label: [title, title], method: 'DELETE', path: resource.remove, confirm: true }, row);
   }
@@ -226,67 +343,203 @@ function ResourcePane({ session, resource, parent }: { session: SessionHost; res
     });
   }
 
-  function buttons(operations: readonly Operation[] | undefined, row: AdminRow) {
+  function visibleOperations(operations: readonly Operation[] | undefined, row: AdminRow) {
     return operations?.filter((operation) => (operation.show?.(row) ?? true) &&
       (flags.billingGating || !operation.form?.path.includes('/admin/billing/')) &&
-      Boolean(resolvePath(operation.path ?? operation.form!.path, row, parent, idField)))
-      .map((operation) => <SettingButton key={operation.label[1]} label={t(...operation.label)} danger={operation.confirm}
+      Boolean(resolvePath(operation.path ?? operation.form!.path, row, parent, idField)));
+  }
+
+  function buttons(operations: readonly Operation[] | undefined, row: AdminRow) {
+    return visibleOperations(operations, row)?.map((operation) => <SettingButton key={operation.label[1]} label={t(...operation.label)} danger={operation.confirm}
         disabled={action.busy} onPress={() => perform(operation, row)} />);
   }
 
-  return <SettingGroup title={label}>
-    {resource.search && <SettingInput label={t('搜索', 'Search')} value={search} onChangeText={setSearch}
-      onSubmitEditing={submitSearch} returnKeyType="search" autoCapitalize="none" />}
-    <SettingActions>
-      {resource.create && <SettingButton label={resource.create.method === 'PUT' ? t('设置价格', 'Set pricing') : t('新建', 'New')} primary
-        onPress={() => openEditor(resource.create!, emptyRow, label, false)} disabled={action.busy} />}
-      {resource.upload && <SettingButton label={t('上传文件', 'Upload file')} primary disabled={action.busy} onPress={uploadFile} />}
-      {resource.search && <SettingButton label={t('搜索', 'Search')} onPress={submitSearch} />}
-      {!!resource.filters?.length && <SettingButton label={t('筛选', 'Filter')} onPress={() => setFilters(true)} />}
-      {resource.order && <SettingButton label={t('调整顺序', 'Reorder')} disabled={action.busy} onPress={() => setOrdering(true)} />}
-      {!!resource.batch?.length && <SettingButton label={selecting ? t('取消选择', 'Cancel selection') : t('选择多项', 'Select multiple')}
-        disabled={action.busy} onPress={() => { setSelecting(!selecting); setSelection(new Map()); }} />}
-      {!resource.toolbarOnly && <SettingButton label={t('刷新', 'Refresh')} disabled={action.busy} onPress={data.retry} />}
-      {buttons(resource.toolbar, root)}
-    </SettingActions>
+  const special = {
+    models: resource.path === '/admin/llm/models',
+    embedding: resource.path === '/admin/settings/embedding/status',
+    nativePrice: resource.path === '/admin/billing/config',
+    mcpPrice: resource.layout === 'mcp-pricing',
+  };
+  const inlineFields = resource.path === '/admin/announcements' ? ['status', 'pinned']
+    : resource.path === modelPricePath ? ['isFree']
+    : resource.path === '/admin/llm/models' || resource.path === '/admin/llm/upstreams' || resource.path === '/admin/llm/models/:parent/sources' ? ['status']
+    : resource.path === '/admin/prompt-presets' || resource.path === '/admin/skills' || resource.path === '/admin/ui-components' ? ['enabled'] : undefined;
+  const editRow = (row: AdminRow) => {
+    if (resource.edit && canChangeRow(row)) openEditor(resource.edit, row, t('编辑', 'Edit'), true);
+    else setSelected(row);
+  };
+  function inlineValue(row: AdminRow, field: string, value: boolean | string) {
+    if (resource.path === modelPricePath && field === 'isFree') {
+      perform({ label: fieldLabel(field), path: modelPricePath, method: 'PUT', body: () => toggleModelPrice(row, value === true) }, row);
+      return;
+    }
+    const target = resource.path === '/admin/users' && field === 'status' ? '/admin/users/:id/status' : resource.edit?.path;
+    if (!target || !canChangeRow(row)) return;
+    perform({
+      label: fieldLabel(field), path: target, method: 'PATCH', body: () => ({ [field]: value }),
+    }, row);
+  }
+  function showChild(row: AdminRow, child: Resource) {
+    setSelected(row);
+    setChild(child);
+  }
+  function rowMenu(row: AdminRow, close: () => void) {
+    const execute = (next: () => void) => { close(); next(); };
+    const canChange = canChangeRow(row);
+    return <>
+      <AdminAction label={t('查看详情', 'View details')} icon={FileText} menuItem onPress={() => execute(() => setSelected(row))} />
+      {resource.children?.filter(() => Boolean(row[idField])).map((entry) => <AdminAction key={entry.label[1]} label={t(...entry.label)}
+        menuItem disabled={action.busy} onPress={() => execute(() => showChild(row, entry))} />)}
+      {canChange && visibleOperations(resource.actions, row)?.map((operation) => <AdminAction key={operation.label[1]} label={t(...operation.label)}
+        menuItem danger={operation.confirm} disabled={action.busy} onPress={() => execute(() => perform(operation, row))} />)}
+      {canChange && resource.remove && <AdminAction label={t('删除', 'Delete')} icon={Trash2} menuItem danger disabled={action.busy}
+        onPress={() => execute(() => remove(row))} />}
+    </>;
+  }
+  const priceEntries = Object.entries(toolPrices);
+  const invalidPrice = priceEntries.some(([, value]) => !value.trim() || !Number.isSafeInteger(Math.round(Number(value) * 1e9)) || Number(value) < 0);
+  function saveToolPrices() {
+    void action.run(async () => {
+      const outcomes = await Promise.allSettled(priceEntries.map(([id, value]) =>
+        adminRequest(session, `/admin/mcp/tools/${encodeURIComponent(id)}`, 'PATCH', { priceNanousd: Math.round(Number(value) * 1e9) })));
+      const failed = outcomes.flatMap((item, index) => item.status === 'rejected' ? [priceEntries[index]] : []);
+      setToolPrices(Object.fromEntries(failed));
+      if (failed.length !== priceEntries.length) data.retry();
+      if (failed.length) throw new Error(t(`有 ${failed.length} 项价格未能保存。`, `${failed.length} prices could not be saved.`));
+    }, t('已保存。', 'Saved.'));
+  }
+  function customCell(row: AdminRow, column: string) {
+    if (special.mcpPrice && column === 'priceNanousd') {
+      const id = String(row[idField]);
+      const saved = String(Number(row.priceNanousd ?? 0) / 1e9);
+      return <SettingsTextInput accessibilityLabel={t(`${titleFor(row)} 的价格`, `Price for ${titleFor(row)}`)}
+        value={toolPrices[id] ?? saved} editable={!action.busy} keyboardType="decimal-pad" style={styles.inlineNumber}
+        onChangeText={(value) => setToolPrices((current) => {
+          const next = { ...current };
+          if (value === saved) delete next[id];
+          else next[id] = value;
+          return next;
+        })} />;
+    }
+    const options = resource.path === '/admin/users' && column === 'role'
+      ? ['user', 'admin', ...(session.user.role === 'superadmin' ? ['superadmin'] : [])]
+      : resource.path === '/admin/users' && column === 'status'
+        ? ['pending_activation', 'active', 'locked', 'suspended', 'deactivated']
+        : special.models && column === 'accessScope' ? ['public', 'internal'] : undefined;
+    if (!options || !canChangeRow(row)) return undefined;
+    return <SettingsSelect label={t(...fieldLabel(column))} value={String(row[column] ?? '')} disabled={action.busy}
+      options={options.map((value) => ({ value, label: t(...choiceLabel(value)) }))} onChange={(value) => inlineValue(row, column, value)} />;
+  }
+  const relatedActions = !special.embedding && !special.models && related?.map((item) =>
+    <AdminAction key={item.path} label={t(...item.label)} onPress={() => setAccessory(item)} />);
+  const operations = resource.toolbar?.filter((operation) => operation.show?.(root) ?? true)
+    .filter((operation) => !special.embedding || !operation.path?.includes('include_empty=true') || Number(item.emptyCount) > 0);
+  const toolbarActions = <>
+    {!resource.toolbarOnly && !special.nativePrice && <AdminAction label={t('刷新', 'Refresh')} icon={RefreshCw} iconOnly
+      disabled={action.busy || data.loading} onPress={data.retry} />}
+    {resource.order && <AdminAction label={t('显示顺序', 'Display order')} icon={ListOrdered} iconOnly={width < 640} outline
+      disabled={action.busy} onPress={() => setOrdering(true)} />}
+    {special.models && !!related?.length && <AdminAction label={t('管理展示', 'Manage presentation')} icon={Layers3} iconOnly={width < 640} outline
+      onPress={() => setPresentation(true)} />}
+    {relatedActions}
+    {operations?.map((operation) => <AdminAction key={operation.label[1]} label={t(...operation.label)}
+      danger={operation.confirm} disabled={action.busy || special.embedding && item.reindexRunning === true} onPress={() => perform(operation, root)} />)}
+    {special.mcpPrice && priceEntries.length > 0 && <AdminAction label={t('保存', 'Save')} icon={Save} primary
+      disabled={action.busy || invalidPrice} onPress={saveToolPrices} />}
+    {resource.create && <AdminAction label={resource.create.method === 'PUT' ? t('设置价格', 'Set pricing') : t('新建', 'New')} icon={Plus} primary
+      onPress={() => openEditor(resource.create!, emptyRow, label, false)} disabled={action.busy} />}
+    {resource.upload && <AdminAction label={t('上传文件', 'Upload file')} icon={Upload} primary disabled={action.busy} onPress={uploadFile} />}
+  </>;
+  const hasTools = !resource.singleton || resource.search || resource.filters?.length || resource.sort?.length || hideHeading;
+  const paginating = (resource.paged || resource.localPage) && (total > 0 || page > 1);
+  const sourceResource = special.models ? resource.children?.[0] : undefined;
+  const searchPlaceholder = resource.searchPlaceholder ? t(...resource.searchPlaceholder) : t('搜索', 'Search');
+  const choosePage = (next: number) => {
+    if (next < 1 || next > Math.max(1, Math.ceil(total / limit))) return;
+    setPage(next);
+  };
+  const useSheet = resource.path.startsWith('/admin/llm/') || resource.path.startsWith('/admin/knowledge-bases') ||
+    ['/admin/users', '/admin/permission-groups', '/admin/call-logs', '/admin/error-logs', '/admin/audit-logs', '/admin/redemptions',
+      '/admin/payment-orders', '/admin/conversation-events', '/admin/user-auth-events', '/admin/content-moderation/events'].includes(resource.path);
+  return <View style={styles.section}>
+    {!hideHeading && !special.nativePrice && <AdminHeading title={label} actions={hasTools ? headerActions : toolbarActions} />}
+    {hasTools && <View style={adminPageStyles.toolbar}>
+      <View style={adminPageStyles.tools}>
+        {resource.search && (width < 768
+          ? <AdminPopoverAction label={t('搜索', 'Search')} icon={Search} iconOnly={width < 640} badge={Number(!!search)} minWidth={280}>
+            {(close) => <AdminSearch full placeholder={searchPlaceholder} value={search} onChange={setSearch}
+              onSubmit={() => { submitSearch(); close(); }} />}
+          </AdminPopoverAction>
+          : <AdminSearch placeholder={searchPlaceholder} value={search} onChange={setSearch} onSubmit={submitSearch} />)}
+        {!!resource.filters?.length && <AdminPopoverAction label={t('筛选', 'Filter')} icon={Filter} iconOnly={width < 640} badge={activeFilters}
+          active={activeFilters > 0} minWidth={240}>{(close) => <ResourceFilters session={session} resource={resource} params={params}
+            onApply={(next) => { setPage(1); setParams(next); close(); }} />}</AdminPopoverAction>}
+        {!!resource.sort?.length && <AdminPopoverAction label={t('排序', 'Sort')} icon={ArrowDownUp} iconOnly={width < 640} minWidth={160}>
+          {(close) => <AdminOptionList value={params.sort ?? resource.defaults?.sort ?? resource.sort![0][0]}
+            options={resource.sort!.map(([value, label]) => ({ value, label: t(...label) }))} onChange={(value) => {
+              setPage(1);
+              setParams((previous) => ({ ...previous, sort: value }));
+              close();
+            }} />}
+        </AdminPopoverAction>}
+        {!!resource.batch?.length && <AdminAction label={t('批量操作', 'Batch actions')} icon={ListChecks} iconOnly={width < 640}
+          active={selection.size > 0} badge={selection.size} disabled={action.busy || !selection.size} onPress={() => setBatchOpen(true)} />}
+      </View>
+      <View style={adminPageStyles.tools}>{toolbarActions}</View>
+    </View>}
     {resource.path === '/admin/billing/model-prices' && <AdminPricingActions session={session} onSaved={data.retry} />}
-    {selecting && <SettingActions>
-      <SettingButton label={t('切换本页选择', 'Toggle page selection')} disabled={!selectable.length} onPress={selectPage} />
-      <SettingButton primary label={t(`批量操作 · ${selection.size}`, `Batch actions · ${selection.size}`)}
-        disabled={!selection.size} onPress={() => setBatchOpen(true)} />
-    </SettingActions>}
     <ActionState state={action} />
-    {!resource.toolbarOnly && (data.value === undefined ? <ResourceState error={data.error} retry={data.retry} /> : resource.singleton
+    {data.error && data.value !== undefined && <ResourceState error={data.error} retry={data.retry} />}
+    {!resource.toolbarOnly && (data.value === undefined && (resource.singleton || data.error) ? <ResourceState error={data.error} retry={data.retry} /> : resource.singleton
       ? <>
-        <Details row={item} fields={resource.details} />
-        {resource.path === '/version' && <AdminReleaseCheck />}
-        {resource.path === '/admin/billing/config' && <AdminNativeToolPricing session={session} config={item} onSaved={data.retry} />}
+        {special.embedding ? <EmbeddingSummary status={item} onOpen={(bucket) => {
+          const tasks = related?.[0];
+          if (tasks) setAccessory({ ...tasks, defaults: { ...tasks.defaults, bucket } });
+        }} /> : special.nativePrice ? <AdminNativeToolPricing session={session} config={item} onSaved={data.retry} />
+          : <Details row={item} fields={resource.details} />}
         {resource.edit && <SettingActions><SettingButton label={t('编辑', 'Edit')} disabled={action.busy}
           onPress={() => openEditor(resource.edit!, item, t('编辑', 'Edit'), true)} /></SettingActions>}
       </>
       : <>
-        {resource.chart && <AdminStatisticsChart session={session} rows={visibleRows} trend={resource.chart === 'trend'}
-          title={resource.title ?? 'name'} rank={resource.chart === 'trend' ? undefined : params[resource.chart] || 'cost'} />}
-        {!visibleRows.length && <SettingNote>{t('暂无记录。', 'No records.')}</SettingNote>}
-        {visibleRows.map((row, index) => <RecordRow
-          key={`${row[idField] ?? row[resource.title ?? 'name'] ?? ''}:${index}`} title={titleFor(row)}
-          subtitle={(resource.summary ?? []).map((key) => row[key] == null || row[key] === '' ? '' : display(row[key])).filter(Boolean).join(' · ')}
-          checked={selecting && Boolean(row[idField]) && canChangeRow(row) ? selection.has(String(row[idField])) : undefined}
-          onPress={selecting ? Boolean(row[idField]) && canChangeRow(row) ? () => toggleSelected(row) : undefined : () => setSelected(row)} />)}
-        {(resource.paged || resource.localPage) && (page > 1 || total > page * limit) &&
-          <SettingActions>
-            <SettingButton label={t('上一页', 'Previous page')} disabled={page <= 1} onPress={() => setPage(page - 1)} />
-            <SettingNote>{t(`第 ${page} 页`, `Page ${page}`)}</SettingNote>
-            <SettingButton label={t('下一页', 'Next page')} disabled={total <= page * limit}
-              onPress={() => setPage(page + 1)} />
-          </SettingActions>}
+        <AdminResourceTable key={JSON.stringify([path, params, page, limit])} resource={resource} rows={visibleRows}
+          locale={session.user.locale || 'zh-CN'} origin={session.origin} titleFor={titleFor}
+          onOpen={setSelected} onEdit={resource.edit && !special.mcpPrice ? editRow : undefined} onRemove={resource.remove ? remove : undefined}
+          sources={sourceResource ? {
+            open: expandedModel,
+            toggle: (row) => { const id = String(row[idField]); setExpandedModel((previous) => previous === id ? undefined : id); },
+            render: (row) => <ResourcePane session={session} resource={sourceResource} parent={String(row[idField])}
+              hideHeading onMutated={data.retry} />,
+          } : undefined}
+          menu={rowMenu} canEdit={canChangeRow} customCell={customCell}
+          hiddenColumns={resource.path !== '/admin/users' ? undefined
+            : billingMode === 'self' ? ['subscriptionStatus', 'billingBalanceUSD'] : billingMode !== 'period' ? ['subscriptionStatus'] : undefined}
+          busy={action.busy} loading={data.loading} inlineFields={inlineFields}
+          onChange={(row, field, checked) => inlineValue(row, field, field === 'status' ? checked ? 'active' : 'inactive' : checked)}
+          selection={resource.batch?.length ? {
+            enabled: (row) => Boolean(row[idField]) && canChangeRow(row), row: (row) => selection.has(String(row[idField])),
+            all: selectable.length > 0 && selectable.every((row) => selection.has(String(row[idField]))),
+            some: selectable.some((row) => selection.has(String(row[idField]))),
+            toggleRow: toggleSelected, toggleAll: selectPage,
+          } : undefined} />
+        {paginating && <View style={adminPageStyles.footer}>
+          <SettingNote>{t(`共 ${total} 条 · 第 ${page} / ${Math.max(1, Math.ceil(total / limit))} 页`,
+            `${total} records · Page ${page} of ${Math.max(1, Math.ceil(total / limit))}`)}</SettingNote>
+          <View style={adminPageStyles.tools}>
+            <AdminAction label={t('上一页', 'Previous page')} icon={ChevronLeft} iconOnly disabled={page <= 1} onPress={() => choosePage(page - 1)} />
+            <AdminPopoverAction label={t(`每页 ${limit} 条`, `${limit} per page`)} minWidth={120}>
+              {(close) => <AdminOptionList value={String(limit)} options={sizeChoices.map((size) =>
+                ({ value: String(size), label: t(`每页 ${size} 条`, `${size} per page`) }))} onChange={(value) => {
+                setPage(1);
+                setLimit(Number(value));
+                close();
+              }} />}
+            </AdminPopoverAction>
+            <AdminAction label={t('下一页', 'Next page')} icon={ChevronRight} iconOnly disabled={total <= page * limit} onPress={() => choosePage(page + 1)} />
+          </View>
+        </View>}
       </>)}
-    {filters && <ResourceFilters session={session} resource={resource} params={params} onClose={() => setFilters(false)}
-      onApply={(next) => { setPage(1); setParams(next); setFilters(false); }} />}
-    {selected && <SettingDialog title={titleFor(selected)} onClose={() => setSelected(undefined)}>
-      {resource.chart && resource.chart !== 'trend' && <AdminStatisticsChart session={session} rows={asRows(selected.trend)}
-        trend title="periodStart" />}
-      <Details row={selected} fields={resource.details} />
+    {selected && !child && <AdminEditorOverlay title={titleFor(selected)} side={useSheet} onClose={() => setSelected(undefined)}>
+      <ResourceDetails resource={resource} row={selected} />
       <SettingActions>
         {canChange && resource.edit && resolvePath(resource.edit.path, selected, parent, idField) &&
           <SettingButton label={t('编辑', 'Edit')} primary disabled={action.busy}
@@ -300,17 +553,25 @@ function ResourcePane({ session, resource, parent }: { session: SessionHost; res
             setResult({ title: t('应用官方价格', 'Apply official pricing'), data: undefined });
           }} />}
         {canChange && resource.remove && resolvePath(resource.remove, selected, parent, idField) &&
+          !(resource.path === '/admin/permission-groups' && selected.isDefault === true) &&
           <SettingButton label={t('删除', 'Delete')} danger disabled={action.busy} onPress={() => remove(selected)} />}
       </SettingActions>
       <ActionState state={action} />
-    </SettingDialog>}
-    {child && selected && <SettingDialog title={`${titleFor(selected)} · ${t(...child.label)}`} onClose={() => setChild(undefined)}>
-      <ResourcePane session={session} resource={child} parent={String(selected[idField])} />
-    </SettingDialog>}
+    </AdminEditorOverlay>}
+    {child && selected && <AdminEditorOverlay title={`${titleFor(selected)} · ${t(...child.label)}`} side={useSheet} width={680} onClose={() => setChild(undefined)}>
+      <ResourcePane session={session} resource={child} parent={String(selected[idField])} hideHeading onMutated={data.retry} />
+    </AdminEditorOverlay>}
+    {accessory && <AdminEditorOverlay title={t(...accessory.label)} width={800} onClose={() => setAccessory(undefined)}>
+      <ResourcePane session={session} resource={accessory} hideHeading />
+    </AdminEditorOverlay>}
+    {presentation && related && <AdminEditorOverlay title={t('模型展示管理', 'Model presentation')} width={760} onClose={() => setPresentation(false)}>
+      <ResourceTabs session={session} resources={related} />
+    </AdminEditorOverlay>}
     {editor && <AdminResourceForm key={editor.path} {...editor} session={session} onClose={() => setEditor(undefined)}
       onSaved={(payload) => {
         setEditor(undefined);
         data.retry();
+        onMutated?.();
         setResult({ title: editor.title, data: payload });
       }} />}
     {result && <SettingDialog title={result.title} onClose={() => setResult(undefined)}>
@@ -331,33 +592,28 @@ function ResourcePane({ session, resource, parent }: { session: SessionHost; res
     {ordering && resource.order && base && <OrderingDialog session={session} resource={resource} path={base}
       onClose={() => setOrdering(false)} onSaved={() => { setOrdering(false); data.retry(); }} />}
     {batchOpen && <AdminBatchOperations session={session} resource={resource} rows={[...selection.values()]} parent={parent}
-      onClose={() => setBatchOpen(false)} onChanged={() => { setSelection(new Map()); setSelecting(false); data.retry(); }} />}
-  </SettingGroup>;
+      onClose={() => setBatchOpen(false)} onChanged={() => { setSelection(new Map()); data.retry(); }} />}
+  </View>;
 }
 
-function ResourceFilters({ session, resource, params, onApply, onClose }: {
+function ResourceFilters({ session, resource, params, onApply }: {
   session: SessionHost; resource: Resource; params: Record<string, string>;
-  onApply: (value: Record<string, string>) => void; onClose: () => void;
+  onApply: (value: Record<string, string>) => void;
 }) {
   const t = useSettingsText();
   const flags = useMobileCapabilities(session);
   const [draft, setDraft] = useState(params);
-  const [rangeError, setRangeError] = useState(false);
-  const statisticsRange = resource.filters?.some((field) => field.key === 'start_date');
-  return <SettingDialog title={t('筛选', 'Filter')} onClose={onClose}>
-    {statisticsRange && <SettingActions>{[7, 30, 90].map((days) => <SettingButton key={days}
-      label={t(`最近 ${days} 天`, `Last ${days} days`)}
-      onPress={() => { setRangeError(false); setDraft((previous) => ({ ...previous, ...calendarRange(days) })); }} />)}</SettingActions>}
+  const statistics = resource.path === usageStatisticsFilters.path;
+  return <>
     {resource.filters?.filter((field) => flags.multiUser || !['user_id', 'permission_group_id', 'actor_user_id'].includes(field.key))
       .filter((field) => flags.identityProviders || field.key !== 'identity_provider').map((field) => {
       const value = draft[field.key] ?? resource.defaults?.[field.key] ?? '';
       const title = t(...field.label);
       const update = (next: string) => {
-        setRangeError(false);
         setDraft((previous) => ({
           ...previous, [field.key]: next,
-          ...(statisticsRange && field.key === 'user_id' && next ? { permission_group_id: '' } : {}),
-          ...(statisticsRange && field.key === 'permission_group_id' && next ? { user_id: '' } : {}),
+          ...(statistics && field.key === 'user_id' && next ? { permission_group_id: '' } : {}),
+          ...(statistics && field.key === 'permission_group_id' && next ? { user_id: '' } : {}),
         }));
       };
       if (field.relation) return <RelationInput key={field.key} session={session} label={title} relation={field.relation}
@@ -370,31 +626,63 @@ function ResourceFilters({ session, resource, params, onApply, onClose }: {
       return <SettingInput key={field.key} label={title} value={value} onChangeText={update}
         autoCapitalize="none" autoCorrect={false} placeholder={/^(?:from|to|created_from|created_to|start_date|end_date)$/.test(field.key) ? 'YYYY-MM-DD' : undefined} />;
     })}
-    {rangeError && <SettingNote error>{t('请填写有效的起止日期，范围最多 366 天。', 'Enter both dates and choose a range of up to 366 days.')}</SettingNote>}
     <SettingActions>
-      <SettingButton label={t('应用筛选', 'Apply filters')} primary onPress={() => {
-        if (statisticsRange && !validCalendarRange(draft.start_date?.trim() ?? '', draft.end_date?.trim() ?? '')) setRangeError(true);
-        else onApply(draft);
-      }} />
+      <SettingButton label={t('应用筛选', 'Apply filters')} primary onPress={() => onApply(draft)} />
       <SettingButton label={t('重置筛选', 'Reset filters')} onPress={() => onApply(resource.search ? { [resource.search]: params[resource.search] ?? '' } : {})} />
     </SettingActions>
-  </SettingDialog>;
+  </>;
 }
 
-function RecordRow({ title, subtitle, onPress, extra, checked }: { title: string; subtitle?: string; onPress?: () => void; extra?: ReactNode; checked?: boolean }) {
+function ResourceTabs({ session, resources }: { session: SessionHost; resources: readonly Resource[] }) {
+  const t = useSettingsText();
+  const [selected, setSelected] = useState(resources[0].path);
+  const resource = resources.find((entry) => entry.path === selected) ?? resources[0];
+  return <View style={styles.section}>
+    <AdminTabs options={resources.map((entry) => ({ value: entry.path, label: t(...entry.label) }))}
+      value={selected} onChange={setSelected} variant="segmented" />
+    <ResourcePane key={resource.path} session={session} resource={resource} hideHeading />
+  </View>;
+}
+
+async function loadMCPPrices(session: SessionHost, path: string, signal: AbortSignal) {
+  const servers = responseRows(await adminRequest(session, path, 'GET', undefined, signal));
+  const tools = await Promise.all(servers.map(async (server) => {
+    const id = encodeURIComponent(String(server.id));
+    const rows = responseRows(await adminRequest(session, `/admin/mcp/servers/${id}/tools`, 'GET', undefined, signal));
+    return rows.map((row) => ({ ...row, serverName: server.name, serverID: server.id }));
+  }));
+  return tools.flat();
+}
+
+const embeddingBuckets = [
+  ['ready', '就绪', 'Ready'], ['pending', '待处理', 'Pending'], ['failed', '失败', 'Failed'],
+  ['stale', '需要更新', 'Stale'], ['empty', '无文本', 'No text'], ['unsupported', '不支持', 'Unsupported'],
+] as const;
+
+function EmbeddingSummary({ status, onOpen }: { status: AdminRow; onOpen: (bucket: string) => void }) {
+  const t = useSettingsText();
   const { colors } = useMobileTheme();
-  return <Pressable accessibilityRole={checked !== undefined ? 'checkbox' : onPress ? 'button' : undefined}
-    accessibilityState={checked === undefined ? undefined : { checked }} onPress={onPress} style={({ pressed }) => [
-    styles.record, { borderColor: colors.border, backgroundColor: pressed ? colors.accentSurface : 'transparent' },
-  ]}>
-    <View style={styles.recordContent}>
-      <Text style={{ color: colors.foreground, fontWeight: '600', fontSize: 14 }} numberOfLines={2}>{title}</Text>
-      {!!subtitle && <Text style={{ color: colors.subtle, fontSize: 13, lineHeight: 17 }} numberOfLines={2}>{subtitle}</Text>}
+  const [width, setWidth] = useState(0);
+  return <View style={[styles.embedding, { backgroundColor: `${colors.bubble}48` }]}
+    onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
+    <Text numberOfLines={1} style={{ color: colors.subtle, fontSize: 10 }}>
+      {String(status.modelSignature || t('未记录模型签名', 'No model signature'))}
+    </Text>
+    <View style={styles.embeddingCells}>
+      {embeddingBuckets.map(([bucket, zh, en]) => {
+        const value = Number(status[`${bucket}Count`] ?? 0);
+        const label = t(zh, en);
+        return <Pressable key={bucket} accessibilityRole="button" accessibilityLabel={`${label} · ${value}`}
+          onPress={() => onOpen(bucket)} style={({ pressed }) => [
+            styles.embeddingCell, { width: width >= 590 ? '15.5%' : '31.5%', borderColor: colors.border,
+              backgroundColor: pressed ? colors.accentSurface : colors.background },
+          ]}>
+          <Text numberOfLines={1} style={{ color: colors.subtle, fontSize: 11 }}>{label}</Text>
+          <Text style={{ color: bucket === 'failed' && value ? colors.danger : colors.foreground, fontSize: 14, fontWeight: '600' }}>{value}</Text>
+        </Pressable>;
+      })}
     </View>
-    {checked === true ? <Check size={19} color={colors.accent} />
-      : checked === false ? <Square size={17} color={colors.subtle} />
-      : extra ?? (onPress && <ChevronRight size={17} strokeWidth={1.6} color={colors.subtle} accessible={false} />)}
-  </Pressable>;
+  </View>;
 }
 
 function Details({ row, fields, depth = 0 }: { row: AdminRow; fields?: readonly string[]; depth?: number }) {
@@ -417,6 +705,20 @@ function Details({ row, fields, depth = 0 }: { row: AdminRow; fields?: readonly 
       <Text selectable style={{ color: colors.foreground, fontSize: 14, lineHeight: 20 }}>{text}</Text>
     </View>;
   })}</>;
+}
+
+function ResourceDetails({ resource, row }: { resource: Resource; row: AdminRow }) {
+  const t = useSettingsText();
+  const { colors } = useMobileTheme();
+  const groups = logDetailGroups(resource.path)?.filter((group) =>
+    group.fields.some((field) => row[field] != null && row[field] !== '' && canShowField(field)));
+  if (!groups?.length) return <Details row={row} fields={resource.details} />;
+  return <>{groups.map(({ label, fields }) => <View key={label[1]} style={styles.detailBlock}>
+    <Text accessibilityRole="header" style={[styles.detailTitle, { color: colors.foreground }]}>{t(...label)}</Text>
+    <View style={[styles.detailCard, { borderColor: colors.border, backgroundColor: `${colors.bubble}50` }]}>
+      <Details row={row} fields={fields} />
+    </View>
+  </View>)}</>;
 }
 
 function OrderingDialog({ session, resource, path, onClose, onSaved }: {
@@ -523,11 +825,14 @@ async function download(session: SessionHost, path: string, row: AdminRow, title
 }
 
 const styles = StyleSheet.create({
-  section: { gap: 7 },
-  tabs: { gap: 15, borderBottomWidth: StyleSheet.hairlineWidth },
-  tab: { minHeight: 43, justifyContent: 'center', borderBottomWidth: 2, paddingHorizontal: 1 },
-  record: { flexDirection: 'row', alignItems: 'center', minHeight: 55, gap: 10, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
-  recordContent: { flex: 1, minWidth: 0, gap: 4 },
+  section: { gap: 12, minWidth: 0 },
   details: { gap: 6, paddingStart: 10 },
   detail: { gap: 4, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth },
+  detailBlock: { gap: 6 },
+  detailTitle: { fontSize: 12, lineHeight: 17, fontWeight: '600', paddingHorizontal: 4 },
+  detailCard: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, paddingHorizontal: 10 },
+  embedding: { borderRadius: 6, gap: 10, padding: 10 },
+  embeddingCells: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 6 },
+  embeddingCell: { minHeight: 52, justifyContent: 'center', gap: 3, paddingHorizontal: 8, borderRadius: 6, borderWidth: StyleSheet.hairlineWidth },
+  inlineNumber: { height: 24, width: '100%', minHeight: 24, paddingHorizontal: 6, paddingVertical: 0, textAlign: 'right', fontSize: 12 },
 });

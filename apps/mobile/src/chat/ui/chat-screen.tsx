@@ -1,9 +1,10 @@
-import { Clapperboard, GitFork, HatGlasses, Pencil, Repeat2, Trash2, WandSparkles, X } from 'lucide-react-native';
+import { Check, Clapperboard, GitFork, HatGlasses, PanelLeft, Pencil, Plus, Repeat2, Trash2, WandSparkles, X } from 'lucide-react-native';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, Alert, BackHandler, FlatList, Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Alert, Animated, BackHandler, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { ViewToken } from 'react-native';
 import { ChatComposer, type ChatComposerHandle } from '../../composer/chat-composer';
-import { ComposerAnchorRegion, ModelPopoverHost } from '../../composer/model-popover';
+import { ComposerAnchorRegion, ModelPopover, ModelPopoverHost } from '../../composer/model-popover';
 import { composerAttachmentScope, prepareComposerAttachment, uploadComposerAttachment } from '../../composer/composer-api';
 import type { ComposerSavedFile, ComposerSendInput } from '../../composer/composer-contract';
 import { PictureViewer, type PictureSource } from '../../pictures/PictureViewer';
@@ -19,8 +20,8 @@ import type { UpstreamDebug } from '../runtime/upstream-debug';
 import { ChatHeader } from './chat-header';
 import { ChatSidebar } from './chat-sidebar';
 import { AnchoredMenu } from './anchored-menu';
-import { ConversationActions } from './conversation-actions';
-import { ConversationScreenshot, ScreenshotMenuRows, type ScreenshotMode } from './conversation-screenshot';
+import { ConversationActions, HistoryActionsContext } from './conversation-actions';
+import { isScreenshotMessage, LatestConversationScreenshot, maxScreenshotMessages, ScreenshotMenuRows, ScreenshotPreview, ScreenshotSelectionBar, type ScreenshotMode } from './conversation-screenshot';
 import { IconButton, MenuRow, Panel, TextButton, type PanelAnchor } from './controls';
 import { isImageAttachment, MessageRow, type RowActions } from './message-row';
 import { ReplyDetails } from './reply-details';
@@ -31,16 +32,20 @@ import { AttachmentViewer } from './attachment-viewer';
 import { clearDisplayedFormulas } from './message-formula';
 import { useReplyAudio } from './use-reply-audio';
 import { conversationDraftKey, newDraftKey, projectDraftKey, useChatDrafts } from './use-chat-drafts';
+import { useChatDrawer } from './use-chat-drawer';
 
 export type ChatScreenProps = {
   session: MobileSession; onWorkspace: (path: string) => void; onLogout: () => void; active?: boolean;
+  workspacePanel?: React.ReactNode; onReturnToChat?: () => void;
   initialConversationId?: string; initialConversationProject?: ConversationProjectResponse; initialProject?: ConversationProjectResponse;
 };
-type Popup = { kind: 'menu'; message: ChatMessage; anchor?: PanelAnchor } | { kind: 'details'; message: ChatMessage; anchor: React.RefObject<View | null> } | { kind: 'reader'; content: string }
+type Popup = { kind: 'menu'; message: ChatMessage; anchor: React.RefObject<View | null> } | { kind: 'details'; message: ChatMessage; anchor: React.RefObject<View | null> } | { kind: 'reader'; content: string }
   | { kind: 'file'; attachment: ChatMessageAttachment } | { kind: 'picture'; source: PictureSource; generated?: { file: ChatMessageAttachment; model: string } }
   | { kind: 'debug'; details: UpstreamDebug; requestID?: string }
   | { kind: 'conversation-menu'; stage: 'menu' | 'transfer'; getAnchor: () => View | null }
-  | { kind: 'screenshot'; mode: ScreenshotMode };
+  | { kind: 'screenshot-latest'; scope: string }
+  | { kind: 'screenshot-preview'; scope: string; messages: ChatMessage[] };
+type ScreenshotSelection = { scope: string; selected: ReadonlySet<string> };
 const temporaryNotice = '此对话不会出现在你的历史记录中，离开对话后数据将被清除。';
 
 function createStreamRegion() {
@@ -61,32 +66,59 @@ function createStreamRegion() {
 }
 
 type StreamRegion = ReturnType<typeof createStreamRegion>;
-type RowEnvironment = Pick<React.ComponentProps<typeof MessageRow>, 'actions' | 'colors' | 'origin' | 'accessToken' | 'onEditEnd' | 'display' | 'temporary'>;
+type RowEnvironment = Pick<React.ComponentProps<typeof MessageRow>, 'actions' | 'colors' | 'session' | 'onEditEnd' | 'display' | 'temporary'>;
+const attachmentViewability = { minimumViewTime: 100, viewAreaCoveragePercentThreshold: 1 };
+const messageKey = (message: ChatMessage) => message.publicID || String(message.id);
 
-const LiveReply = memo(function LiveReply({ stream, environment }: { stream: StreamRegion; environment: RowEnvironment }) {
+const LiveReply = memo(function LiveReply({ stream, environment, active, selecting }: { stream: StreamRegion; environment: RowEnvironment; active: boolean; selecting: boolean }) {
   const message = useSyncExternalStore(stream.subscribe, stream.read);
   if (!message) return null;
-  return <View style={[styles.messageWidth, { maxWidth: environment.display.maxWidth }]}><MessageRow message={message} {...environment} busy speaking={false} editing={false} /></View>;
+  return <View pointerEvents={selecting ? 'none' : 'auto'} accessibilityElementsHidden={selecting}
+    importantForAccessibility={selecting ? 'no-hide-descendants' : 'auto'} style={[styles.messageWidth, { maxWidth: environment.display.maxWidth }]}>
+    <MessageRow message={message} {...environment} previewEnabled={active} busy speaking={false} editing={false} />
+  </View>;
 });
 
-const ChatTimeline = memo(function ChatTimeline({ active, messages, stream, environment, hasEarlier, loadingEarlier, loadEarlier, loading, busy, speakingID, editID, list }: {
+const ChatTimeline = memo(function ChatTimeline({ active, messages, stream, environment, hasEarlier, loadingEarlier, loadEarlier, loading, busy, speakingID, editID, list, selected, onToggle }: {
   active: boolean;
   messages: ChatMessage[]; stream: StreamRegion; environment: RowEnvironment;
   hasEarlier: boolean; loadingEarlier: boolean; loadEarlier: () => void; loading: boolean; busy: boolean; speakingID?: string; editID?: string;
   list: React.RefObject<FlatList<ChatMessage> | null>;
+  selected?: ReadonlySet<string>; onToggle: (id: string) => void;
 }) {
   const reverse = useMemo(() => messages.slice().reverse(), [messages]);
-  const live = useMemo(() => <LiveReply stream={stream} environment={environment} />, [stream, environment]);
+  const selecting = selected !== undefined;
+  const live = useMemo(() => <LiveReply stream={stream} environment={environment} active={active} selecting={selecting} />, [stream, environment, active, selecting]);
   const { colors } = environment;
-  const render = useCallback(({ item }: { item: ChatMessage }) => (
-    <View style={[styles.messageWidth, { maxWidth: environment.display.maxWidth }]}><MessageRow message={item} {...environment} busy={busy} speaking={item.publicID === speakingID} editing={item.publicID === editID} /></View>
-  ), [environment, busy, speakingID, editID]);
+  const [visible, setVisible] = useState<ReadonlySet<string>>(() => new Set());
+  const updateVisible = useCallback(({ viewableItems }: { viewableItems: ViewToken<ChatMessage>[] }) => {
+    const keys = new Set(viewableItems.map(({ key }) => key));
+    setVisible((previous) => keys.size === previous.size && [...keys].every((key) => previous.has(key)) ? previous : keys);
+  }, []);
+  const render = useCallback(({ item }: { item: ChatMessage }) => {
+    const row = <MessageRow message={item} {...environment} previewEnabled={active && visible.has(messageKey(item))}
+      busy={busy} speaking={item.publicID === speakingID} editing={item.publicID === editID} />;
+    const selectable = selected !== undefined && isScreenshotMessage(item);
+    const checked = selected?.has(item.publicID) ?? false;
+    const disabled = !selectable || selected.size >= maxScreenshotMessages && !checked;
+    const summary = selectable && (item.content.trim().replace(/\s+/g, ' ') || item.attachmentsList.map((file) => file.fileName).join('、') || item.errorMessage || '').slice(0, 100);
+    const label = selectable ? [item.role === 'user' ? '你的消息' : '助手回复', summary].filter(Boolean).join(' · ') : undefined;
+    return <View style={[styles.messageWidth, styles.selectionRow, { maxWidth: environment.display.maxWidth }]}>
+      {selectable && <View accessible={false} style={[styles.selectionCheck, { borderColor: checked ? colors.accent : colors.muted, backgroundColor: checked ? colors.accent : 'transparent' }]}>
+        {checked && <Check size={13} strokeWidth={2.1} color={colors.background} />}
+      </View>}
+      <View pointerEvents={selected ? 'none' : 'auto'} accessibilityElementsHidden={!!selected}
+        importantForAccessibility={selected ? 'no-hide-descendants' : 'auto'} style={styles.selectionMessage}>{row}</View>
+      {selectable && <Pressable accessibilityRole="checkbox" accessibilityLabel={label} accessibilityState={{ checked, disabled }}
+        disabled={disabled} onPress={() => onToggle(item.publicID)} style={StyleSheet.absoluteFill} />}
+    </View>;
+  }, [active, colors, environment, busy, speakingID, editID, visible, selected, onToggle]);
   const load = useCallback(() => { if (active && hasEarlier && !loadingEarlier) loadEarlier(); }, [active, hasEarlier, loadingEarlier, loadEarlier]);
   if (!messages.length && !busy) return <View style={styles.empty}>
     {loading ? <ActivityIndicator color={colors.muted} /> : <Text style={{ color: colors.muted, fontSize: 17, fontWeight: '500' }}>有什么想聊的？</Text>}
   </View>;
   return <FlatList data={reverse} ref={list} inverted renderItem={render} keyboardShouldPersistTaps="handled" style={styles.timeline}
-    keyExtractor={(item) => item.publicID || String(item.id)} initialNumToRender={11} maxToRenderPerBatch={8} windowSize={7}
+    keyExtractor={messageKey} viewabilityConfig={attachmentViewability} onViewableItemsChanged={updateVisible} initialNumToRender={11} maxToRenderPerBatch={8} windowSize={7}
     contentContainerStyle={styles.timelineContent} ListHeaderComponent={live} onEndReached={load} onEndReachedThreshold={0.35}
     ListFooterComponent={hasEarlier ? <View style={styles.loadEarlier}>{loadingEarlier ? <ActivityIndicator color={colors.muted} /> : <TextButton colors={colors} label="加载更早消息" onPress={load} />}</View> : null} />;
 });
@@ -95,15 +127,20 @@ const noParams: Record<string, unknown> = {};
 const emptySavedFiles: readonly ComposerSavedFile[] = [];
 const StableComposer = memo(ChatComposer);
 
-export function ChatScreen({ session, onWorkspace, onLogout, initialConversationId, initialConversationProject, initialProject, active = true }: ChatScreenProps) {
+export function ChatScreen({ session, onWorkspace, onLogout, initialConversationId, initialConversationProject, initialProject, active = true, workspacePanel, onReturnToChat }: ChatScreenProps) {
   const { colors, dark } = useChatTheme();
   const { sharing, billingGating } = useMobileCapabilities(session);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const tablet = width >= 760;
-  const [sidebarPreference, setSidebar] = useState<boolean>();
-  const sidebar = sidebarPreference ?? tablet;
+  const [tabletSidebar, setTabletSidebar] = useState(true);
+  const [phoneSidebar, setPhoneSidebar] = useState(false);
+  const sidebar = tablet ? tabletSidebar : phoneSidebar;
+  const drawerWidth = Math.max(0, Math.min(width - insets.right - 36, 316));
+  const drawer = useChatDrawer(!tablet, phoneSidebar, drawerWidth);
+  const drawerVisible = drawer.panel.visible;
   const [popup, setPopup] = useState<Popup>();
+  const [screenshotSelection, setScreenshotSelection] = useState<ScreenshotSelection>();
   const [editID, setEditID] = useState<string>();
   const [scope, setScope] = useState(initialConversationId || 'draft');
   const [draftKey, setDraftKey] = useState(initialConversationId ? conversationDraftKey(initialConversationId) : newDraftKey);
@@ -125,12 +162,15 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
   const latest = useRef({ runtime, session, audio, scope });
   latest.current = { runtime, session, audio, scope };
   const { conversation, messages, streamingMessage, busy, temporary, project } = runtime;
+  const screenshotSelected = screenshotSelection?.scope === scope ? screenshotSelection.selected : undefined;
+  const selectingScreenshots = screenshotSelected !== undefined;
   const storedDraft = entries[draftKey];
   const draft = temporary ? temporaryDraft : storedDraft?.text || '';
   const firstConversation = useRef<string | undefined>(undefined);
   const forkedFrom = useRef<string | undefined>(undefined);
   const scopesByConversation = useRef(new Map<string, string>());
   const closePopup = useCallback(() => setPopup(undefined), []);
+  const stopScreenshotSelection = useCallback(() => setScreenshotSelection(undefined), []);
   const stopEdit = useCallback(() => setEditID(undefined), []);
   const activateScope = useCallback((name: string, key: string) => {
     scopeDraftKeys.current.set(name, key);
@@ -242,14 +282,24 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
     },
   }), [retry, stopEdit]);
 
-  const environment = useMemo<RowEnvironment>(() => ({ actions, colors, origin: session.origin, accessToken: session.accessToken, onEditEnd: stopEdit, display, temporary }),
-    [actions, colors, display, session.origin, session.accessToken, stopEdit, temporary]);
-  const sidebarClose = useCallback(() => setSidebar(false), []);
+  const environment = useMemo<RowEnvironment>(() => ({ actions, colors, session, onEditEnd: stopEdit, display, temporary }),
+    [actions, colors, display, session, stopEdit, temporary]);
+  const sidebarOpen = useCallback(() => {
+    if (tablet) setTabletSidebar(true);
+    else setPhoneSidebar(true);
+  }, [tablet]);
+  const sidebarClose = useCallback(() => {
+    if (tablet) setTabletSidebar(false);
+    else {
+      Keyboard.dismiss();
+      setPhoneSidebar(false);
+    }
+  }, [tablet]);
 
   function leave(action: () => void) {
     const commit = () => {
       composerRef.current?.cancelVoice();
-      Keyboard.dismiss(); closePopup(); stopEdit(); setLocalError('');
+      Keyboard.dismiss(); closePopup(); stopEdit(); stopScreenshotSelection(); setLocalError('');
       audio.stop();
       flushDrafts();
       if (temporary) {
@@ -269,6 +319,7 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
 
   function newChat(temp = false, nextProject?: ConversationProjectResponse) {
     if (temp === temporary && project?.publicID === nextProject?.publicID && !conversation && !messages.length && !busy) {
+      if (!active) onReturnToChat?.();
       if (!tablet) sidebarClose();
       return;
     }
@@ -276,6 +327,7 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
       if (!temporary && !preserveDrafts) discardDraft(draftKey);
       activateScope(`${temp ? 'temporary' : 'draft'}-${Date.now()}`, nextProject && !temp ? projectDraftKey(nextProject.publicID) : newDraftKey);
       runtime.newConversation(temp, nextProject);
+      if (!active) onReturnToChat?.();
       if (!tablet) sidebarClose();
     });
   }
@@ -283,17 +335,29 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
   const leaveTemporary = useRef(() => newChat(false));
   leaveTemporary.current = () => newChat(false);
   useEffect(() => {
-    if (!active || !temporary) return;
-    const listener = BackHandler.addEventListener('hardwareBackPress', () => { leaveTemporary.current(); return true; });
+    if (!drawerVisible && (!active || !temporary && !selectingScreenshots)) return;
+    const listener = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (drawerVisible) sidebarClose();
+      else if (selectingScreenshots) stopScreenshotSelection();
+      else leaveTemporary.current();
+      return true;
+    });
     return () => listener.remove();
-  }, [active, temporary]);
+  }, [active, drawerVisible, sidebarClose, selectingScreenshots, stopScreenshotSelection, temporary]);
 
-  function selectChat(id: string, nextProject?: ConversationProjectResponse) {
-    if (id === conversation?.publicID) { if (!tablet) sidebarClose(); return; }
+  function selectChat(id: string, nextProject?: ConversationProjectResponse, afterOpen?: (chatScope: string) => void) {
+    if (id === conversation?.publicID) {
+      if (!tablet) sidebarClose();
+      if (!active) onReturnToChat?.();
+      afterOpen?.(scope);
+      return;
+    }
     leave(() => {
       if (!temporary && !preserveDrafts) discardDraft(draftKey);
-      activateScope(scopesByConversation.current.get(id) ?? id, conversationDraftKey(id));
-      void runtime.openConversation(id, nextProject);
+      const chatScope = scopesByConversation.current.get(id) ?? id;
+      activateScope(chatScope, conversationDraftKey(id));
+      void runtime.openConversation(id, nextProject).then((opened) => { if (opened) afterOpen?.(chatScope); });
+      if (!active) onReturnToChat?.();
       if (!tablet) sidebarClose();
     });
   }
@@ -303,6 +367,7 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
     Keyboard.dismiss();
     closePopup();
     stopEdit();
+    stopScreenshotSelection();
     setLocalError('');
     audio.stop();
     if (!deleted && !preserveDrafts) discardDraft(conversationDraftKey(id));
@@ -319,6 +384,7 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
     composerRef.current?.cancelVoice();
     Keyboard.dismiss();
     closePopup();
+    stopScreenshotSelection();
     audio.stop();
     flushDrafts();
     if (!tablet) sidebarClose();
@@ -360,8 +426,41 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
     });
   };
   const showToggle = !conversation && (!messages.length || temporary);
-  const canScreenshot = messages.some((item) => !item.streaming && (item.role === 'assistant' || item.role === 'user') && Boolean(item.publicID));
-  const screenshot = (mode: ScreenshotMode) => setPopup({ kind: 'screenshot', mode });
+  const screenshotCandidates = useMemo(() => messages.filter(isScreenshotMessage), [messages]);
+  const canScreenshot = screenshotCandidates.length > 0;
+  const screenshotsToCapture = screenshotSelected ? screenshotCandidates.filter((item) => screenshotSelected.has(item.publicID)) : [];
+  useEffect(() => {
+    if (!selectingScreenshots) return;
+    setScreenshotSelection((state) => {
+      if (!state || state.scope !== scope) return state;
+      const kept = new Set(screenshotCandidates.filter((message) => state.selected.has(message.publicID)).map((message) => message.publicID));
+      return kept.size === state.selected.size ? state : { ...state, selected: kept };
+    });
+  }, [scope, screenshotCandidates, selectingScreenshots]);
+  const screenshot = (mode: ScreenshotMode, chatScope = scope) => {
+    Keyboard.dismiss();
+    stopEdit();
+    if (mode === 'latest') {
+      stopScreenshotSelection();
+      setPopup({ kind: 'screenshot-latest', scope: chatScope });
+    } else {
+      closePopup();
+      setScreenshotSelection({ scope: chatScope, selected: new Set() });
+    }
+  };
+  const openConversationScreenshot = (id: string, mode: ScreenshotMode, nextProject?: ConversationProjectResponse) =>
+    selectChat(id, nextProject, (chatScope) => screenshot(mode, chatScope));
+  const toggleScreenshot = useCallback((id: string) => {
+    setScreenshotSelection((state) => {
+      if (!state || state.scope !== scope) return state;
+      const checked = state.selected.has(id);
+      if (!checked && state.selected.size >= maxScreenshotMessages) return state;
+      const selected = new Set(state.selected);
+      if (checked) selected.delete(id);
+      else selected.add(id);
+      return { ...state, selected };
+    });
+  }, [scope]);
   const chatTitle = temporary ? '临时对话' : conversation?.title || project?.name || '新对话';
   const error = localError || runtime.error;
   const failure = localError ? undefined : runtime.errorContext;
@@ -379,55 +478,87 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
     message = streamingMessage?.runID === selection.runID ? streamingMessage : messages.find((item) => item.runID && item.runID === selection.runID) ?? selection;
   }
 
-  return <View style={[styles.root, { backgroundColor: colors.background, paddingTop: tablet ? 0 : insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}>
-    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.shell}>
-      <ChatSidebar colors={colors} dark={dark} tablet={tablet} open={sidebar} active={active} session={session} currentID={conversation?.publicID} conversations={runtime.conversations}
-        historyLoading={runtime.historyLoading} hasMore={runtime.hasMoreConversations} actions={runtime} onLoadMore={() => void runtime.loadMoreConversations()}
-        onOpen={() => setSidebar(true)} onClose={sidebarClose} onNew={() => newChat()} onConversation={selectChat}
-        onProjectChat={(next) => newChat(false, next)}
-        onCurrentRemoved={leaveRemovedConversation} onDeleted={discardDeletedConversation} onWorkspace={openWorkspace} onLogout={() => leave(onLogout)} />
-      <View style={[styles.main, { paddingTop: tablet ? insets.top : 0 }]}>
-        <ModelPopoverHost>
-        <ChatHeader key={scope} colors={colors} title={chatTitle} tablet={tablet} temporary={temporary}
-          canToggleTemporary={showToggle} readAloud={audio.autoRead}
-          rename={active && conversation && !temporary ? { id: conversation.publicID, title: conversation.title, save: runtime.renameConversation, refresh: runtime.refreshConversation } : undefined}
-          onSidebar={() => { Keyboard.dismiss(); setSidebar(true); }} onNew={() => newChat(false, project)}
-          onConversationMenu={conversation && !temporary ? (getAnchor) => { Keyboard.dismiss(); setPopup({ kind: 'conversation-menu', stage: 'menu', getAnchor }); } : undefined}
-          onShareMenu={conversation || canScreenshot ? (getAnchor) => { Keyboard.dismiss(); setPopup({ kind: 'conversation-menu', stage: 'transfer', getAnchor }); } : undefined}
-          onTemporary={() => newChat(!temporary)} onReadAloud={audio.toggleAutoRead} />
-        <ChatTimeline key={scope} active={active} messages={messages} stream={stream} environment={environment} hasEarlier={runtime.hasEarlier} loadingEarlier={runtime.loadingEarlier} loadEarlier={runtime.loadEarlier}
-          loading={runtime.loading} busy={busy} speakingID={audio.speakingID} editID={editID} list={list} />
-        {error && <View style={[styles.error, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <View style={styles.errorBody}>
-            <Text selectable accessibilityRole="alert" style={{ color: colors.danger, fontSize: 13 }}>{error}</Text>
-            {failure?.requestID && <Text selectable style={{ color: colors.muted, fontSize: 11 }}>错误 ID · {failure.requestID}</Text>}
-            {debug && <View style={styles.errorAction}><TextButton colors={colors} label="查看上游请求详情"
-              onPress={() => actions.debug(debug, failure.requestID)} /></View>}
+  return <View style={[styles.root, { backgroundColor: colors.background }, tablet && { paddingLeft: insets.left, paddingRight: insets.right }]}>
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.root}>
+      <View style={[styles.shell, !tablet && styles.drawerViewport]}>
+        <ChatSidebar colors={colors} dark={dark} drawer={tablet ? undefined : drawer.panel} open={sidebar} active session={session} currentID={active ? conversation?.publicID : undefined} conversations={runtime.conversations}
+          historyLoading={runtime.historyLoading} hasMore={runtime.hasMoreConversations} actions={runtime} onLoadMore={() => void runtime.loadMoreConversations()}
+          onOpen={sidebarOpen} onClose={sidebarClose} onNew={() => newChat()} onConversation={selectChat}
+          onScreenshot={openConversationScreenshot}
+          onProjectChat={(next) => newChat(false, next)}
+          onCurrentRemoved={leaveRemovedConversation} onDeleted={discardDeletedConversation} onWorkspace={openWorkspace} onLogout={() => leave(onLogout)} />
+        <Animated.View pointerEvents={drawerVisible ? 'none' : 'auto'} accessibilityElementsHidden={drawerVisible}
+          importantForAccessibility={drawerVisible ? 'no-hide-descendants' : 'auto'}
+          style={[styles.main, { paddingTop: insets.top }, !tablet && {
+            paddingLeft: insets.left, paddingRight: insets.right, transform: [{ translateX: drawer.mainX }],
+          }]}>
+          {workspacePanel && <View style={[styles.root, { paddingBottom: insets.bottom }]}>
+            {!tablet && <View style={styles.workspaceHeader}>
+              <IconButton icon={PanelLeft} iconSize={18} label="打开侧边栏" colors={colors} onPress={() => { Keyboard.dismiss(); sidebarOpen(); }} />
+              <Image source={require('../../../assets/login-logo.png')} accessible={false} resizeMode="contain"
+                style={{ width: 64, height: 20, tintColor: colors.foreground }} />
+              <IconButton icon={Plus} iconSize={17} label="新对话" colors={colors} onPress={() => newChat()} />
+            </View>}
+            <HistoryActionsContext.Provider value={{ actions: runtime, onNewConversation: () => newChat(), onCurrentRemoved: leaveRemovedConversation, onDeleted: discardDeletedConversation, onScreenshot: openConversationScreenshot }}>
+              {workspacePanel}
+            </HistoryActionsContext.Provider>
+          </View>}
+          <View style={active ? styles.root : styles.hiddenChat} accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}>
+          <ModelPopoverHost>
+            <ChatHeader key={scope} colors={colors} title={chatTitle} tablet={tablet} temporary={temporary}
+              canToggleTemporary={showToggle} readAloud={audio.autoRead}
+              rename={active && conversation && !temporary ? { id: conversation.publicID, title: conversation.title, save: runtime.renameConversation, refresh: runtime.refreshConversation } : undefined}
+              onSidebar={() => { Keyboard.dismiss(); sidebarOpen(); }} onNew={() => newChat(false, project)}
+              onConversationMenu={conversation && !temporary ? (getAnchor) => { Keyboard.dismiss(); setPopup({ kind: 'conversation-menu', stage: 'menu', getAnchor }); } : undefined}
+              onShareMenu={conversation || canScreenshot ? (getAnchor) => { Keyboard.dismiss(); setPopup({ kind: 'conversation-menu', stage: 'transfer', getAnchor }); } : undefined}
+              onTemporary={() => newChat(!temporary)} onReadAloud={audio.toggleAutoRead} />
+            <ChatTimeline key={scope} active={active} messages={messages} stream={stream} environment={environment} hasEarlier={runtime.hasEarlier} loadingEarlier={runtime.loadingEarlier} loadEarlier={runtime.loadEarlier}
+              loading={runtime.loading} busy={busy} speakingID={audio.speakingID} editID={editID} list={list} selected={screenshotSelected} onToggle={toggleScreenshot} />
+            {error && <View style={[styles.error, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+              <View style={styles.errorBody}>
+                <Text selectable accessibilityRole="alert" style={{ color: colors.danger, fontSize: 13 }}>{error}</Text>
+                {failure?.requestID && <Text selectable style={{ color: colors.muted, fontSize: 11 }}>错误 ID · {failure.requestID}</Text>}
+                {debug && <View style={styles.errorAction}><TextButton colors={colors} label="查看上游请求详情"
+                  onPress={() => actions.debug(debug, failure.requestID)} /></View>}
+              </View>
+              <IconButton icon={X} label="关闭错误提示" size={34} colors={colors} onPress={() => { setLocalError(''); runtime.clearError(); }} />
+            </View>}
+            {selectingScreenshots && <View style={[styles.selectionShelf, { paddingBottom: insets.bottom + 6, maxWidth: display.maxWidth }]}>
+              <ScreenshotSelectionBar colors={colors} selected={screenshotsToCapture.length} total={screenshotCandidates.length}
+                onSelectAll={() => setScreenshotSelection({ scope, selected: new Set(screenshotCandidates.slice(-maxScreenshotMessages).map((item) => item.publicID)) })}
+                onClear={() => setScreenshotSelection({ scope, selected: new Set() })} onExit={stopScreenshotSelection}
+                onCapture={() => setPopup({ kind: 'screenshot-preview', scope, messages: screenshotsToCapture })} />
+            </View>}
+            <ComposerAnchorRegion style={[styles.composer, { backgroundColor: colors.background, paddingBottom: insets.bottom }, selectingScreenshots && styles.hiddenChat]}>
+              <StableComposer ref={composerRef} value={draft} onChangeText={changeDraft} onSend={send} disabled={runtime.loading || !draftsReady} busy={busy} onStop={runtime.stop}
+                modelId={runtime.selectedModel} models={runtime.models} onModelChange={runtime.setSelectedModel} params={options[modelOptionsKey] ?? noParams} onParamsChange={changeOptions}
+                origin={session.origin} fetcher={fetcher} temporary={temporary} session={session} sessionID={session.sessionID} conversationKey={scope} accountKey={`${session.origin}/${session.user.publicID}`}
+                preserveDrafts={preserveDrafts}
+                reuseModelOptions={reuseModelOptions} billingEnabled={billingGating}
+                restoreDraftOnFailure={settings['chat.restore_draft_on_failure'] !== 'false'}
+                submitWithEnter={settings['chat.send_on_enter'] === 'enter'}
+                heightPreference={settings['chat.input_height']}
+                voiceEnabled={active && !selectingScreenshots}
+                savedDraftFiles={!temporary && draftsReady && preserveDrafts ? storedDraft?.files ?? emptySavedFiles : undefined}
+                onSavedDraftFilesChange={changeSavedFiles} />
+              {temporary && <Pressable accessibilityRole="button" accessibilityHint="查看临时对话说明"
+                onPress={() => Alert.alert('临时对话', temporaryNotice, [{ text: '知道了' }])}
+                style={({ pressed }) => [styles.temporaryNotice, { backgroundColor: pressed ? colors.bubble : 'transparent' }]}>
+                <HatGlasses size={14} color={colors.muted} />
+                <Text style={[styles.temporaryText, { color: colors.muted }]}>{temporaryNotice}</Text>
+              </Pressable>}
+            </ComposerAnchorRegion>
+            {popup?.kind === 'details' && message && <ReplyDetails message={message} session={session} conversationID={conversation?.publicID} colors={colors} onClose={closePopup} anchor={popup.anchor} display={display}
+              catalogIcon={runtime.models.find((entry) => entry.platformModelName === message.platformModelName)?.icon} />}
+            {popup?.kind === 'menu' && message && <MessageMenu colors={colors} message={message} temporary={temporary} busy={busy} runtime={runtime} onClose={closePopup} anchor={popup.anchor}
+              onEdit={() => { closePopup(); setEditID(message.publicID); }} onContinue={() => { closePopup(); retry(message, true); }} onFork={() => onFork(message)}
+              onReuse={(file, model, replace) => { closePopup(); reuseMedia(file, model, replace); }} />}
+          </ModelPopoverHost>
           </View>
-          <IconButton icon={X} label="关闭错误提示" size={34} colors={colors} onPress={() => { setLocalError(''); runtime.clearError(); }} />
-        </View>}
-        <ComposerAnchorRegion style={[styles.composer, { backgroundColor: colors.background, paddingBottom: insets.bottom }]}>
-          <StableComposer ref={composerRef} value={draft} onChangeText={changeDraft} onSend={send} disabled={runtime.loading || !draftsReady} busy={busy} onStop={runtime.stop}
-            modelId={runtime.selectedModel} models={runtime.models} onModelChange={runtime.setSelectedModel} params={options[modelOptionsKey] ?? noParams} onParamsChange={changeOptions}
-            origin={session.origin} fetcher={fetcher} temporary={temporary} session={session} sessionID={session.sessionID} conversationKey={scope} accountKey={`${session.origin}/${session.user.publicID}`}
-            preserveDrafts={preserveDrafts}
-            reuseModelOptions={reuseModelOptions} billingEnabled={billingGating}
-            restoreDraftOnFailure={settings['chat.restore_draft_on_failure'] !== 'false'}
-            submitWithEnter={settings['chat.send_on_enter'] === 'enter'}
-            heightPreference={settings['chat.input_height']}
-            voiceEnabled={active}
-            savedDraftFiles={!temporary && draftsReady && preserveDrafts ? storedDraft?.files ?? emptySavedFiles : undefined}
-            onSavedDraftFilesChange={changeSavedFiles} />
-          {temporary && <Pressable accessibilityRole="button" accessibilityHint="查看临时对话说明"
-            onPress={() => Alert.alert('临时对话', temporaryNotice, [{ text: '知道了' }])}
-            style={({ pressed }) => [styles.temporaryNotice, { backgroundColor: pressed ? colors.bubble : 'transparent' }]}>
-            <HatGlasses size={14} color={colors.muted} />
-            <Text style={[styles.temporaryText, { color: colors.muted }]}>{temporaryNotice}</Text>
-          </Pressable>}
-        </ComposerAnchorRegion>
-        {popup?.kind === 'details' && message && <ReplyDetails message={message} session={session} conversationID={conversation?.publicID} colors={colors} onClose={closePopup} anchor={popup.anchor} display={display}
-          catalogIcon={runtime.models.find((entry) => entry.platformModelName === message.platformModelName)?.icon} />}
-        </ModelPopoverHost>
+        </Animated.View>
+        {drawerVisible && <Animated.View style={[StyleSheet.absoluteFill, styles.drawerScrim, { backgroundColor: colors.scrim, opacity: drawer.progress }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={sidebarClose} accessible={false} importantForAccessibility="no" />
+        </Animated.View>}
       </View>
     </KeyboardAvoidingView>
     {popup?.kind === 'conversation-menu' && (conversation && !temporary
@@ -435,19 +566,15 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
         actions={runtime} session={session} canShare={sharing} colors={colors} dark={dark} onClose={closePopup}
         onChanged={(id, _, change) => { if (change === 'delete') discardDeletedConversation(id); }}
         onCurrentRemoved={leaveRemovedConversation} onScreenshot={canScreenshot ? screenshot : undefined}
-        defaultMessageIDs={!runtime.hasEarlier ? messages.filter((item) => item.id > 0).map((item) => item.publicID) : undefined} />
+        defaultBranchIDs={!runtime.hasEarlier ? messages.filter((item) => item.id > 0 && item.status !== 'pending' && item.publicID).map((item) => item.publicID) : undefined} />
       : canScreenshot ? <AnchoredMenu getAnchor={popup.getAnchor} stage="screenshot" dark={dark} colors={colors} onClose={closePopup}>
         <ScreenshotMenuRows colors={colors} onSelect={screenshot} />
       </AnchoredMenu> : null)}
-    {popup?.kind === 'screenshot' && <ConversationScreenshot mode={popup.mode} title={chatTitle} session={session} messages={messages} temporary={temporary}
-      colors={colors} hasEarlier={runtime.hasEarlier} loadingEarlier={runtime.loadingEarlier} onLoadEarlier={runtime.loadEarlier} onClose={closePopup} />}
+    {active && popup?.kind === 'screenshot-latest' && popup.scope === scope && <LatestConversationScreenshot title={chatTitle} session={session} messages={messages} temporary={temporary}
+      colors={colors} hasEarlier={runtime.hasEarlier} earlierCursor={runtime.earlierCursor} loadingEarlier={runtime.loadingEarlier} onLoadEarlier={runtime.loadEarlier} onClose={closePopup} />}
+    {active && popup?.kind === 'screenshot-preview' && popup.scope === scope && <ScreenshotPreview title={chatTitle} session={session}
+      messages={popup.messages} temporary={temporary} colors={colors} onBack={closePopup} onClose={() => { closePopup(); stopScreenshotSelection(); }} />}
     {popup?.kind === 'debug' && <UpstreamDebugPanel details={popup.details} requestID={popup.requestID} colors={colors} onClose={closePopup} />}
-    {popup?.kind === 'menu' && message && <MessageMenu colors={colors} message={message} temporary={temporary} busy={busy} runtime={runtime} onClose={closePopup} anchor={popup.anchor}
-      onEdit={() => { closePopup(); setEditID(message.publicID); }} onContinue={() => { closePopup(); retry(message, true); }} onFork={() => onFork(message)}
-      onReuse={(file, model, replace) => {
-        closePopup();
-        reuseMedia(file, model, replace);
-      }} />}
     {popup?.kind === 'reader' && <RichReader content={popup.content} colors={colors} dark={dark} onClose={closePopup} />}
     {popup?.kind === 'file' && <AttachmentViewer attachment={popup.attachment} session={session} colors={colors} onClose={closePopup} onWorkspace={openWorkspace} />}
     {popup?.kind === 'picture' && <PictureViewer source={popup.source} session={session} onClose={closePopup}
@@ -465,7 +592,7 @@ function imageMime(file: ChatMessageAttachment) {
 
 function MessageMenu({ message, colors, temporary, busy, runtime, onClose, onEdit, onContinue, onFork, onReuse, anchor }: {
   message: ChatMessage; colors: ChatTheme; temporary: boolean; busy: boolean; runtime: ChatRuntime;
-  onClose: () => void; onEdit: () => void; onContinue: () => void; onFork: () => void; anchor?: PanelAnchor;
+  onClose: () => void; onEdit: () => void; onContinue: () => void; onFork: () => void; anchor: React.RefObject<View | null>;
   onReuse: (file: ChatMessageAttachment, model: string, replace: boolean) => void;
 }) {
   const user = message.role === 'user';
@@ -475,7 +602,9 @@ function MessageMenu({ message, colors, temporary, busy, runtime, onClose, onEdi
   const extensionModel = generated && message.contentType === 'video' ? videoExtensionModel(runtime.models, message.platformModelName) : undefined;
   const images = editModel ? message.attachmentsList.filter((file) => file.fileID && isImageAttachment(file)) : [];
   const videos = extensionModel ? message.attachmentsList.filter((file) => file.fileID && (file.mimeType === 'video/mp4' || /\.mp4$/i.test(file.fileName))) : [];
-  return <Panel title={user ? '消息操作' : '回复操作'} colors={colors} onClose={onClose} anchor={anchor} anchorWidth={245} align={user ? 'end' : 'start'}>
+  return <ModelPopover anchor={anchor} width={192} close={onClose} closeLabel="关闭消息菜单" preferredHeight={4 + 42 * (1 + Number(!temporary) * 2 + images.length + videos.length + Number(!user && message.status === 'interrupted'))}
+    align={user ? 'end' : 'start'} style={[styles.messageMenu, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+    <ScrollView bounces={false} showsVerticalScrollIndicator={false} contentContainerStyle={styles.menuRows}>
     <MenuRow icon={Pencil} label={user ? '编辑消息' : '编辑回复'} colors={colors} disabled={!editable} onPress={onEdit} />
     {!user && message.status === 'interrupted' && <MenuRow icon={Repeat2} label="继续生成" colors={colors} disabled={!editable} onPress={onContinue} />}
     {editModel && images.map((file) => <MenuRow key={file.fileID} icon={WandSparkles}
@@ -491,13 +620,23 @@ function MessageMenu({ message, colors, temporary, busy, runtime, onClose, onEdi
         { text: '取消', style: 'cancel' }, { text: '删除', style: 'destructive', onPress: () => void runtime.deleteMessage(message) },
       ]);
     }} />}
-  </Panel>;
+    </ScrollView>
+  </ModelPopover>;
 }
 
 const styles = StyleSheet.create({
+  hiddenChat: { display: 'none' },
+  workspaceHeader: { height: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4 },
+  messageMenu: { position: 'absolute', borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, elevation: 4, boxShadow: '0 3px 12px #211b1320' },
+  menuRows: { padding: 4 },
   root: { flex: 1 }, shell: { flex: 1, flexDirection: 'row', minHeight: 0 }, main: { flex: 1, minWidth: 0, minHeight: 0 },
+  drawerViewport: { overflow: 'hidden' }, drawerScrim: { zIndex: 1 },
   timeline: { flex: 1 }, timelineContent: { flexGrow: 1, justifyContent: 'flex-end', paddingHorizontal: 18, paddingVertical: 15 },
   messageWidth: { width: '100%', alignSelf: 'center' },
+  selectionRow: { flexDirection: 'row', alignItems: 'flex-start' },
+  selectionCheck: { width: 20, height: 20, marginTop: 7, marginRight: 9, borderRadius: 5, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  selectionMessage: { flex: 1, minWidth: 0 },
+  selectionShelf: { width: '100%', alignSelf: 'center', paddingHorizontal: 12, paddingTop: 6 },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center' }, loadEarlier: { alignItems: 'center', minHeight: 42, justifyContent: 'center' },
   composer: { alignSelf: 'stretch' },
   error: { flexDirection: 'row', alignItems: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, marginHorizontal: 12, paddingLeft: 8, paddingVertical: 2 },

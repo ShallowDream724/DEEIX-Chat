@@ -5,26 +5,33 @@ import { createGithubStyleAvatarSVG } from '../../../web/shared/lib/generated-av
 import type { MobileSession } from '../session/types';
 import { useMobileTheme } from '../theme/mobile-theme';
 
-function avatarSource(session: MobileSession, value: string) {
+type AvatarIdentity = Partial<Pick<MobileSession['user'], 'publicID' | 'username' | 'displayName' | 'avatarURL'>>;
+
+function avatarSource(origin: string, publicID: string | undefined, value: string) {
   if (value.startsWith('file:file_')) {
-    return session.origin + '/api/v1/users/' + encodeURIComponent(session.user.publicID) + '/avatar?file=' + encodeURIComponent(value.slice(5));
+    return publicID ? origin + '/api/v1/users/' + encodeURIComponent(publicID) + '/avatar?file=' + encodeURIComponent(value.slice(5)) : undefined;
   }
   try {
-    const url = new URL(value, session.origin);
+    const url = new URL(value, origin);
     return value && (url.protocol === 'http:' || url.protocol === 'https:') ? url.href : undefined;
   } catch { return undefined; }
 }
 
-export function ProfileAvatar({ session, value = session.user.avatarURL, preview, size = 58, rounded = false }: {
+export function ProfileAvatar({ session, ...props }: {
   session: MobileSession; value?: string; preview?: string; size?: number; rounded?: boolean;
+}) {
+  return <AccountAvatar origin={session.origin} user={session.user} {...props} />;
+}
+
+export function AccountAvatar({ origin, user, value = user.avatarURL, preview, size = 58, rounded = false }: {
+  origin: string; user: AvatarIdentity; value?: string; preview?: string; size?: number; rounded?: boolean;
 }) {
   const { colors } = useMobileTheme();
   const [failed, setFailed] = useState('');
-  const { user } = session;
   const reference = (value || '').trim();
   const variant = /^generated:github:(\d+)$/.exec(reference)?.[1];
   const seed = user.publicID?.trim() || user.username?.trim() || user.displayName?.trim() || 'deeix-chat-user';
-  const uri = preview || avatarSource(session, reference);
+  const uri = preview || avatarSource(origin, user.publicID, reference);
   const initial = Array.from(user.displayName?.trim() || user.username?.trim() || '?')[0]?.toLocaleUpperCase();
   const xml = !preview && variant
     ? createGithubStyleAvatarSVG(seed, Number(variant)).replace(/hsl\((\d+) (\d+%) (\d+%)\)/g, 'hsl($1, $2, $3)')

@@ -9,12 +9,15 @@ import * as Clipboard from 'expo-clipboard';
 import { ArrowUpRight, ChevronDown, Copy } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import type { MobileSession } from '../../session/types';
 import { resolveHttpURL } from './chat-web-api';
+import { inlinePictureURI } from './message-attachment-source';
+import { MessageImageThumbnail } from './message-image-thumbnail';
 import type { ChatTheme } from './theme';
 
 const PREVIEW_LINES = 10;
 const PREVIEW_CHARACTERS = 2400;
-export type TraceAssetAccess = { origin: string; accessToken: string };
+export type TraceAssetAccess = { session: MobileSession; previewEnabled: boolean };
 
 function InlineAction({ label, colors, onPress }: { label: string; colors: ChatTheme; onPress: () => void }) {
   return <Pressable accessibilityRole="button" onPress={onPress} hitSlop={5} style={styles.action}>
@@ -174,16 +177,11 @@ export function ToolTraceContent({ call, detail, category, fallback, width, colo
         <TraceText label="提示词" value={prompt || rawInput} colors={colors} />
         {images.length > 0 && <View style={styles.sites}>{images.slice(0, 8).map((value, index) => {
           const label = `生成图片 ${index + 1}`;
-          const embedded = value.startsWith('data:');
-          const uri = embedded ? value : resolveHttpURL(assetAccess.origin, value);
+          const embedded = inlinePictureURI.test(value);
+          const uri = embedded ? value : resolveHttpURL(assetAccess.session.origin, value);
           if (!uri) return null;
-          const owned = !embedded && uri.startsWith(`${assetAccess.origin}/api/v1/`)
-            && /^\/api\/v1\/(?:files\/[^/]+\/content|temporary-chat\/files\/[^/]+)$/.test(new URL(uri).pathname);
-          const source = owned ? { uri, headers: { Authorization: `Bearer ${assetAccess.accessToken}` } } : { uri };
-          const image = <Image source={source} accessibilityIgnoresInvertColors resizeMode="contain" style={StyleSheet.absoluteFill} />;
-          const style = [styles.image, { backgroundColor: colors.bubble }];
-          return embedded ? <View key={value} accessible accessibilityRole="image" accessibilityLabel={label} style={style}>{image}</View>
-            : <Pressable key={value} accessibilityRole="imagebutton" accessibilityLabel={label} onPress={() => onImage(uri, label)} style={style}>{image}</Pressable>;
+          return <MessageImageThumbnail key={index} uri={uri} label={label} session={assetAccess.session}
+            enabled={assetAccess.previewEnabled} onPress={embedded ? undefined : () => onImage(uri, label)} colors={colors} style={styles.image} fit="contain" />;
         })}</View>}
         {!images.length && <TraceText label="输出" value={narrative || readToolPayloadString(output)} colors={colors} />}
       </>;

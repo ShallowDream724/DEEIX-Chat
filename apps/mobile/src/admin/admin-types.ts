@@ -85,9 +85,11 @@ export type Resource = {
   size?: number;
   paged?: boolean;
   localPage?: boolean;
-  chart?: 'trend' | 'model_rank_by' | 'user_rank_by';
+  layout?: 'mcp-pricing';
   search?: string;
+  searchPlaceholder?: LocalLabel;
   filters?: readonly Filter[];
+  sort?: readonly Choice[];
   defaults?: Record<string, string>;
   query?: (row?: AdminRow) => Record<string, string>;
   create?: FormSpec;

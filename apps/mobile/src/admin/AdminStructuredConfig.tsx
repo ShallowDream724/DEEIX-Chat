@@ -1,31 +1,48 @@
 import type { UpstreamListResponseDoc } from '@deeix/api-contract';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import type { SessionHost } from '../session/host';
 import { settingRequest, useSettingsResource } from '../settings/api';
 import {
-  ResourceState, SettingActions, SettingButton, SettingDialog, SettingGroup, SettingInput,
-  SettingNote, SettingPicker, useSettingsText,
+  ResourceState, SettingActions, SettingButton, SettingGroup, SettingInput, SettingNote, useSettingsText,
 } from '../settings/controls';
-import type { Localized } from './config-schema';
+import { AdminConfigDialog, AdminConfigField, AdminConfigHint, AdminConfigInput, AdminConfigList, AdminConfigSelect } from './AdminConfigLayout';
+import type { ConfigField, Localized } from './config-schema';
 
 type LimitField = readonly [key: string, unit: 'count' | 'mb' | 'pages', ...label: Localized];
 const limitFields: readonly LimitField[] = [
-  ['messageFileCount', 'count', '每条消息的附件数量', 'Attachments per message'],
-  ['attachmentCount', 'count', '请求的附件总数', 'Total attachments per request'],
-  ['attachmentSingleBytes', 'mb', '单个附件大小', 'Size per attachment'],
-  ['attachmentBytes', 'mb', '附件总大小', 'Total attachment size'],
-  ['requestBytes', 'mb', '编码后请求大小', 'Encoded request size'],
-  ['imageCount', 'count', '图片数量', 'Number of images'],
-  ['imageSingleBytes', 'mb', '单张图片大小', 'Size per image'],
-  ['imageBytes', 'mb', '图片总大小', 'Total image size'],
-  ['nativeCount', 'count', '原生文件数量', 'Native file count'],
-  ['nativeBytes', 'mb', '原生文件总大小', 'Total native file size'],
-  ['pdfSingleBytes', 'mb', '单个 PDF 大小', 'Size per PDF'],
-  ['pdfBytes', 'mb', 'PDF 总大小', 'Total PDF size'],
-  ['pdfPages', 'pages', 'PDF 总页数', 'Total PDF pages'],
-  ['nonPDFBytes', 'mb', '其他原生文件总大小', 'Other native file size'],
+  ["messageFileCount","count","单条消息附件数量","Attachments per message"],
+  ["attachmentCount","count","完整请求附件数量","Attachments per request"],
+  ["attachmentSingleBytes","mb","单个附件大小","Single attachment"],
+  ["attachmentBytes","mb","附件总大小","Total attachment size"],
+  ["requestBytes","mb","最终请求体","Final request payload"],
+  ["imageCount","count","图片数量","Image count"],
+  ["imageSingleBytes","mb","单张图片大小","Single image"],
+  ["imageBytes","mb","图片总大小","Total image size"],
+  ["nativeCount","count","原生文件数量","Native file count"],
+  ["nativeBytes","mb","原生文件总大小","Total native file size"],
+  ["pdfSingleBytes","mb","单份 PDF 大小","Single PDF"],
+  ["pdfBytes","mb","PDF 总大小","Total PDF size"],
+  ["pdfPages","pages","PDF 总页数","PDF pages"],
+  ["nonPDFBytes","mb","原生音视频大小","Native audio and video size"],
 ];
+
+const inputLimitDescriptions: Record<string, Localized> = {
+  messageFileCount: ["所选渠道单条消息允许添加的附件总数，包含图片和文件。","Maximum attachments per message on this channel, including images and files."],
+  attachmentCount: ["完整请求中的图片与原件总数，包含历史附件。","Maximum images and original files across the complete request, including history."],
+  attachmentSingleBytes: ["单张处理后图片或单个文件原件的大小上限，按编码前字节计。","Maximum prepared image or original file size before encoding."],
+  attachmentBytes: ["完整请求中处理后图片与文件原件的合计大小，包含历史附件。","Combined prepared image and original file size across the complete request, including history."],
+  requestBytes: ["序列化后请求体的上限，包含编码后的附件、文本、工具及其他参数。","Maximum serialized request body, including encoded attachments, text, tools and other parameters."],
+  imageCount: ["完整请求中允许携带的图片总数。","Maximum images across the complete request."],
+  imageSingleBytes: ["单张处理后图片发送副本的大小上限，按 Base64 编码前字节计。","Maximum prepared image size, measured before Base64 encoding."],
+  imageBytes: ["请求中所有处理后图片发送副本的合计大小，按 Base64 编码前字节计。","Combined prepared image size across the request, measured before Base64 encoding."],
+  nativeCount: ["直接发送给模型的文件总数，包含 PDF、音频和视频。","Maximum files sent directly to the model, including PDFs, audio and video."],
+  nativeBytes: ["直接发送给模型的所有文件的原始大小合计上限。","Combined original size of files sent directly to the model."],
+  pdfSingleBytes: ["单份原生 PDF 的原始大小上限。","Maximum original size of one native PDF."],
+  pdfBytes: ["请求中所有原生 PDF 的原始大小合计上限。","Combined original size of native PDFs in the request."],
+  pdfPages: ["请求中所有原生 PDF 的合计页数上限。","Maximum total pages across native PDFs in the request."],
+  nonPDFBytes: ["PDF 以外原生文件的原始大小合计上限。","Combined original size of native files other than PDFs."],
+};
 
 type Limits = Record<string, number | null>;
 type LimitConfig = { defaults: Limits; upstreams: Record<string, Limits> };
@@ -98,62 +115,71 @@ async function listUpstreams(session: SessionHost, signal: AbortSignal) {
   }
 }
 
-export function AdminInputLimitsEditor({ session, label, initial, defaults, onApply, onClose }: EditorProps<LimitConfig> & {
-  session: SessionHost; defaults?: LimitConfig | null;
+export function AdminInputLimitsEditor({ session, field, value, disabled, onChange, onInvalid }: {
+  session: SessionHost; field: ConfigField; value: string; disabled?: boolean;
+  onChange: (value: string) => void; onInvalid: (invalid: boolean) => void;
 }) {
   const t = useSettingsText();
   const load = useCallback((signal: AbortSignal) => listUpstreams(session, signal), [session]);
   const upstreams = useSettingsResource(load);
   const [scope, setScope] = useState('');
-  const [edits, setEdits] = useState<Record<string, Record<string, string>>>({});
-  const options = [{ value: '', label: t('系统默认', 'System defaults') }, ...(upstreams.value ?? [])];
-  for (const id of Object.keys(initial.upstreams)) {
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const config = parseLimitConfig(value);
+  const baseline = field.value;
+  const saved = parseLimitConfig(baseline);
+  const defaults = parseLimitConfig(field.defaultValue ?? '');
+  const options = [{ value: '', label: t('系统默认', 'System default') }, ...(upstreams.value ?? [])];
+  useEffect(() => { setEdits({}); }, [baseline]);
+  for (const id of Object.keys(config?.upstreams ?? {})) {
     if (!options.some((option) => option.value === id)) options.push({ value: id, label: t(`渠道 #${id}`, `Channel #${id}`) });
   }
-  const existing = scope ? initial.upstreams[scope] ?? {} : initial.defaults;
-  const valid = Object.values(edits).every((changes) => limitFields.every(([key, unit]) =>
-    changes[key] === undefined || toLimit(changes[key], unit) !== undefined,
-  ));
+  const invalid = !config || Object.entries(edits).some(([id, raw]) => {
+    const unit = limitFields.find(([key]) => id.endsWith(`:${key}`))?.[1];
+    return unit !== undefined && toLimit(raw, unit) === undefined;
+  });
+  useEffect(() => { onInvalid(invalid); }, [invalid, onInvalid]);
 
-  function apply() {
-    const updated = { defaults: { ...initial.defaults }, upstreams: { ...initial.upstreams } };
-    for (const [scopeKey, changes] of Object.entries(edits)) {
-      const next = scopeKey ? { ...updated.upstreams[scopeKey] } : updated.defaults;
-      for (const [key, unit] of limitFields) {
-        if (changes[key] === undefined) continue;
-        const limit = toLimit(changes[key], unit);
-        if (limit == null) delete next[key];
-        else next[key] = limit;
-      }
-      if (scopeKey && Object.keys(next).length) updated.upstreams[scopeKey] = next;
-      else if (scopeKey) delete updated.upstreams[scopeKey];
+  function update(key: string, unit: LimitField[1], raw: string) {
+    setEdits((current) => ({ ...current, [`${scope}:${key}`]: raw }));
+    const parsed = toLimit(raw, unit);
+    if (!config || parsed === undefined) return;
+    const values = { ...(scope ? config.upstreams[scope] : config.defaults), [key]: parsed };
+    if (parsed === null) delete values[key];
+    if (!scope) onChange(JSON.stringify({ ...config, defaults: values }));
+    else {
+      const next = { ...config.upstreams };
+      if (Object.keys(values).length) next[scope] = values;
+      else delete next[scope];
+      onChange(JSON.stringify({ ...config, upstreams: next }));
     }
-    if (JSON.stringify(updated) !== JSON.stringify(initial)) onApply(JSON.stringify(updated));
-    onClose();
   }
 
-  return <SettingDialog title={label} onClose={onClose}>
-    <SettingPicker label={t('预算范围', 'Budget scope')} value={scope} options={options} onChange={setScope} search />
+  const scopeLabel = t('配置范围', 'Scope');
+  const unlimited = t('不限制', 'Unlimited');
+  return <AdminConfigList>
+    <AdminConfigField label={scopeLabel}
+      detail={t('留空时使用默认上限；设置为 0 表示不限制。', 'Leave blank to inherit the default limit. Set to 0 for no limit.')}
+      control={<AdminConfigSelect label={scopeLabel} value={scope} options={options} onChange={setScope}
+        disabled={disabled || (!upstreams.value && !upstreams.error)} />} />
     {!upstreams.value && <ResourceState error={upstreams.error} retry={upstreams.retry} />}
-    <SettingNote>{t('留空继承默认值，填 0 可移除此项额外上限。', 'Leave blank to inherit. Set 0 to remove the additional limit.')}</SettingNote>
-    {limitFields.map(([key, unit, zh, en]) => {
-      const inheritedEdit = edits['']?.[key];
-      const inherited = scope
-        ? (inheritedEdit === undefined ? initial.defaults[key] : toLimit(inheritedEdit, unit)) ?? defaults?.defaults[key]
-        : defaults?.defaults[key];
-      const suffix = unit === 'mb' ? ' (MB)' : unit === 'pages' ? t('（页）', ' (pages)') : '';
-      const value = edits[scope]?.[key] ?? formatLimit(existing[key], unit);
-      return <SettingInput key={`${scope}:${key}`} label={`${t(zh, en)}${suffix}`} value={value}
-        placeholder={formatLimit(inherited, unit) || t('继承', 'Inherit')}
-        keyboardType={unit === 'mb' ? 'decimal-pad' : 'number-pad'}
-        onChangeText={(text) => setEdits((current) => ({ ...current, [scope]: { ...current[scope], [key]: text } }))} />;
+    {!config && <AdminConfigHint error>{t('已保存的输入预算配置无效。请修正后重新加载，当前配置未被替换。', 'Saved input budgets are invalid. Fix the configuration and reload. The current configuration has been preserved.')}</AdminConfigHint>}
+    {config && limitFields.map(([key, unit, zh, en]) => {
+      const label = t(zh, en);
+      const current = scope ? config.upstreams[scope]?.[key] : config.defaults[key];
+      const original = scope ? saved?.upstreams[scope]?.[key] : saved?.defaults[key];
+      const inherited = (scope ? config.defaults[key] : undefined) ?? defaults?.defaults[key];
+      const raw = edits[`${scope}:${key}`] ?? formatLimit(current, unit);
+      const suffix = unit === 'mb' ? 'MB' : unit === 'pages' ? t('页', 'pages') : t('个', 'items');
+      const detail = inputLimitDescriptions[key];
+      return <AdminConfigField key={key} label={label} detail={detail && t(...detail)}
+        control={<AdminConfigInput label={label} value={raw} suffix={suffix} zeroLabel={unlimited}
+          placeholder={inherited === 0 ? unlimited : formatLimit(inherited, unit)} dirty={raw !== formatLimit(original, unit)}
+          keyboardType={unit === 'mb' ? 'decimal-pad' : 'number-pad'} editable={!disabled} onChangeText={(next) => update(key, unit, next)} />}>
+        {toLimit(raw, unit) === undefined && <AdminConfigHint error>{t('请输入非负整数；MB 最多支持 6 位小数。', 'Enter a non-negative integer. MB supports up to six decimal places.')}</AdminConfigHint>}
+      </AdminConfigField>;
     })}
-    {!valid && <SettingNote error>{t('请输入非负数。大小最多保留 6 位小数，其余限制使用整数。', 'Enter non-negative values. Size limits allow up to six decimal places. Other limits use whole numbers.')}</SettingNote>}
-    <SettingActions>
-      <SettingButton label={t('应用修改', 'Apply changes')} primary disabled={!valid} onPress={apply} />
-      <SettingButton label={t('取消', 'Cancel')} onPress={onClose} />
-    </SettingActions>
-  </SettingDialog>;
+    {config && invalid && <AdminConfigHint error>{t('请先修正所有范围中的无效数值，再保存。', 'Fix invalid values in all scopes before saving.')}</AdminConfigHint>}
+  </AdminConfigList>;
 }
 
 export function AdminEPayEditor({ label, initial, onApply, onClose }: EditorProps<EPayMethod[]>) {
@@ -164,7 +190,13 @@ export function AdminEPayEditor({ label, initial, onApply, onClose }: EditorProp
     !!name && /^[a-zA-Z0-9_-]{1,32}$/.test(type),
   ) && new Set(normalized.map(({ type }) => type)).size === normalized.length;
 
-  return <SettingDialog title={label} onClose={onClose}>
+  return <AdminConfigDialog title={label} onClose={onClose} actions={<>
+    <SettingButton label={t('取消', 'Cancel')} onPress={onClose} />
+    <SettingButton label={t('应用修改', 'Apply changes')} primary disabled={!valid} onPress={() => {
+      if (JSON.stringify(normalized) !== JSON.stringify(initial)) onApply(JSON.stringify(normalized));
+      onClose();
+    }} />
+  </>}>
     {methods.map((method, index) => <SettingGroup key={index} title={method.name || t('支付方式', 'Payment method')}>
       <SettingInput label={t('显示名称', 'Display name')} value={method.name} onChangeText={(name) => {
         setMethods((current) => current.map((item, position) => position === index ? { ...item, name } : item));
@@ -180,11 +212,6 @@ export function AdminEPayEditor({ label, initial, onApply, onClose }: EditorProp
       <SettingButton label={t('添加支付方式', 'Add payment method')} disabled={methods.length >= 10} onPress={() => {
         setMethods((current) => [...current, { name: '', type: '' }]);
       }} />
-      <SettingButton label={t('应用修改', 'Apply changes')} primary disabled={!valid} onPress={() => {
-        if (JSON.stringify(normalized) !== JSON.stringify(initial)) onApply(JSON.stringify(normalized));
-        onClose();
-      }} />
-      <SettingButton label={t('取消', 'Cancel')} onPress={onClose} />
     </SettingActions>
-  </SettingDialog>;
+  </AdminConfigDialog>;
 }

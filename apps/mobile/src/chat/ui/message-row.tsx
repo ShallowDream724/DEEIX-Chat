@@ -1,13 +1,15 @@
 import * as Clipboard from 'expo-clipboard';
 import { ChevronLeft, ChevronRight, Check, Copy, FileText, Image as ImageIcon, MoreHorizontal, Paperclip, RefreshCw, Sparkles, Square, Volume2, X } from 'lucide-react-native';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ImageSourcePropType } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { pickFileAttachments, pickImageAttachments } from '../../media/attachments';
+import type { MobileSession } from '../../session/types';
 import type { ChatLocalAttachment, ChatMessage, ChatMessageAttachment } from '../runtime/types';
 import { currentEditValue } from '../runtime/chat-api';
 import { messageUpstreamDebug, type UpstreamDebug } from '../runtime/upstream-debug';
-import { resolveHttpURL } from './chat-web-api';
 import { IconButton, TextButton, type PanelAnchor } from './controls';
+import { inlinePictureURI, isImageAttachment } from './message-attachment-source';
+import { MessageImageThumbnail } from './message-image-thumbnail';
 import { MessageMarkdown } from './message-markdown';
 import { MessageTrace } from './message-trace';
 import { hasInlineTrace } from './message-trace-model';
@@ -16,9 +18,11 @@ import { MessageTime } from './message-time';
 import type { ChatDisplay } from '../../settings/display';
 import type { ChatTheme } from './theme';
 
+export { isImageAttachment } from './message-attachment-source';
+
 export type RowActions = {
   details(message: ChatMessage, anchor: React.RefObject<View | null>): void;
-  menu(message: ChatMessage, anchor?: PanelAnchor): void;
+  menu(message: ChatMessage, anchor: React.RefObject<View | null>): void;
   retry(message: ChatMessage): void;
   read(message: ChatMessage): void;
   select(id: string): void;
@@ -38,43 +42,23 @@ export function generationDuration(milliseconds: number) {
   return `${duration.format(milliseconds / 1000)} 秒`;
 }
 
-export function isImageAttachment(file: ChatMessageAttachment) {
-  return file.fileKind === 'image' || Boolean(file.mimeType?.startsWith('image/') ?? /\.(?:avif|gif|heic|jpe?g|png|svg|webp)$/i.test(file.fileName));
+function AttachmentCard({ file, session, colors, previewEnabled, large, onPress }: {
+  file: ChatMessageAttachment; session: MobileSession; colors: ChatTheme; previewEnabled: boolean; large: boolean; onPress: (frame?: PanelAnchor) => void;
+}) {
+  if (isImageAttachment(file)) {
+    const canOpen = Boolean(file.fileID || file.fileURL && !inlinePictureURI.test(file.fileURL));
+    return <MessageImageThumbnail attachment={file} label={file.fileName} session={session} colors={colors} enabled={previewEnabled}
+      style={large ? styles.generatedImage : styles.attachmentImage} fit={large ? 'contain' : 'cover'} onPress={canOpen ? onPress : undefined} />;
+  }
+  return <Pressable accessibilityRole="button" accessibilityLabel={file.fileName} onPress={() => onPress()}
+    style={({ pressed }) => [styles.attachment, { borderColor: colors.border, backgroundColor: pressed ? colors.bubble : colors.surface }]}>
+    <FileText size={18} strokeWidth={1.7} color={colors.muted} />
+    <Text style={{ flexShrink: 1, color: colors.foreground, fontSize: 13 }} numberOfLines={2}>{file.fileName}</Text>
+  </Pressable>;
 }
 
-export function attachmentSource(file: ChatMessageAttachment, origin: string, accessToken: string): ImageSourcePropType | undefined {
-  if (file.fileURL && /^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(file.fileURL)) return { uri: file.fileURL };
-  if (file.fileURL?.startsWith('file:') || file.fileURL?.startsWith('content:')) return { uri: file.fileURL };
-  const url = resolveHttpURL(origin, file.fileID ? `/api/v1/files/${encodeURIComponent(file.fileID)}/content` : file.fileURL);
-  if (!url) return;
-  const parsed = new URL(url);
-  const trusted = parsed.origin === origin && /^\/api\/v1\/(?:files\/[^/]+\/content|temporary-chat\/files\/[^/]+)$/.test(parsed.pathname);
-  return trusted ? { uri: url, cache: 'reload', headers: { Authorization: `Bearer ${accessToken}` } } : { uri: url };
-}
-
-function AttachmentCard({ file, origin, accessToken, colors, onPress }: { file: ChatMessageAttachment; origin: string; accessToken: string; colors: ChatTheme; onPress: (frame?: PanelAnchor) => void }) {
-  const source = isImageAttachment(file) ? attachmentSource(file, origin, accessToken) : undefined;
-  const [failedURI, setFailedURI] = useState<string>();
-  const imageRef = useRef<Image>(null);
-  const partial = file.fileURL?.startsWith('data:') && !file.fileID;
-  const uri = source && !Array.isArray(source) && typeof source !== 'number' ? source.uri : undefined;
-  return source && uri && failedURI !== uri ? (
-    <Pressable disabled={partial} accessibilityRole={partial ? 'image' : 'imagebutton'} accessibilityLabel={file.fileName || '查看图片'} onPress={() => {
-      if (!imageRef.current) { onPress(); return; }
-      imageRef.current.measureInWindow((x, y, width, height) => onPress(width > 0 && height > 0 ? { x, y, width, height } : undefined));
-    }} style={[styles.attachmentImage, { backgroundColor: colors.bubble }]}>
-      <Image ref={imageRef} source={source} style={styles.image} resizeMode="cover" accessibilityIgnoresInvertColors onError={() => setFailedURI(uri)} />
-    </Pressable>
-  ) : (
-    <Pressable disabled={partial} accessibilityRole="button" accessibilityLabel={file.fileName} onPress={() => onPress()} style={({ pressed }) => [styles.attachment, { borderColor: colors.border, backgroundColor: pressed ? colors.bubble : colors.surface }]}>
-      {isImageAttachment(file) ? <ImageIcon size={18} strokeWidth={1.7} color={colors.muted} /> : <FileText size={18} strokeWidth={1.7} color={colors.muted} />}
-      <Text style={{ flexShrink: 1, color: colors.foreground, fontSize: 13 }} numberOfLines={2}>{file.fileName}</Text>
-    </Pressable>
-  );
-}
-
-export const MessageRow = memo(function MessageRow({ message, actions, colors, origin, accessToken, busy, speaking, editing, onEditEnd, display, temporary }: {
-  message: ChatMessage; actions: RowActions; colors: ChatTheme; origin: string; accessToken: string; busy: boolean; speaking: boolean; editing: boolean; onEditEnd: () => void; display: ChatDisplay; temporary: boolean;
+export const MessageRow = memo(function MessageRow({ message, actions, colors, session, previewEnabled, busy, speaking, editing, onEditEnd, display, temporary }: {
+  message: ChatMessage; actions: RowActions; colors: ChatTheme; session: MobileSession; previewEnabled: boolean; busy: boolean; speaking: boolean; editing: boolean; onEditEnd: () => void; display: ChatDisplay; temporary: boolean;
 }) {
   const user = message.role === 'user';
   const actionLabel = user ? '消息' : '回复';
@@ -85,6 +69,7 @@ export const MessageRow = memo(function MessageRow({ message, actions, colors, o
   const hasDetails = display.showModel || display.showTokens || display.showLatency || (display.showCost && Boolean(message.billingCost));
   const onRich = useCallback(() => actions.rich(message), [actions, message]);
   const onImage = actions.image;
+  const onFile = useCallback((file: ChatMessageAttachment, frame?: PanelAnchor) => actions.file(file, frame, message), [actions, message]);
   const mediaReply = !user && ['image', 'video'].includes(message.contentType) && message.attachmentsList.length > 0;
   const canChange = !busy && !message.streaming && Boolean(message.publicID);
   const hasTrace = hasInlineTrace(message.processTrace, message.reasoningText, display.showTrace);
@@ -99,27 +84,23 @@ export const MessageRow = memo(function MessageRow({ message, actions, colors, o
     copyTimer.current = setTimeout(() => setCopied(false), 1000);
   }).catch(() => undefined);
 
-  const show = (target: View | null, action: (message: ChatMessage, anchor?: PanelAnchor) => void) => {
-    if (!target) { action(message); return; }
-    target.measureInWindow((x, y, width, height) => action(message, width > 0 && height > 0 ? { x, y, width, height } : undefined));
-  };
-
   if (editing) return <View style={[styles.row, user && styles.userRow]}><MessageEditor message={message} actions={actions} colors={colors} onEnd={onEditEnd} /></View>;
 
   return (
     <View style={[styles.row, user && styles.userRow]}>
       {message.attachmentsList.length > 0 && <View style={[styles.attachments, user && styles.userAttachments]}>
-        {message.attachmentsList.map((file, index) => <AttachmentCard key={file.fileID || `${file.fileName}-${index}`} file={file} origin={origin} accessToken={accessToken} colors={colors} onPress={(frame) => actions.file(file, frame, message)} />)}
+        {message.attachmentsList.map((file, index) => <AttachmentCard key={file.fileID || `${file.fileName}-${index}`} file={file} session={session} colors={colors}
+          previewEnabled={previewEnabled} large={mediaReply} onPress={(frame) => onFile(file, frame)} />)}
       </View>}
       {user ? Boolean(message.content) && (
         <View style={[styles.bubble, { backgroundColor: colors.bubble }]}>
           <Text selectable style={[styles.userText, { color: colors.foreground, fontSize: 15 + display.fontDelta, lineHeight: 23 + display.fontDelta }]}>{message.content}</Text>
         </View>
       ) : <>
-        {hasTrace && <MessageTrace message={message} colors={colors} display={display} temporary={temporary} loaders={actions} onImage={onImage} assetAccess={{ origin, accessToken }} />}
-        {!mediaReply && <MessageMarkdown content={message.content} colors={colors} origin={origin}
+        {hasTrace && <MessageTrace message={message} colors={colors} display={display} temporary={temporary} loaders={actions} onImage={onImage} assetAccess={{ session, previewEnabled }} />}
+        {!mediaReply && <MessageMarkdown content={message.content} colors={colors} origin={session.origin} session={session} previewEnabled={previewEnabled}
           streaming={message.streaming} plain={!display.markdown} fontDelta={display.fontDelta} fontFamily={display.fontFamily}
-          fontWeight={display.fontWeight} onOpenRich={onRich} onImage={onImage} />}
+          fontWeight={display.fontWeight} onOpenRich={onRich} onImage={onImage} onFile={onFile} attachments={message.attachmentsList} />}
         {message.streaming && (!message.content || Boolean(message.activity)) && !hasTrace && (
           <View style={styles.activity}><ActivityIndicator size="small" color={colors.muted} /><Text style={{ color: colors.muted, fontSize: 13 }}>{message.activity || '正在生成'}</Text></View>
         )}
@@ -140,7 +121,7 @@ export const MessageRow = memo(function MessageRow({ message, actions, colors, o
         {!user && !mediaReply && <IconButton colors={colors} icon={speaking ? Square : Volume2} label={speaking ? '停止朗读' : '朗读回复'} size={36} iconSize={17} disabled={!message.content} onPress={() => actions.read(message)} />}
         <IconButton colors={colors} icon={RefreshCw} label={user ? '重新发送' : '重新生成'} size={36} iconSize={16} disabled={!canChange} onPress={() => actions.retry(message)} />
         <View ref={menuAnchor} collapsable={false}>
-          <IconButton colors={colors} icon={MoreHorizontal} label={`更多${actionLabel}操作`} size={36} iconSize={18} onPress={() => show(menuAnchor.current, actions.menu)} />
+          <IconButton colors={colors} icon={MoreHorizontal} label={`更多${actionLabel}操作`} size={36} iconSize={18} onPress={() => actions.menu(message, menuAnchor)} />
         </View>
         <MessageTime createdAt={message.createdAt} colors={colors} />
         {message.versionIDs.length > 1 && (
@@ -231,9 +212,10 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginLeft: -7, minHeight: 36 }, userActions: { justifyContent: 'flex-end', marginLeft: 0, marginRight: -7, alignSelf: 'stretch' },
   model: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 8 }, time: { fontSize: 11, fontVariant: ['tabular-nums'] },
   versions: { flexDirection: 'row', alignItems: 'center', marginLeft: 3 },
-  attachments: { alignSelf: 'stretch', alignItems: 'flex-start', gap: 7 }, userAttachments: { alignItems: 'flex-end' },
-  attachmentImage: { width: '71%', maxWidth: 458, maxHeight: 330, aspectRatio: 1.59, borderRadius: 13, overflow: 'hidden' }, image: { width: '100%', height: '100%' },
-  attachment: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 9, minHeight: 45, alignSelf: 'flex-start', maxWidth: '84%', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, gap: 8 },
+  attachments: { alignSelf: 'stretch', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 7 }, userAttachments: { justifyContent: 'flex-end' },
+  attachmentImage: { width: 112, height: 112, maxWidth: '100%' },
+  generatedImage: { width: '100%', maxWidth: 380, aspectRatio: 1.59 },
+  attachment: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 9, minHeight: 45, width: 224, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, gap: 8 },
   trace: { minHeight: 37, alignSelf: 'flex-start', flexDirection: 'row', gap: 4, alignItems: 'center' }, activity: { flexDirection: 'row', gap: 8, alignItems: 'center', minHeight: 30 },
   editor: { alignSelf: 'stretch', borderRadius: 11, borderWidth: StyleSheet.hairlineWidth, padding: 6, gap: 3 },
   editInput: { minHeight: 52, maxHeight: 240, padding: 8, fontSize: 16, lineHeight: 25, textAlignVertical: 'top' },

@@ -797,6 +797,7 @@ export function useChatRuntime(client: ChatClient, preferredModel = "", visible 
     messages, streamingMessage, models, selectedModel, setSelectedModel,
     project: view.project, temporary: view.temporary, loading: view.loading, loadingEarlier: view.loadingEarlier,
     hasEarlier: !view.temporary && view.rows.length < view.total,
+    earlierCursor: view.rows[0]?.id,
     busy, error, errorContext, clearError, newConversation, openConversation, loadEarlier,
     send, stop, renameConversation, deleteConversation, regenerateTitle, setConversationStar, setConversationProject,
     setConversationArchive, updateConversationLabels, refreshConversation, exportConversation,

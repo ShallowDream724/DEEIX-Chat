@@ -1,5 +1,5 @@
 type CacheScope = { readonly sessionID: string };
-export type SessionReadKey = "projects" | "announcements" | "announcementBadge" | "providerAccess";
+export type SessionReadKey = "projects" | "announcements" | "announcementBadge" | "providerAccess" | "featurePolicy" | "branding";
 
 type Snapshot<T> = { value?: T; loading: boolean; error?: unknown };
 type ReadOptions = { ttl: number; discardOnInvalidation?: boolean };

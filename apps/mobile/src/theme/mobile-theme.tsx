@@ -55,7 +55,10 @@ function mix(base: string, tint: string, weight: number) {
 }
 
 function resolvePalette(preset: ThemePreset, dark: boolean) {
-  const { input, ...source } = webPalette[preset][dark ? "dark" : "light"];
+  const {
+    input, mutedSurface, primaryForeground, dangerForeground, controlAccent, focusRing, chart1, chart2,
+    sidebarForeground, sidebarAccent, sidebarAccentForeground, ...source
+  } = webPalette[preset][dark ? "dark" : "light"];
   const colors: ChatTheme = {
     ...source,
     subtle: mix(source.background, source.foreground, dark ? 0.63 : 0.62),
@@ -63,7 +66,15 @@ function resolvePalette(preset: ThemePreset, dark: boolean) {
     scrim: dark ? "#00000091" : "#251f195c",
     inverse: source.surface,
   };
-  return { colors, input };
+  return {
+    colors, input, mutedSurface, primaryForeground, dangerForeground, controlAccent, focusRing, chart1, chart2,
+    sidebar: {
+      foreground: sidebarForeground,
+      accentForeground: sidebarAccentForeground,
+      accent: sidebarAccent,
+      settingsAccent: mix(sidebarAccent, sidebarForeground, 0.01),
+    },
+  };
 }
 
 function keyFor(session: MobileSession | null) {

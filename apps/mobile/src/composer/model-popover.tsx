@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { BackHandler, Pressable, StyleSheet, View, type ViewProps, type ViewStyle } from "react-native";
+import { BackHandler, Keyboard, Pressable, StyleSheet, View, type StyleProp, type ViewProps, type ViewStyle } from "react-native";
 
 interface Host {
   root: RefObject<View | null>;
@@ -26,9 +26,9 @@ export function ComposerAnchorRegion(props: ViewProps) {
   return <View {...props} onLayout={() => host?.measure.current?.()} />;
 }
 
-export function ModelPopover({ anchor, width, close, style, children, closeLabel = "关闭模型面板", preferredHeight = 150 }: {
-  anchor: RefObject<View | null>; width: number; close: () => void; style: ViewStyle; children: ReactNode;
-  closeLabel?: string; preferredHeight?: number;
+export function ModelPopover({ anchor, width, close, style, children, closeLabel = "关闭模型面板", preferredHeight = 150, align = "start" }: {
+  anchor: RefObject<View | null>; width: number; close: () => void; style: StyleProp<ViewStyle>; children: ReactNode;
+  closeLabel?: string; preferredHeight?: number; align?: "start" | "end";
 }) {
   const host = useContext(Context);
   const [bounds, setBounds] = useState<{ width: number; height: number; x: number; y: number; triggerHeight: number }>();
@@ -40,14 +40,15 @@ export function ModelPopover({ anchor, width, close, style, children, closeLabel
     const frame = root.getBoundingClientRect();
     const button = trigger.getBoundingClientRect();
     if (!frame.width || !frame.height || !button.height) return;
-    const next = { width: frame.width, height: frame.height, x: button.x - frame.x, y: button.y - frame.y, triggerHeight: button.height };
+    const next = { width: frame.width, height: frame.height, x: button.x - frame.x + (align === "end" ? button.width : 0), y: button.y - frame.y, triggerHeight: button.height };
     setBounds((prev) => prev && prev.width === next.width && prev.height === next.height && prev.x === next.x && prev.y === next.y && prev.triggerHeight === next.triggerHeight ? prev : next);
-  }, [anchor, host]);
+  }, [align, anchor, host]);
   useLayoutEffect(() => {
     if (!host) return;
     host.measure.current = measure;
     measure();
-    return () => { host.measure.current = null; host.publish(null); };
+    const settled = Keyboard.addListener("keyboardDidHide", measure);
+    return () => { settled.remove(); host.measure.current = null; host.publish(null); };
   }, [host, measure]);
   useEffect(() => {
     const back = BackHandler.addEventListener("hardwareBackPress", () => { close(); return true; });
@@ -65,11 +66,11 @@ export function ModelPopover({ anchor, width, close, style, children, closeLabel
     host.publish(<View accessibilityViewIsModal style={StyleSheet.absoluteFill}>
       <Pressable accessibilityRole="button" accessibilityLabel={closeLabel} onPress={close} style={StyleSheet.absoluteFill} />
       <View style={[style, placement, {
-        left: Math.max(margin, Math.min(bounds.x, bounds.width - panelWidth - margin)),
+        left: Math.max(margin, Math.min(bounds.x - (align === "end" ? panelWidth : 0), bounds.width - panelWidth - margin)),
         width: panelWidth, maxHeight: Math.max(1, Math.min(440, useAbove ? above : below)),
       }]}>{children}</View>
     </View>);
-  }, [bounds, children, close, closeLabel, host, preferredHeight, style, width]);
+  }, [align, bounds, children, close, closeLabel, host, preferredHeight, style, width]);
   return null;
 }
 

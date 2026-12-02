@@ -65,6 +65,22 @@ test("attachment-only sends satisfy the server binding without displaying substi
   }).content, "");
 });
 
+test("history preserves canonical image metadata and legacy attachment aliases", () => {
+  const history = chatMessage({
+    ...message("posted", "", 1, "user", ""),
+    attachments: JSON.stringify([
+      { file_id: "photo-id", file_name: "120459034.jpg", kind: "file", mime_type: "image/jpeg", detected_mime: "application/octet-stream", file_size: 321 },
+      { fileId: "other-image", name: "生成结果", fileCategory: "image", fileUrl: "/api/v1/files/other-image/content", sizeBytes: "1024" },
+      { fileID: "notes", fileName: "notes.txt", mimeType: "text/plain" },
+    ]),
+  });
+  assert.deepEqual(history.attachmentsList.map(({ fileID, fileName, mimeType, fileKind, fileURL, sizeBytes }) => [fileID, fileName, mimeType, fileKind, fileURL, sizeBytes]), [
+    ["photo-id", "120459034.jpg", "image/jpeg", "image", undefined, 321],
+    ["other-image", "生成结果", undefined, "image", "/api/v1/files/other-image/content", 1024],
+    ["notes", "notes.txt", "text/plain", "file", undefined, undefined],
+  ]);
+});
+
 test("temporary transcript preserves multipart attachment indexes after a canceled empty answer", () => {
   const first = message("first", "", 0, "user", "");
   const canceled = message("canceled", "first", 0, "assistant", "");

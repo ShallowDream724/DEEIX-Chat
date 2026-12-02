@@ -1,6 +1,7 @@
+import { ArrowLeft, Check, type LucideIcon } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from "react-native";
-import { Panel, TextButton } from "../../chat/ui/controls";
+import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from "react-native";
+import { IconButton, Panel, TextButton } from "../../chat/ui/controls";
 import { readData } from "../../session/host";
 import type { MobileSession } from "../../session/types";
 import { useMobileTheme } from "../../theme/mobile-theme";
@@ -127,6 +128,114 @@ export function ResourceToolbar({ children }: { children: ReactNode }) {
   return <View style={styles.toolbar}>{children}</View>;
 }
 
+export function ResourceSplit({ active, onBack, list, detail }: {
+  active: boolean; onBack: () => void; list: (wide: boolean, collapsed: boolean, toggleCollapse: () => void) => ReactNode; detail: (wide: boolean) => ReactNode;
+}) {
+  const { colors } = useMobileTheme();
+  const [width, setWidth] = useState(0);
+  const wide = width >= 768;
+  const [collapsed, setCollapsed] = useState(false);
+  const back = useRef(onBack);
+  back.current = onBack;
+  useEffect(() => {
+    if (!active || wide) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => { back.current(); return true; });
+    return () => subscription.remove();
+  }, [active, wide]);
+  return <View style={[styles.split, wide && styles.horizontal]} onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}>
+    <View style={[styles.listPane, wide ? [styles.wideList, collapsed && styles.collapsedList, { borderRightColor: colors.border }] : active && styles.hidden]}>
+      {list(wide, wide && collapsed, () => setCollapsed((value) => !value))}
+    </View>
+    {(active || wide) && <View style={styles.detailPane}>{detail(wide)}</View>}
+  </View>;
+}
+
+export function ResourceIcon(props: Omit<React.ComponentProps<typeof IconButton>, "colors">) {
+  const { colors } = useMobileTheme();
+  return <IconButton size={40} iconSize={17} {...props} colors={colors} />;
+}
+
+export function ResourceListActions({ title, tools, children, collapsed }: { title: string; tools: ReactNode; children?: ReactNode; collapsed?: boolean }) {
+  const { colors } = useMobileTheme();
+  return <View style={[styles.listActions, collapsed && styles.collapsedActions, { borderBottomColor: colors.border }]}>
+    <View style={[styles.topActions, collapsed && styles.vertical]}>
+      {!collapsed && <Text accessibilityRole="header" numberOfLines={1} style={[styles.grow, styles.headingTitle, { color: colors.foreground }]}>{title}</Text>}
+      {tools}
+    </View>
+    {children}
+  </View>;
+}
+
+export function ResourceHeading({ title, badge, meta, back, icon: Icon, actions, children }: {
+  title: string; badge?: string; meta?: ReactNode; back?: () => void; icon?: LucideIcon; actions?: ReactNode; children?: ReactNode;
+}) {
+  const { colors } = useMobileTheme();
+  return <View style={[styles.heading, { borderBottomColor: colors.border }]}>
+    <View style={styles.headingRow}>
+      {back ? <ResourceIcon icon={ArrowLeft} label="返回列表" onPress={back} /> : Icon ? <Icon size={19} color={colors.muted} strokeWidth={1.6} /> : null}
+      <View style={styles.grow}>
+        <View style={styles.titleRow}>
+          <Text accessibilityRole="header" style={[styles.headingTitle, styles.titleText, { color: colors.foreground }]} numberOfLines={1}>{title}</Text>
+          {badge && <ResourceBadge text={badge} />}
+        </View>
+        {meta}
+      </View>
+      {actions}
+    </View>
+    {children}
+  </View>;
+}
+
+export function ResourceFeed({ children }: { children: ReactNode }) {
+  return <ScrollView style={styles.detailPane} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.feed}>{children}</ScrollView>;
+}
+
+export function ResourceEmpty({ title, description }: { title: string; description?: string }) {
+  const { colors } = useMobileTheme();
+  return <View style={styles.empty}>
+    <Text style={[styles.headingTitle, { color: colors.foreground }]}>{title}</Text>
+    {description && <Text style={[styles.meta, styles.centerText, { color: colors.muted }]}>{description}</Text>}
+  </View>;
+}
+
+export function ResourceChoice({ checked, disabled, label, onPress }: {
+  checked: boolean; disabled?: boolean; label: string; onPress: () => void;
+}) {
+  const { colors } = useMobileTheme();
+  return <Pressable accessibilityRole="checkbox" accessibilityLabel={label} accessibilityState={{ checked, disabled }}
+    onPress={onPress} disabled={disabled} style={[styles.choice, disabled && styles.disabled]}>
+    <View style={[styles.check, { borderColor: checked ? colors.accent : colors.subtle, backgroundColor: checked ? colors.accentSurface : "transparent" }]}>
+      {checked && <Check size={12} color={colors.foreground} strokeWidth={2} />}
+    </View>
+  </Pressable>;
+}
+
+function ResourceBadge({ text }: { text: string }) {
+  const { colors } = useMobileTheme();
+  return <Text numberOfLines={1} style={[styles.badge, { color: colors.muted, backgroundColor: colors.surface }]}>{text}</Text>;
+}
+
+export function ResourceEntry({ title, badge, meta, icon: Icon, leading, active, onPress, tail }: {
+  title: string; badge?: string; meta?: string; icon?: LucideIcon; leading?: ReactNode; active?: boolean; onPress: () => void; tail?: ReactNode;
+}) {
+  const { colors } = useMobileTheme();
+  return <View style={[styles.entry, active && { backgroundColor: colors.bubble }]}>
+    {leading}
+    <Pressable accessibilityRole="button" onPress={onPress}
+      style={({ pressed }) => [styles.entryBody, pressed && { backgroundColor: colors.bubble }]}>
+      {Icon && <Icon size={17} color={colors.muted} strokeWidth={1.6} />}
+      <View style={styles.grow}>
+        <View style={styles.titleRow}>
+          <Text numberOfLines={1} style={[styles.entryText, styles.titleText, { color: colors.foreground }]}>{title}</Text>
+          {badge && <ResourceBadge text={badge} />}
+        </View>
+        {meta && <Text numberOfLines={1} style={[styles.meta, { color: colors.muted }]}>{meta}</Text>}
+      </View>
+    </Pressable>
+    {tail}
+  </View>;
+}
+
 export function ResourceButton(props: Omit<React.ComponentProps<typeof TextButton>, "colors">) {
   const { colors } = useMobileTheme();
   return <TextButton {...props} colors={colors} />;
@@ -192,6 +301,34 @@ export function sizeLabel(bytes: number) {
 }
 
 const styles = StyleSheet.create({
+  split: { flex: 1, minHeight: 0 },
+  horizontal: { flexDirection: "row" },
+  listPane: { flex: 1, minHeight: 0 },
+  wideList: { flex: 0, width: 272, borderRightWidth: StyleSheet.hairlineWidth },
+  collapsedList: { width: 48 },
+  detailPane: { flex: 1, minHeight: 0, minWidth: 0 },
+  hidden: { display: "none" },
+  listActions: { paddingHorizontal: 12, paddingBottom: 5, borderBottomWidth: StyleSheet.hairlineWidth },
+  collapsedActions: { paddingHorizontal: 0, borderBottomWidth: 0 },
+  topActions: { flexDirection: "row", justifyContent: "flex-end", alignItems: "center", minHeight: 40 },
+  vertical: { flexDirection: "column" },
+  heading: { paddingHorizontal: 10, paddingVertical: 5, borderBottomWidth: StyleSheet.hairlineWidth },
+  headingRow: { minHeight: 46, flexDirection: "row", alignItems: "center", gap: 6 },
+  headingTitle: { fontSize: 14, fontWeight: "600" },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: 5 },
+  titleText: { flexShrink: 1 },
+  badge: { borderRadius: 4, overflow: "hidden", paddingHorizontal: 4, fontSize: 10 },
+  grow: { flex: 1, minWidth: 0 },
+  feed: { paddingHorizontal: 9, paddingVertical: 8, flexGrow: 1 },
+  empty: { flex: 1, alignItems: "center", justifyContent: "center", padding: 16, gap: 4 },
+  centerText: { textAlign: "center" },
+  choice: { width: 32, minHeight: 42, alignItems: "center", justifyContent: "center" },
+  check: { width: 16, height: 16, borderRadius: 4, borderWidth: 1, alignItems: "center", justifyContent: "center" },
+  disabled: { opacity: 0.4 },
+  entry: { minHeight: 44, flexDirection: "row", alignItems: "center", borderRadius: 6 },
+  entryBody: { flex: 1, minWidth: 0, minHeight: 44, borderRadius: 6, paddingHorizontal: 5, flexDirection: "row", alignItems: "center", gap: 7 },
+  entryText: { fontSize: 13, fontWeight: "500" },
+  meta: { fontSize: 11, lineHeight: 16 },
   scroll: { alignItems: "center", padding: 16 },
   content: { width: "100%", maxWidth: 760, gap: 10 },
   toolbar: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 },

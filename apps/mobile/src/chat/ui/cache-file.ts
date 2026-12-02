@@ -6,7 +6,10 @@ export function clearCacheFile(file?: File) {
 }
 
 export async function cacheResponse(response: Response, name: string, signal: AbortSignal, destination?: File, maxBytes = Infinity) {
-  if (!response.ok) throw new Error(`无法下载文件（${response.status}）`);
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error(`无法下载文件（${response.status}）`);
+  }
   if (Number(response.headers.get('content-length')) > maxBytes) {
     void response.body?.cancel().catch(() => undefined);
     throw new Error('文件超过允许的大小');
@@ -15,8 +18,8 @@ export async function cacheResponse(response: Response, name: string, signal: Ab
   const file = destination ?? new File(Paths.cache, `deeix-${randomUUID()}.${extension}`);
   try {
     if (!response.body) {
+      if (Number.isFinite(maxBytes)) throw new Error('无法流式读取文件');
       const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.length > maxBytes) throw new Error('文件超过允许的大小');
       file.write(bytes);
     } else {
       file.create();

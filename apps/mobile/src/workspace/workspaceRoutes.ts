@@ -6,6 +6,7 @@ import {
 } from "@deeix/core";
 
 export const workspaceRoutes = {
+  recent: "/recent",
   files: "/files",
   knowledgeBases: "/knowledge-bases",
   library: "/library",
@@ -15,14 +16,15 @@ export const workspaceRoutes = {
 } as const;
 
 export type NativeSectionRoute =
-  | { area: "settings"; section: SettingsSection | null }
+  | { area: "settings"; section: SettingsSection | null; openPlans?: boolean }
   | { area: "admin"; section: AdminSection | null };
 
 export type NativeResourceRoute =
+  | { area: "recent"; starred: boolean }
   | { area: "files"; fileID?: string }
   | { area: "knowledge-bases" }
   | { area: "library" }
-  | { area: "projects"; projectID?: string };
+  | { area: "projects"; projectID?: string; create?: boolean };
 
 export type NativeWorkspaceRoute = NativeSectionRoute | NativeResourceRoute;
 
@@ -31,16 +33,25 @@ export function resolveNativeWorkspaceRoute(path: string): NativeWorkspaceRoute 
   const normalized = pathname.replace(/\/$/, "");
   const { settings, administration } = workspaceRoutes;
   if (pathname === settings || pathname.startsWith(settings + "/")) {
-    return { area: "settings", section: resolveSettingsSectionFromPath(pathname, settings)?.id ?? null };
+    const section = resolveSettingsSectionFromPath(pathname, settings)?.id ?? null;
+    if (section === "subscription" && new URLSearchParams(search).get("view") === "plans") {
+      return { area: "settings", section, openPlans: true };
+    }
+    return { area: "settings", section };
   }
   if (pathname === administration || pathname.startsWith(administration + "/")) {
     return { area: "admin", section: resolveAdminSectionFromPath(pathname, administration)?.id ?? null };
   }
   switch (normalized) {
+    case workspaceRoutes.recent:
+      return { area: "recent", starred: new URLSearchParams(search).get("starred") === "true" };
     case workspaceRoutes.files:
       return { area: "files", fileID: new URLSearchParams(search).get("file")?.trim() || undefined };
-    case workspaceRoutes.projects:
-      return { area: "projects", projectID: new URLSearchParams(search).get("project")?.trim() || undefined };
+    case workspaceRoutes.projects: {
+      const params = new URLSearchParams(search);
+      const projectID = params.get("project")?.trim() || undefined;
+      return !projectID && params.get("create") === "true" ? { area: "projects", create: true } : { area: "projects", projectID };
+    }
     case workspaceRoutes.knowledgeBases:
       return { area: "knowledge-bases" };
     case workspaceRoutes.library:

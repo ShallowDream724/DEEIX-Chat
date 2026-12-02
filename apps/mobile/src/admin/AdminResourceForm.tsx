@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { Check, ChevronRight } from 'lucide-react-native';
 import { readData, type SessionHost } from '../session/host';
 import { useSettingsResource } from '../settings/api';
@@ -8,6 +8,12 @@ import {
   SettingItem, SettingNote, SettingPicker, SettingSwitch, useSettingAction, useSettingsText,
 } from '../settings/controls';
 import { useMobileTheme } from '../theme/mobile-theme';
+import { SettingsField, SettingsTextInput } from '../settings/settings-layout';
+import { AdminAction } from './AdminPageControls';
+import { AdminEditorOverlay } from './AdminEditorOverlay';
+import { AdminUserAvatar } from './AdminUserAvatar';
+import { formPresentation } from './admin-form-presentation';
+import { modelPricePath, priceNumericFields } from './admin-model-prices';
 import { AdminStructuredField, supportsStructuredField } from './AdminStructuredFields';
 import {
   type AdminDraft, type DraftValue, buildBody, choiceLabel, createDraft, dateTimeField, fieldChoices,
@@ -31,11 +37,9 @@ export function AdminResourceForm({ session, form, row, path, prefill, title, ex
     [prefill, row, session]);
   const details = useSettingsResource(load, Boolean(prefill));
   const completeRow = prefill ? details.value : row;
-  return <SettingDialog title={title} onClose={onClose}>
-    {isRow(completeRow)
-      ? <FormFields {...{ session, form, row: completeRow, path, existing, confirm, title, onSubmit, onSaved, onClose }} />
-      : <ResourceState error={details.error} retry={details.retry} />}
-  </SettingDialog>;
+  return isRow(completeRow)
+    ? <FormFields {...{ session, form, row: completeRow, path, existing, confirm, title, onSubmit, onSaved, onClose }} />
+    : <AdminEditorOverlay title={title} onClose={onClose}><ResourceState error={details.error} retry={details.retry} /></AdminEditorOverlay>;
 }
 
 function FormFields({ session, form, row, path, existing, confirm, title, onSubmit, onSaved, onClose }: {
@@ -43,39 +47,68 @@ function FormFields({ session, form, row, path, existing, confirm, title, onSubm
   confirm?: boolean; title: string; onSubmit?: (body: AdminRow) => Promise<unknown>; onSaved: (result: unknown) => void; onClose: () => void;
 }) {
   const t = useSettingsText();
+  const { width } = useWindowDimensions();
   const [original] = useState(() => createDraft(form, row));
   const [draft, setDraft] = useState<AdminDraft>(original);
   const state = useSettingAction();
+  const priceMode = form.path === modelPricePath ? String(draft.pricingMode || 'token') : undefined;
   const canSave = !state.busy && (!existing || JSON.stringify(draft) !== JSON.stringify(original));
 
   function save() {
     void state.run(async () => {
-      const body = buildBody(form, draft, original, existing, t);
+      const values = priceMode ? { ...draft } : draft;
+      if (priceMode) {
+        for (const [field, mode] of Object.entries(priceNumericFields)) if (mode !== priceMode) values[field] = '0';
+        if (priceMode !== 'token') values.imagePricingJSON = '';
+        if (priceMode !== 'tiered') values.tieredPricingJSON = '';
+      }
+      const body = buildBody(form, values, original, existing, t);
       const result = onSubmit ? await onSubmit(body) : await adminRequest(session, path, form.method, body);
       onSaved(result);
     });
   }
 
-  const fields = form.fields.filter((field) => !form.omit?.includes(field.name));
-  fields.sort((a, b) => Number(Boolean(b.required)) - Number(Boolean(a.required)));
-  return <>
-    {fields.map((field) => <FieldInput key={field.name} field={field} value={draft[field.name]}
-      session={session} relation={form.relations?.[field.name]} row={row} draft={draft} disabled={state.busy}
-      onChange={(value) => setDraft((previous) => ({
-        ...previous, [field.name]: value,
-        ...(field.name === 'upstreamID' && previous.upstreamID !== value ? { upstreamModelID: '' } : {}),
-        ...(field.name === 'clearAPIKey' && value ? { apiKey: '' } : {}),
-        ...(field.name === 'apiKey' && value ? { clearAPIKey: false } : {}),
-      }))} />)}
-    <ActionState state={state} />
-    <SettingActions>
-      <SettingButton label={existing ? t('保存', 'Save') : t('提交', 'Submit')} primary danger={confirm} disabled={!canSave}
+  const userAvatar = ['/admin/users', '/admin/users/:id'].includes(form.path) && form.fields.some((field) => field.name === 'avatarURL');
+  const fields = form.fields.filter((field) => {
+    if (form.omit?.includes(field.name) || userAvatar && field.name === 'avatarURL') return false;
+    if (!priceMode) return true;
+    const fieldMode = priceNumericFields[field.name as keyof typeof priceNumericFields];
+    if (fieldMode) return fieldMode === priceMode;
+    if (field.name === 'imagePricingJSON' || field.name === 'cacheWritePriceBasis') return priceMode === 'token';
+    if (field.name === 'tieredPricingJSON') return priceMode === 'tiered';
+    return true;
+  }).map((field) => field.name === 'pricingMode' && row.supportsVideoGeneration === false && priceMode !== 'duration'
+    ? { ...field, choices: field.choices?.filter((value) => value !== 'duration') } : field);
+  const { rows, sheetWidth, dialogWidth } = formPresentation(form.path, fields);
+  const footer = <>
+      <AdminAction label={t('取消', 'Cancel')} disabled={state.busy} onPress={onClose} />
+      <AdminAction label={existing ? t('保存', 'Save') : t('提交', 'Submit')} primary disabled={!canSave}
         onPress={() => confirm ? confirmSetting(title, t('提交本次操作？', 'Submit this action?'), {
           cancel: t('取消', 'Cancel'), confirm: t('确认', 'Confirm'),
         }, save) : save()} />
-      <SettingButton label={t('取消', 'Cancel')} disabled={state.busy} onPress={onClose} />
-    </SettingActions>
   </>;
+  return <AdminEditorOverlay title={title} onClose={onClose} disabled={state.busy} side={Boolean(sheetWidth)} width={sheetWidth ?? dialogWidth} footer={footer}>
+    {rows.map((fields, index) => {
+      const avatar = userAvatar && index === 0;
+      const rowLayout = avatar || fields.length > 1 && width >= 390;
+      return <View key={fields[0].name} style={rowLayout ? styles.fieldRow : styles.stackedFields}>
+        {avatar && <AdminUserAvatar origin={session.origin} publicID={typeof row.publicID === 'string' ? row.publicID : undefined}
+          username={String(draft.username || row.username || '')} displayName={String(draft.displayName ?? '')} disabled={state.busy}
+          value={String(draft.avatarURL ?? '')} onChange={(value) => setDraft((previous) => ({ ...previous, avatarURL: value }))} />}
+        {fields.map((field) => <View key={field.name} style={rowLayout ? styles.fieldColumn : undefined}>
+        <FieldInput field={field} value={draft[field.name]} session={session}
+          relation={form.relations?.[field.name]} row={row} draft={draft} disabled={state.busy}
+          onChange={(value) => setDraft((previous) => ({
+            ...previous, [field.name]: value,
+            ...(field.name === 'upstreamID' && previous.upstreamID !== value ? { upstreamModelID: '' } : {}),
+            ...(field.name === 'clearAPIKey' && value ? { apiKey: '' } : {}),
+            ...(field.name === 'apiKey' && value ? { clearAPIKey: false } : {}),
+          }))} />
+        </View>)}
+      </View>;
+    })}
+    <ActionState state={state} />
+  </AdminEditorOverlay>;
 }
 
 function FieldInput({ field, row, draft, value, session, relation, disabled, onChange }: {
@@ -113,11 +146,11 @@ function FieldInput({ field, row, draft, value, session, relation, disabled, onC
     return <SettingPicker label={label} value={selected} onChange={onChange} disabled={disabled} options={options} />;
   }
   if (supportsStructuredField(field.name)) return <AdminStructuredField name={field.name} value={selected} session={session}
-    disabled={disabled} onChange={onChange} />;
+    resourceDraft={{ ...row, ...draft }} disabled={disabled} onChange={onChange} />;
   const secret = secretField(field.name);
   const raw = field.type === 'object' || field.type === 'array' || /JSON$/.test(field.name) || field.name === 'propsSchema';
-  return <View style={styles.field}>
-    <SettingInput label={label} value={selected} onChangeText={onChange} editable={!disabled}
+  return <SettingsField label={label}>
+    <SettingsTextInput accessibilityLabel={label} value={selected} onChangeText={onChange} editable={!disabled}
       secureTextEntry={secret} multiline={!secret && (raw || longField(field.name))}
       autoCapitalize="none" autoCorrect={false} maxLength={field.maxLength}
       placeholder={dateTimeField(field.name) ? 'YYYY-MM-DD' : undefined}
@@ -127,7 +160,7 @@ function FieldInput({ field, row, draft, value, session, relation, disabled, onC
     {field.name === 'headersJSON' && redactedHeader(value) && <SettingNote>
       {t('星号为服务端脱敏值。修改请求头时请填写实际值。', 'The server masks stored header values. Enter the actual values when changing these headers.')}
     </SettingNote>}
-  </View>;
+  </SettingsField>;
 }
 
 function UpstreamKeysInput({ label, values, disabled, onChange }: {
@@ -252,6 +285,9 @@ function RelationDialog({ session, relation, path, label, selected, multiple, re
 
 const styles = StyleSheet.create({
   field: { gap: 4 },
+  fieldRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  fieldColumn: { flex: 1, minWidth: 0 },
+  stackedFields: { gap: 12 },
   option: { paddingVertical: 8, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   optionText: { flex: 1, minWidth: 0, gap: 3 },
 });

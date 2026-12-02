@@ -2,9 +2,11 @@ import { File } from 'expo-file-system';
 import { fetch as nativeFetch } from 'expo/fetch';
 import { cacheResponse } from '../chat/ui/cache-file';
 import { resolveHttpURL } from '../chat/ui/chat-web-api';
+import { isPrivatePicturePath, localPictureURI } from '../chat/ui/message-attachment-source';
 import type { ChatLocalAttachment, ChatMessageAttachment } from '../chat/runtime/types';
 import type { MobileSession } from '../session/types';
 import { createSessionCacheFile, discardSessionCacheFile } from '../workspace/session-cache';
+import { httpOrigin } from '../workspace/workspaceRoutes';
 
 export type PictureFrame = { x: number; y: number; width: number; height: number };
 export type PictureSource =
@@ -22,6 +24,14 @@ export function pictureName(source: PictureSource): string {
   return ('attachment' in source ? source.attachment.fileName : source.name).trim() || '图片';
 }
 
+export function pictureThumbnailIdentity(source: PictureSource, origin: string): string | undefined {
+  const attachment = 'attachment' in source ? source.attachment : undefined;
+  const uri = 'uri' in source ? source.uri : attachment?.fileURL;
+  if (uri && localPictureURI.test(uri)) return uri;
+  if (attachment?.fileID) return `file-id:${attachment.fileID}`;
+  return resolveHttpURL(origin, uri);
+}
+
 function resolveMimeType(name: string, mimeType?: string | null): string {
   const contentType = mimeType?.split(';')[0].trim().toLowerCase();
   if (contentType?.startsWith('image/')) return contentType;
@@ -37,7 +47,7 @@ function nameWithExtension(value: string, mimeType: string) {
   return Array.from(base || '图片').slice(0, 56).join('') + (extension ? `.${extension}` : '');
 }
 
-export async function loadPicture(source: PictureSource, session: MobileSession, signal: AbortSignal, maxBytes?: number): Promise<PictureFile> {
+export async function loadPicture(source: PictureSource, session: MobileSession, signal: AbortSignal, maxBytes?: number, options?: { preview: boolean }): Promise<PictureFile> {
   const attachment = 'attachment' in source ? source.attachment : undefined;
   const inputURI = 'uri' in source ? source.uri : attachment?.fileURL;
   const inputName = pictureName(source);
@@ -55,7 +65,8 @@ export async function loadPicture(source: PictureSource, session: MobileSession,
     const url = resolveHttpURL(session.origin, inputURI);
     if (!url) throw new Error('这张图片无法加载。');
     const parsed = new URL(url);
-    if (parsed.origin === session.origin && parsed.pathname.startsWith('/api/v1/')) {
+    const servicePath = httpOrigin(url) === session.origin && parsed.pathname.startsWith('/api/v1/');
+    if (servicePath && (!options?.preview || isPrivatePicturePath(parsed.pathname))) {
       response = await session.request(`${parsed.pathname}${parsed.search}`, { signal });
     } else {
       // Images linked by a reply can point anywhere. Download them without

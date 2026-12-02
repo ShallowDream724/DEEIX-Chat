@@ -1,6 +1,7 @@
 import type { AdminSection } from '@deeix/core';
 import { adminFields } from './admin-fields.generated';
 import { isRow, kindsByProtocol, resolvePath } from './admin-resource-data';
+import { modelPricePath, toggleModelPrice } from './admin-model-prices';
 import type { AdminRow, BatchSpec, Choice, FieldShape, Filter, FormSpec, LocalLabel, Operation, Relation, Resource } from './admin-types';
 
 export const labels = (zh: string, en: string): LocalLabel => [zh, en];
@@ -18,6 +19,11 @@ const filter = (key: string, zh: string, en: string, choices?: readonly Choice[]
 const statusFilter = filter('status', '状态', 'Status', status);
 const enabledFilter = filter('enabled', '启用状态', 'Enabled', enabled);
 const dates = [filter('created_from', '起始日期', 'From date'), filter('created_to', '截止日期', 'To date')];
+const sortByID = [
+  ['id_desc', labels('编号从大到小', 'ID descending')],
+  ['id_asc', labels('编号从小到大', 'ID ascending')],
+] as const;
+const newestUpdate = ['updated_desc', labels('最近更新', 'Recently updated')] as const;
 
 const modelsPath = '/admin/llm/models';
 const upstreamsPath = '/admin/llm/upstreams';
@@ -26,10 +32,9 @@ const groupsPath = '/admin/permission-groups';
 const plansPath = '/admin/billing/plans';
 const filesPath = '/admin/knowledge-bases/files';
 const knowledgePath = '/admin/knowledge-bases';
-const pricesPath = '/admin/billing/model-prices';
+const pricesPath = modelPricePath;
 const mcpPath = '/admin/mcp/servers';
 const providersPath = '/admin/auth/providers';
-const moderationPath = '/admin/content-moderation/config';
 const embeddingPath = '/admin/settings/embedding';
 const modelRelation: Relation = { path: modelsPath, key: 'id', title: 'platformModelName', hint: 'vendorName', search: 'q', paged: true };
 const modelNameRelation = { ...modelRelation, key: 'platformModelName' };
@@ -107,8 +112,15 @@ const userBalance = form('PATCH', '/admin/billing/accounts/:id/balance', 'Update
 });
 const users: Resource = {
   label: labels('用户账户', 'Accounts'), path: usersPath, title: 'username',
-  summary: ['displayName', 'role', 'status', 'subscriptionStatus'], paged: true, search: 'q',
+  summary: ['displayName', 'role', 'status', 'subscriptionStatus'], paged: true, size: 25, search: 'q',
+  searchPlaceholder: labels('搜索用户名、昵称或邮箱', 'Search usernames, names or email addresses'),
+  sort: [...sortByID, ['last_login_desc', labels('最近活跃', 'Recently active')], newestUpdate, ['display_name_asc', labels('按昵称排序', 'Display name A–Z')]],
   filters: [
+    filter('role', '角色', 'Role', ['user', 'admin', 'superadmin'].map((role) => [role, labels(role, role)])),
+    filter('status', '状态', 'Status', [
+      ['pending_activation', labels('待激活', 'Pending activation')], ['active', labels('正常', 'Active')],
+      ['locked', labels('锁定', 'Locked')], ['suspended', labels('暂停', 'Suspended')], ['deactivated', labels('停用', 'Deactivated')],
+    ]),
     filter('subscription_status', '订阅状态', 'Subscription', [
       ['active', labels('已订阅', 'Subscribed')], ['expired', labels('已到期', 'Expired')],
       ['free', labels('免费方案', 'Free plan')],
@@ -136,7 +148,8 @@ const users: Resource = {
 
 const groups: Resource = {
   label: labels('权限组', 'Permission groups'), path: groupsPath,
-  summary: ['description', 'userCount', 'modelCount', 'isDefault'],
+  summary: ['description', 'userCount', 'modelCount', 'isDefault'], search: 'q', localPage: true,
+  searchPlaceholder: labels('搜索权限组', 'Search permission groups'),
   create: form('POST', groupsPath, 'CreatePermissionGroupRequest', { defaults: { rateMultiplierPercent: 100 } }),
   edit: form('PATCH', groupsPath + '/:id', 'UpdatePermissionGroupRequest', { full: true }),
   remove: groupsPath + '/:id',
@@ -150,15 +163,35 @@ const groups: Resource = {
   ],
 };
 
+const sourcePath = modelsPath + '/:parent/sources/:id';
+const sourceRoutePath = upstreamsPath + '/:upstreamID/models/:id';
+const hasUpstream = (row: AdminRow) => typeof row.upstreamID === 'number' && row.upstreamID > 0;
 const sources: Resource = {
   label: labels('模型来源', 'Model sources'),
-  path: modelsPath + '/:parent/sources', title: 'upstreamName',
+  path: modelsPath + '/:parent/sources', title: 'upstreamModelName',
   summary: ['upstreamModelName', 'protocol', 'status', 'priority', 'weight', 'circuitOpen'], paged: true,
   create: form('POST', modelsPath + '/:parent/sources', 'BindModelUpstreamSourceRequest', {
     defaults: { status: 'active', priority: 1, weight: 1 },
     relations: { upstreamID: upstreamRelation, upstreamModelID: sourcesRelation },
   }),
-  edit: form('PATCH', modelsPath + '/:parent/sources/:id', 'UpdateModelUpstreamSourceRequest'),
+  edit: form('PATCH', sourcePath, 'UpdateModelUpstreamSourceRequest'),
+  remove: sourceRoutePath,
+  actions: [
+    { ...action('测试来源', 'Test source', sourceRoutePath + '/test'), show: hasUpstream,
+      body: () => ({}), result: ['success', 'status', 'latencyMS', 'upstreamName', 'upstreamModelName',
+        'platformModelName', 'protocol', 'errorCode', 'errorMessage', 'upstreamStatusCode'] },
+    editForm('熔断设置', 'Circuit settings', form('PATCH', sourcePath, 'UpdateModelUpstreamSourceRequest', {
+      omit: ['priority', 'protocol', 'status', 'weight'],
+    })),
+    { ...action('启用来源', 'Enable source', sourcePath, 'PATCH'), show: (row) => row.status !== 'active',
+      body: () => ({ status: 'active' }) },
+    { ...action('停用来源', 'Disable source', sourcePath, 'PATCH'), show: (row) => row.status === 'active',
+      body: () => ({ status: 'inactive' }) },
+    { ...action('开启熔断', 'Open circuit', sourceRoutePath + '/circuit/open', 'POST', true),
+      show: (row) => hasUpstream(row) && row.circuitOpen !== true },
+    { ...action('解除熔断', 'Reset circuit', sourceRoutePath + '/circuit/reset'),
+      show: (row) => hasUpstream(row) && row.circuitOpen === true },
+  ],
 };
 
 const modelGroupsPath = '/admin/models/:id/permission-groups';
@@ -193,8 +226,12 @@ const modelBatches: BatchSpec[] = [
 ];
 const models: Resource = {
   label: labels('平台模型', 'Platform models'), path: modelsPath, title: 'platformModelName',
-  summary: ['vendorName', 'status', 'displayGroupName', 'sourceCount', 'activeSourceCount'], paged: true, search: 'q',
-  filters: [statusFilter, filter('vendor', '厂商', 'Vendor', undefined, vendorRelation)],
+  summary: ['vendorName', 'status', 'displayGroupName', 'sourceCount', 'activeSourceCount'], paged: true, size: 25, search: 'q',
+  searchPlaceholder: labels('搜索平台模型', 'Search platform models'),
+  filters: [statusFilter, filter('protocol', '协议', 'Protocol', Object.keys(kindsByProtocol).map((item) => [item, labels(item, item)])),
+    filter('vendor', '厂商', 'Vendor', undefined, vendorRelation)],
+  sort: [['sortOrder_asc', labels('展示顺序', 'Display order')], newestUpdate, sortByID[0],
+    ['platformModelName_asc', labels('按模型名称排序', 'Platform model A–Z')], ['sourceCount_desc', labels('来源数从高到低', 'Source count descending')]],
   defaults: { sort: 'sortOrder_asc' },
   create: form('POST', modelsPath, 'CreateModelRequest', {
     defaults: { status: 'active', accessScope: 'public' }, relations: { vendor: vendorRelation, displayGroupID: displayGroupRelation },
@@ -305,7 +342,9 @@ const routes: Resource = {
   ],
 };
 const upstreams: Resource = {
-  label: labels('上游渠道', 'Upstreams'), path: upstreamsPath, paged: true, search: 'q',
+  label: labels('上游渠道', 'Upstreams'), path: upstreamsPath, paged: true, size: 25, search: 'q',
+  searchPlaceholder: labels('搜索渠道名称或地址', 'Search upstream names or URLs'),
+  sort: [...sortByID, ['name_asc', labels('按名称排序', 'Name A–Z')], newestUpdate],
   summary: ['compatible', 'status', 'modelsCount', 'activeModelsCount', 'circuitOpen'], filters: [statusFilter],
   details: ['baseURL', 'compatible', 'status', 'activeModelsCount', 'modelsCount', 'apiKeysMasked', 'circuitOpen', 'circuitUntil', 'connectTimeoutMS', 'readTimeoutMS'],
   create: form('POST', upstreamsPath, 'CreateUpstreamRequest', { defaults: { compatible: 'openai', status: 'active' } }),
@@ -336,13 +375,24 @@ const plans: Resource = {
   }),
 };
 const prices: Resource = {
-  label: labels('模型定价', 'Model pricing'), path: pricesPath, title: 'platformModelName', paged: true, search: 'q',
-  summary: ['pricingMode', 'isFree', 'currency', 'inputUSDPerMTokens', 'outputUSDPerMTokens'],
+  label: labels('模型定价', 'Model pricing'), path: pricesPath, key: 'platformModelName', title: 'platformModelName', localPage: true, search: 'q',
+  searchPlaceholder: labels('搜索模型或厂商', 'Search models or vendors'),
+  summary: ['modelVendor', 'vendor', 'pricingMode', 'currency'],
+  defaults: { availability: 'active' },
+  filters: [
+    filter('availability', '可用性', 'Availability', [
+      ['active', labels('可用', 'Available')], ['inactive', labels('不可用', 'Unavailable')], ['all', labels('全部', 'All')],
+    ]),
+    filter('priced', '定价状态', 'Pricing status', [['true', labels('已设置', 'Configured')], ['false', labels('未设置', 'Unconfigured')]]),
+    filter('vendor', '厂商', 'Vendor', undefined, vendorRelation),
+  ],
   create: form('PUT', pricesPath, 'UpsertModelPricingRequest', {
     defaults: { pricingMode: 'token', currency: 'USD', isFree: false, inputUSDPerMTokens: 0, outputUSDPerMTokens: 0, cacheReadUSDPerMTokens: 0, cacheWriteUSDPerMTokens: 0, callUSDPerCall: 0, durationUSDPerSecond: 0 },
     relations: { platformModelName: modelNameRelation },
   }),
-  edit: form('PUT', pricesPath, 'UpsertModelPricingRequest', { omit: ['platformModelName'], full: true }),
+  edit: form('PUT', pricesPath, 'UpsertModelPricingRequest', {
+    omit: ['platformModelName'], full: true, prepare: (row) => ({ ...row, ...toggleModelPrice(row, row.isFree === true) }),
+  }),
 };
 const officialPricesPath = '/admin/billing/official-pricing/openrouter';
 const officialPrices: Resource = {
@@ -438,6 +488,13 @@ const mcpTools: Resource = {
     }),
   ],
 };
+const mcpPrices: Resource = {
+  ...mcpTools, label: labels('MCP 工具定价', 'MCP tool pricing'), path: mcpPath, layout: 'mcp-pricing',
+  title: 'displayName', search: 'q', localPage: true,
+  searchPlaceholder: labels('搜索服务或工具', 'Search servers or tools'),
+  summary: ['serverName', 'name', 'priceNanousd'],
+  batch: mcpTools.batch?.slice(-1),
+};
 const mcpServers: Resource = {
   label: labels('MCP 服务', 'MCP servers'), path: mcpPath,
   summary: ['status', 'toolCount', 'activeToolCount', 'lastSyncedAt'], children: [mcpTools],
@@ -502,12 +559,6 @@ const personalProviders: Resource = {
     { ...action('删除服务商', 'Delete provider', personalPath + '/batch-delete', 'POST', true), body: (row) => ({ ids: [row.id] }) },
   ],
 };
-const moderationConfig: Resource = {
-  label: labels('审核配置', 'Moderation settings'), path: moderationPath, singleton: true, collection: 'config',
-  details: ['enabled', 'baseUrl', 'model', 'apiKeyConfigured', 'timeoutSeconds', 'queueCapacity', 'maxConcurrency', 'policy'],
-  edit: form('PUT', moderationPath, 'ContentModerationUpdateConfigRequest'),
-  toolbar: [action('测试审核服务', 'Test moderation service', '/admin/content-moderation/probe')],
-};
 const moderationEventsPath = '/admin/content-moderation/events';
 const moderationEvents: Resource = {
   label: labels('审核事件', 'Moderation events'), path: moderationEventsPath, collection: 'items', key: 'publicID',
@@ -544,22 +595,6 @@ const embeddingStatus: Resource = {
     action('补建索引并重试空文件', 'Rebuild and retry empty files', embeddingPath + '/reindex?include_empty=true', 'POST', true),
   ],
 };
-const runtimes: Resource[] = [
-  ['tika', 'Tika', true], ['docling', 'Docling', false], ['tesseract', 'Tesseract', false],
-  ['rapidocr', 'RapidOCR', true], ['mineru', 'MinerU', false], ['embedding', 'Embedding', false],
-].map(([name, title, managed]) => {
-  const path = `/admin/settings/${name}/runtime`;
-  return {
-    label: labels(`${title} 运行状态`, `${title} runtime`), path, singleton: true,
-    details: ['status', 'reachable', 'baseURL', 'source', 'containerName', 'image', 'network', 'message', 'provider', 'model', 'dimension'],
-    toolbar: managed ? [
-      action('启动', 'Start', path + '/start'),
-      action('停止', 'Stop', path + '/stop', 'POST', true),
-      action('重启', 'Restart', path + '/restart', 'POST', true),
-    ].map((op) => ({ ...op, show: (row: AdminRow) => row.source === 'managed' })) : [],
-  };
-});
-
 const conversationLogsPath = '/admin/conversation-events';
 const authEvents: Resource = {
   label: labels('登录事件', 'Authentication events'), path: '/admin/user-auth-events', title: 'eventType',
@@ -598,39 +633,23 @@ const logMaintenance: Resource = {
     { ...action('导出对话', 'Export conversations', '/admin/conversations/export', 'GET'), download: true },
   ],
 };
-const rankBy: readonly Choice[] = [
-  ['cost', labels('费用', 'Cost')], ['tokens', labels('Token 数', 'Tokens')], ['calls', labels('调用数', 'Calls')],
-];
-const statisticFilters = [
-  filter('start_date', '开始日期', 'Start date'), filter('end_date', '结束日期', 'End date'), modelFilter,
-  accountFilter, filter('permission_group_id', '权限组', 'Permission group', undefined, groupsRelation),
-  filter('billing_scope', '费用范围', 'Billing scope', [
-    ['free', labels('免费', 'Free')], ['billable', labels('计费', 'Billable')],
-  ]),
-];
-const statisticsPath = '/admin/usage-statistics';
-const statsFields = ['recordCount', 'callCount', 'totalTokens', 'inputTokens', 'outputTokens', 'reasoningTokens', 'billedUSD', 'avgLatencyMS'];
-const statistics: Resource[] = [
-  { label: labels('用量总览', 'Usage overview'), path: statisticsPath, collection: 'totals', singleton: true, details: statsFields, filters: statisticFilters },
-  { label: labels('用量趋势', 'Usage trend'), path: statisticsPath, collection: 'trend', title: 'periodStart',
-    summary: ['recordCount', 'totalTokens', 'billedUSD'], filters: statisticFilters, chart: 'trend' },
-  { label: labels('模型排名', 'Model ranking'), path: statisticsPath, collection: 'topModels', title: 'platformModelName',
-    summary: ['recordCount', 'totalTokens', 'billedUSD'], filters: [...statisticFilters, filter('model_rank_by', '排名依据', 'Rank by', rankBy)], chart: 'model_rank_by' },
-  { label: labels('用户排名', 'User ranking'), path: statisticsPath, collection: 'topUsers', title: 'userLabel',
-    summary: ['recordCount', 'totalTokens', 'billedUSD'], filters: [...statisticFilters, filter('user_rank_by', '排名依据', 'Rank by', rankBy)], chart: 'user_rank_by' },
-  moderationStats,
-];
-const about: Resource = {
-  label: labels('服务信息', 'Server information'), path: '/version', singleton: true,
+export const usageStatisticsFilters: Resource = {
+  label: labels('用量统计', 'Usage statistics'), path: '/admin/usage-statistics',
+  filters: [
+    accountFilter, filter('permission_group_id', '权限组', 'Permission group', undefined, groupsRelation), modelFilter,
+    filter('billing_scope', '费用范围', 'Billing scope', [
+      ['free', labels('免费', 'Free')], ['billable', labels('计费', 'Billable')],
+    ]),
+  ],
 };
-
 export const adminResources: Partial<Record<AdminSection, readonly Resource[]>> = {
-  statistics, users: [users], groups: [groups], upstreams: [upstreams],
+  users: [users], groups: [groups], upstreams: [upstreams],
   models: [models, displayGroups, vendors, modelIcons, catalog],
-  tools: [mcpServers, skills], billing: [prices, plans, redemption, officialPrices, nativePrices, { ...mcpServers, label: labels('MCP 工具定价', 'MCP tool pricing') }],
-  announcements: [announcements], logs: [...logResources, logMaintenance],
-  'content-moderation': [moderationConfig, moderationEvents, moderationStats],
-  login: [identities, authEvents], conversation: [presets, components],
-  files: [embeddingStatus, embeddingTasks, ...runtimes], 'knowledge-bases': [knowledge, platformFiles],
-  'user-keys': [personalProviders], about: [about],
+  tools: [mcpServers, skills], billing: [redemption, plans, prices, officialPrices, nativePrices, mcpPrices],
+  announcements: [announcements],
+  logs: [logResources[2], logResources[0], authEvents, logResources[4], redemptions, logResources[3], moderationEvents, logResources[1], logMaintenance],
+  'content-moderation': [moderationEvents, moderationStats],
+  login: [identities, authEvents], conversation: [presets, skills, components],
+  files: [embeddingStatus, embeddingTasks], 'knowledge-bases': [knowledge, platformFiles],
+  'user-keys': [personalProviders],
 };

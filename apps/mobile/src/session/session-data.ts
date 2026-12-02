@@ -22,6 +22,12 @@ export function useSessionProjects(session: MobileSession, enabled = true) {
   return { ...snapshot, rows: snapshot.value ?? noProjects, refresh: store.refresh };
 }
 
+export function useSessionFeaturePolicy(session: MobileSession, enabled = true) {
+  const store = sessionReadStore(session, "featurePolicy", (signal) => session.request("/api/v1/settings/feature-policy", { signal })
+    .then(readData<{ knowledgeBaseEnabled?: boolean }>), { ttl });
+  return useSessionRead(store, enabled).value;
+}
+
 function announcementStore(session: MobileSession, includeDismissed: boolean) {
   const path = includeDismissed ? "/api/v1/announcements?include_dismissed=true" : "/api/v1/announcements";
   return sessionReadStore(session, includeDismissed ? "announcements" : "announcementBadge", (signal) => session.request(path, { signal })

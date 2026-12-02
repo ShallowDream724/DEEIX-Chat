@@ -1,82 +1,68 @@
-import { ADMIN_SECTIONS, SETTINGS_SECTIONS, type AdminSection, type CapabilityFlags, type Feature, type SettingsSection } from "@deeix/core";
+import type { BrandingResponse } from "@deeix/api-contract";
+import { ADMIN_SECTIONS, DEFAULT_ADMIN_SECTION, DEFAULT_SETTINGS_SECTION, SETTINGS_SECTIONS, type AdminSection, type CapabilityFlags, type Feature } from "@deeix/core";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { NativeAdminSection } from "../admin/NativeAdminSection";
 import { TextButton } from "../chat/ui/controls";
 import type { SessionHost } from "../session/host";
+import { useSessionRead } from "../session/session-data";
+import { sessionReadStore } from "../session/session-read-cache";
 import { useMobileCapabilities } from "../session/use-mobile-capabilities";
 import { NativeUserSettingsSection } from "../settings/NativeUserSettingsSection";
 import { useNativePersonalProviderAccess } from "../settings/api";
+import { settingsMessages } from "../settings/messages";
 import { useMobileTheme } from "../theme/mobile-theme";
-import { WorkspaceLayout } from "./workspace-layout";
+import { WorkspacePanelLayout } from "./workspace-layout";
 import type { NativeSectionRoute } from "./workspaceRoutes";
 
-const settingsLabels = {
-  general: ["通用", "General"],
-  chat: ["对话", "Chat"],
-  models: ["模型", "Models"],
-  subscription: ["订阅", "Subscription"],
-  account: ["账户", "Account"],
-  network: ["网络", "Network"],
-  about: ["关于", "About"],
-} satisfies Record<SettingsSection, readonly [string, string]>;
-
 const adminLabels = {
-  statistics: "统计",
-  users: "账户",
-  groups: "权限组",
-  upstreams: "上游",
-  models: "模型",
-  tools: "工具",
-  speech: "语音",
-  vision: "图像理解",
-  billing: "计费",
-  announcements: "公告",
-  logs: "日志",
-  "content-moderation": "内容审核",
-  login: "登录认证",
-  conversation: "会话配置",
-  files: "文件与检索",
-  "knowledge-bases": "知识库",
-  "user-keys": "BYOK",
-  about: "关于",
-} satisfies Record<AdminSection, string>;
+  statistics: ["统计", "Statistics"],
+  users: ["账户", "Accounts"],
+  groups: ["权限组", "Permission Groups"],
+  upstreams: ["上游", "Upstreams"],
+  models: ["模型", "Models"],
+  tools: ["工具", "Tools"],
+  speech: ["语音", "Speech"],
+  vision: ["图像理解", "Image understanding"],
+  billing: ["计费", "Billing"],
+  announcements: ["公告", "Announcements"],
+  logs: ["日志", "Logs"],
+  "content-moderation": ["内容审核", "Content moderation"],
+  login: ["登录认证", "Sign-in & auth"],
+  conversation: ["会话配置", "Conversation"],
+  files: ["文件与检索", "Files & retrieval"],
+  "knowledge-bases": ["知识库", "Knowledge bases"],
+  "user-keys": ["BYOK", "BYOK"],
+  about: ["关于", "About"],
+} satisfies Record<AdminSection, [string, string]>;
 
-type Props = {
-  route: NativeSectionRoute;
-  session: SessionHost;
-  onBack: () => void;
-  onSection: (route: NativeSectionRoute) => void;
-};
+type Props = { route: NativeSectionRoute; session: SessionHost; onSection: (route: NativeSectionRoute) => void };
+type PanelProps = Props & { flags: CapabilityFlags; customBrand: boolean };
 
 function sectionAvailable(item: { id: string; feature?: Feature }, flags: CapabilityFlags) {
   return item.feature === undefined || flags[item.feature];
 }
 
-function SettingsWorkspace({ route, session, flags, onBack, onSection }: Props & {
+function SettingsWorkspace({ route, session, flags, customBrand, onSection }: PanelProps & {
   route: Extract<NativeSectionRoute, { area: "settings" }>;
-  flags: CapabilityFlags;
 }) {
   const { colors } = useMobileTheme();
   const access = useNativePersonalProviderAccess(session, flags.multiUser);
   const english = session.user.locale === "en-US";
-  const pendingModels = route.section === "models" && flags.multiUser && !access.loaded;
+  const messages = settingsMessages(session.user.locale);
+  const pendingModels = route.section === "models" && flags.multiUser && !access.loaded && access.error === undefined;
   const modelAccessFailed = route.section === "models" && flags.multiUser && access.error !== undefined;
   const rows = SETTINGS_SECTIONS.filter((entry) => sectionAvailable(entry, flags)
     && entry.id !== "network" && (entry.id !== "models" || access.enabled)).map(({ id }) => ({
     id,
-    title: settingsLabels[id][english ? 1 : 0],
+    title: messages[id],
     open: () => onSection({ area: "settings", section: id }),
   }));
-  const selected = rows.find(({ id }) => id === route.section);
+  const selected = rows.find(({ id }) => id === route.section)?.id ?? DEFAULT_SETTINGS_SECTION;
   return (
-    <WorkspaceLayout
-      title={selected?.title ?? (english ? "Settings" : "设置")}
-      english={english}
-      onBack={onBack}
-      rows={selected || pendingModels || modelAccessFailed ? undefined : rows}
-    >
-      {selected ? <NativeUserSettingsSection key={selected.id} section={selected.id} session={session} />
-        : pendingModels ? (
+    <WorkspacePanelLayout title={messages.title} navigationLabel={messages.navigation} rows={rows}
+      attributionLocale={customBrand ? session.user.locale : undefined}
+      selected={pendingModels || modelAccessFailed ? route.section ?? undefined : selected}>
+      {pendingModels ? (
           <View style={styles.center}>
             <ActivityIndicator color={colors.accent} accessibilityLabel={english ? "Loading" : "正在加载"} />
           </View>
@@ -87,47 +73,47 @@ function SettingsWorkspace({ route, session, flags, onBack, onSection }: Props &
             </Text>
             <TextButton colors={colors} label={english ? "Retry" : "重试"} onPress={() => void access.reload()} />
           </View>
-        ) : null}
-    </WorkspaceLayout>
+        ) : <NativeUserSettingsSection section={selected} session={session} openPlans={route.openPlans} />}
+    </WorkspacePanelLayout>
   );
 }
 
-function AdminWorkspace({ route, session, flags, onBack, onSection }: Props & {
+function AdminWorkspace({ route, session, flags, customBrand, onSection }: PanelProps & {
   route: Extract<NativeSectionRoute, { area: "admin" }>;
-  flags: CapabilityFlags;
 }) {
   const { colors } = useMobileTheme();
   const english = session.user.locale === "en-US";
   const role = session.user.role;
   const allowed = role === "admin" || role === "superadmin";
   const rows = ADMIN_SECTIONS.filter((entry) => allowed && sectionAvailable(entry, flags)
-    && (entry.id !== "content-moderation" || role === "superadmin")).map(({ id, label }) => ({
+    && (entry.id !== "content-moderation" || role === "superadmin")).map(({ id }) => ({
     id,
-    title: english ? label : adminLabels[id],
+    title: adminLabels[id][english ? 1 : 0],
     open: () => onSection({ area: "admin", section: id }),
   }));
-  const selected = rows.find(({ id }) => id === route.section);
+  const selected = rows.find(({ id }) => id === route.section)?.id ?? rows.find(({ id }) => id === DEFAULT_ADMIN_SECTION)?.id ?? rows[0]?.id;
+  const title = english ? "Admin" : "管理";
   return (
-    <WorkspaceLayout
-      title={selected?.title ?? (english ? "Administration" : "管理后台")}
-      english={english}
-      onBack={onBack}
-      rows={allowed && !selected ? rows : undefined}
-    >
-      {selected ? <NativeAdminSection key={selected.id} section={selected.id} session={session} /> : !allowed ? (
+    <WorkspacePanelLayout title={title} navigationLabel={title} rows={rows} selected={selected}
+      attributionLocale={customBrand ? session.user.locale : undefined} admin>
+      {selected ? <NativeAdminSection key={selected} section={selected} session={session}
+        onNavigate={(section: "models" | "upstreams") => onSection({ area: "admin", section })} /> : !allowed ? (
         <View style={styles.center}>
           <Text style={{ color: colors.muted }}>{english ? "You don’t have access to this page." : "您无权访问此页面"}</Text>
         </View>
       ) : null}
-    </WorkspaceLayout>
+    </WorkspacePanelLayout>
   );
 }
 
 export function NativeWorkspaceScreen({ route, ...props }: Props) {
   const flags = useMobileCapabilities(props.session);
+  const brandStore = sessionReadStore(props.session, "branding", (signal) =>
+    props.session.publicJSON<BrandingResponse>("/branding", undefined, signal), { ttl: 60_000 });
+  const customBrand = Boolean(useSessionRead(brandStore).value?.logoURL);
   return route.area === "settings"
-    ? <SettingsWorkspace route={route} flags={flags} {...props} />
-    : <AdminWorkspace route={route} flags={flags} {...props} />;
+    ? <SettingsWorkspace route={route} flags={flags} customBrand={customBrand} {...props} />
+    : <AdminWorkspace route={route} flags={flags} customBrand={customBrand} {...props} />;
 }
 
 const styles = StyleSheet.create({

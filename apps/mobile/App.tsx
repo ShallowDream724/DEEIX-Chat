@@ -2,12 +2,14 @@ import React, {
 	useCallback,
 	useEffect,
 	useMemo,
+	useRef,
 	useState,
 	useSyncExternalStore,
 } from "react";
 import {
 	ActivityIndicator,
 	Alert,
+	BackHandler,
 	Linking,
 	Platform,
 	StatusBar,
@@ -51,9 +53,8 @@ function Spinner() {
 	);
 }
 
-type Workspace = { route: NativeWorkspaceRoute; fromIndex?: boolean };
 type ChatTarget =
-	| { kind: "conversation"; id: string; project: ConversationProjectResponse }
+	| { kind: "conversation"; id: string; project?: ConversationProjectResponse }
 	| { kind: "project"; project: ConversationProjectResponse };
 
 function AuthenticatedApp({ host }: { host: SessionHost }) {
@@ -62,7 +63,17 @@ function AuthenticatedApp({ host }: { host: SessionHost }) {
 		clearOtherMobileSessionCaches(sessionID);
 		return () => clearMobileSessionCache(sessionID);
 	}, [sessionID]);
-	const [workspace, setWorkspace] = useState<Workspace | null>(null);
+	const [workspace, setWorkspace] = useState<NativeWorkspaceRoute | null>(null);
+	const currentWorkspace = useRef(workspace);
+	currentWorkspace.current = workspace;
+	useEffect(() => {
+		const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+			if (!currentWorkspace.current) return false;
+			setWorkspace(null);
+			return true;
+		});
+		return () => listener.remove();
+	}, []);
 	const [chatTarget, setChatTarget] = useState<ChatTarget>();
 	useEffect(() => {
 		let disposed = false;
@@ -71,8 +82,7 @@ function AuthenticatedApp({ host }: { host: SessionHost }) {
 			if (!attempt) return;
 			const saved = await loadCheckoutAttempt(host);
 			if (disposed || host.sessionID !== sessionID || saved?.id !== attempt) return;
-			setWorkspace((current) => current?.route.area === "settings" && current.route.section === "subscription"
-				? current : { route: { area: "settings", section: "subscription" } });
+				setWorkspace({ area: "settings", section: "subscription" });
 		};
 		void Linking.getInitialURL().then(restoreCheckout).catch(() => {});
 		const listener = Linking.addEventListener("url", ({ url }) => void restoreCheckout(url).catch(() => {}));
@@ -85,17 +95,15 @@ function AuthenticatedApp({ host }: { host: SessionHost }) {
 		const route = resolveNativeWorkspaceRoute(path);
 		if (!route) return;
 		setChatTarget(undefined);
-		setWorkspace({ route });
+		setWorkspace(route);
 	}, []);
 	const openSection = useCallback((route: NativeSectionRoute) => {
-		setWorkspace({ route, fromIndex: true });
+		setWorkspace(route);
 	}, []);
 	const back = useCallback(() => {
-		setWorkspace((current) => current?.fromIndex && "section" in current.route
-			? { route: { area: current.route.area, section: null } }
-			: null);
+		setWorkspace(null);
 	}, []);
-	const openConversation = useCallback((id: string, project: ConversationProjectResponse) => {
+	const openConversation = useCallback((id: string, project?: ConversationProjectResponse) => {
 		setChatTarget({ kind: "conversation", id, project });
 		setWorkspace(null);
 	}, []);
@@ -109,37 +117,15 @@ function AuthenticatedApp({ host }: { host: SessionHost }) {
 			.catch(() => Alert.alert("退出登录", "无法清除设备中的会话，请重试"));
 	}, [host]);
 	if (needsOnboarding(host.user)) return <OnboardingScreen session={host} onSignOut={signOut} />;
-	return (
-		<View style={styles.full}>
-			<View
-				style={workspace ? styles.inactive : styles.full}
-				importantForAccessibility={workspace ? "no-hide-descendants" : "auto"}
-				accessibilityElementsHidden={workspace !== null}
-			>
-				<ChatScreen
-					session={host}
-					active={workspace === null}
-					initialConversationId={chatTarget?.kind === "conversation" ? chatTarget.id : undefined}
-					initialConversationProject={chatTarget?.kind === "conversation" ? chatTarget.project : undefined}
-					initialProject={chatTarget?.kind === "project" ? chatTarget.project : undefined}
-					onWorkspace={openWorkspace}
-					onLogout={signOut}
-				/>
-			</View>
-			{workspace && "section" in workspace.route && (
-				<NativeWorkspaceScreen route={workspace.route} session={host} onBack={back} onSection={openSection} />
-			)}
-			{workspace && !("section" in workspace.route) && (
-				<NativeResourceScreen
-					route={workspace.route}
-					session={host}
-					onBack={back}
-					onConversation={openConversation}
-					onNewConversation={openProjectChat}
-				/>
-			)}
-		</View>
-	);
+	const panel = workspace && ("section" in workspace
+		? <NativeWorkspaceScreen route={workspace} session={host} onSection={openSection} />
+		: <NativeResourceScreen route={workspace} session={host} onBack={back}
+			onConversation={openConversation} onNewConversation={openProjectChat} />);
+	return <ChatScreen session={host} active={!workspace} workspacePanel={panel} onReturnToChat={back}
+		initialConversationId={chatTarget?.kind === "conversation" ? chatTarget.id : undefined}
+		initialConversationProject={chatTarget?.kind === "conversation" ? chatTarget.project : undefined}
+		initialProject={chatTarget?.kind === "project" ? chatTarget.project : undefined}
+		onWorkspace={openWorkspace} onLogout={signOut} />;
 }
 
 function ApplicationWindow({ children }: { children: React.ReactNode }) {
@@ -241,6 +227,5 @@ export default function App() {
 
 const styles = StyleSheet.create({
 	full: { flex: 1 },
-	inactive: { display: "none" },
 	loading: { flex: 1, alignItems: "center", justifyContent: "center" },
 });

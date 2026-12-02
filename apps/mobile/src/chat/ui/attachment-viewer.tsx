@@ -1,7 +1,7 @@
 import { File } from 'expo-file-system';
 import { shareAsync } from 'expo-sharing';
 import { Share2, X } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { MobileSession } from '../../session/types';
@@ -12,9 +12,10 @@ import { resolveHttpURL } from './chat-web-api';
 import { IconButton, TextButton } from './controls';
 import { useChatTheme, type ChatTheme } from './theme';
 
-export function AttachmentViewer({ attachment, session, colors, onClose, onWorkspace, contentPath }: {
+export function AttachmentViewer({ attachment, session, colors, onClose, onWorkspace, contentPath, renderContent }: {
   attachment: ChatMessageAttachment; session: MobileSession; colors: ChatTheme; onClose: () => void;
   onWorkspace?: (path: string) => void; contentPath?: string;
+  renderContent?: (controls: { share: () => void; sharing: boolean }) => ReactNode;
 }) {
   const insets = useSafeAreaInsets();
   const { dark } = useChatTheme();
@@ -72,7 +73,10 @@ export function AttachmentViewer({ attachment, session, colors, onClose, onWorks
         <IconButton colors={colors} icon={Share2} label="分享或保存文件" disabled={busy} onPress={() => void run('share')} />
         <IconButton colors={colors} icon={X} label="关闭" onPress={onClose} />
       </View>
-      {text !== undefined ? (
+      {renderContent ? <View style={styles.screen}>
+        {error && <Text selectable accessibilityRole="alert" style={{ color: colors.danger, margin: 10 }}>{error}</Text>}
+        {renderContent({ share: () => { void run('share'); }, sharing: busy })}
+      </View> : text !== undefined ? (
         <ScrollView contentContainerStyle={{ padding: 16 }}><Text selectable style={{ color: colors.foreground, fontFamily: 'monospace', fontSize: 13, lineHeight: 21 }}>{text}</Text></ScrollView>
       ) : <View style={styles.center}>
         {busy && <ActivityIndicator color={colors.muted} />}
