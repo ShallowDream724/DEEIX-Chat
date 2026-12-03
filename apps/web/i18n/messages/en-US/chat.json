@@ -670,6 +670,7 @@
     "voiceErrorTitle": "Voice input stopped",
     "voiceErrors": {
       "audioUnavailable": "No available microphone was found. Check the microphone permission and device.",
+      "configurationChanged": "Voice input settings have changed. Please start a new recording.",
       "durationLimit": "This recording exceeded its time limit. The displayed text has been kept. Please start a new segment.",
       "interrupted": "Speech recognition was repeatedly interrupted. Please try again.",
       "languageUnsupported": "The browser speech service does not support the current language.",

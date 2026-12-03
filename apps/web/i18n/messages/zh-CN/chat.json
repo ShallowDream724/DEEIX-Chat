@@ -670,6 +670,7 @@
     "voiceErrorTitle": "语音输入已停止",
     "voiceErrors": {
       "audioUnavailable": "未找到可用的麦克风，请检查麦克风权限和设备。",
+      "configurationChanged": "语音输入设置已更新，请重新录音。",
       "durationLimit": "本段录音超过允许时长，已显示的文字已保留，请开始新一段。",
       "interrupted": "语音识别连续被中断，请重试。",
       "languageUnsupported": "浏览器语音服务不支持当前语言。",
