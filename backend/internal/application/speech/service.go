@@ -188,9 +188,6 @@ func (s *Service) provider(id string) domain.Provider {
 func (s *Service) Capabilities() Capabilities {
 	cfg := s.config()
 	maximum := int64(cfg.MaxRecordingSeconds) * 1000
-	if cfg.SelectedInputProvider == "deepseek" && maximum > 120000 {
-		maximum = 120000
-	}
 	c := Capabilities{SelectedInputProvider: cfg.SelectedInputProvider, SelectedTTSProvider: cfg.SelectedTTSProvider, AutoReadRepliesDefault: cfg.AutoReadRepliesDefault, ASR: []domain.Capability{}, TTS: []domain.Capability{}, MaxRecordingDurationMS: maximum}
 	if cfg.SelectedInputProvider == "browser" {
 		c.ASR = append(c.ASR, domain.Capability{ID: "browser", Name: "浏览器", Streaming: true, Formats: []string{}, MaxDurationMS: maximum})
@@ -198,10 +195,8 @@ func (s *Service) Capabilities() Capabilities {
 	if p := s.provider(cfg.SelectedInputProvider); p != nil {
 		if a := p.ASRCapability(); a != nil {
 			v := *a
-			v.MaxDurationMS = maximum
-			if v.MaxBytes == 0 || v.MaxBytes > cfg.MaxAudioBytes {
-				v.MaxBytes = cfg.MaxAudioBytes
-			}
+			v.MaxDurationMS, v.MaxBytes = cfg.inputLimits(a)
+			c.MaxRecordingDurationMS = v.MaxDurationMS
 			c.ASR = append(c.ASR, v)
 		}
 	}
@@ -249,12 +244,16 @@ func (s *Service) SearchVoices(ctx context.Context, provider, query string) ([]d
 	}
 	return catalog.SearchVoices(ctx, query)
 }
-func (s *Service) maxDuration(hard int64) int64 {
-	v := int64(s.config().MaxRecordingSeconds) * 1000
-	if hard > 0 && hard < v {
-		return hard
+func (cfg Config) inputLimits(capability *domain.Capability) (durationMS, bytes int64) {
+	durationMS = int64(cfg.MaxRecordingSeconds) * 1000
+	bytes = cfg.MaxAudioBytes
+	if capability.MaxDurationMS > 0 {
+		durationMS = min(durationMS, capability.MaxDurationMS)
 	}
-	return v
+	if capability.MaxBytes > 0 {
+		bytes = min(bytes, capability.MaxBytes)
+	}
+	return durationMS, bytes
 }
 func (s *Service) reserve(ctx context.Context, a domain.Access) (func(), domain.BillingTicket, error) {
 	if s.policy == nil || s.meter == nil || s.store == nil {
@@ -354,10 +353,7 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		return Session{}, domain.ErrInvalid
 	}
 	id := uuid.NewString()
-	max := int64(cfg.MaxRecordingSeconds) * 1000
-	if hard := capability.MaxDurationMS; hard > 0 && hard < max {
-		max = hard
-	}
+	max, maxBytes := cfg.inputLimits(capability)
 	release, ticket, err := s.reserve(ctx, domain.Access{UserID: user, OperationID: id, Operation: "asr", Provider: in.Provider, Units: max})
 	if err != nil {
 		return Session{}, err
@@ -377,7 +373,7 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		return Session{}, domain.ErrUnavailable
 	}
 	expiresAt := time.Now().Add(lifetime)
-	s.sessions[id] = &session{user: user, input: in, expires: expiresAt, release: release, ticket: ticket, wsTicket: wsTicket, provider: p, readyAfterProvider: readyAfterProvider, maxDurationMS: max, maxBytes: cfg.MaxAudioBytes, ctx: sessionCtx, cancel: sessionCancel}
+	s.sessions[id] = &session{user: user, input: in, expires: expiresAt, release: release, ticket: ticket, wsTicket: wsTicket, provider: p, readyAfterProvider: readyAfterProvider, maxDurationMS: max, maxBytes: maxBytes, ctx: sessionCtx, cancel: sessionCancel}
 	s.mu.Unlock()
 	timer := time.AfterFunc(lifetime, func() {
 		s.mu.Lock()
@@ -401,7 +397,7 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		timer.Stop()
 	}
 	s.mu.Unlock()
-	result := Session{ID: id, Provider: in.Provider, MaxDurationMS: max, MaxBytes: cfg.MaxAudioBytes, ExpiresAt: expiresAt, ReadyAfterProvider: readyAfterProvider}
+	result := Session{ID: id, Provider: in.Provider, MaxDurationMS: max, MaxBytes: maxBytes, ExpiresAt: expiresAt, ReadyAfterProvider: readyAfterProvider}
 	if streaming {
 		result.WSURL = APIBasePath + "/speech/asr/sessions/" + id + "/stream?ticket=" + wsTicket
 	} else {
@@ -649,9 +645,8 @@ func (s *Service) transcribe(ctx context.Context, user uint, provider, requestID
 	s.asrClaims[id] = struct{}{}
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.asrClaims, id); s.mu.Unlock() }()
-	p := s.provider(provider)
-	maximum := s.maxDuration(0)
-	maxBytes := s.config().MaxAudioBytes
+	var p domain.Provider
+	var maximum, maxBytes int64
 	operationID := id
 	var ticket domain.BillingTicket
 	if accepted != nil {
@@ -661,15 +656,19 @@ func (s *Service) transcribe(ctx context.Context, user uint, provider, requestID
 		operationID = sessionID
 		ticket = accepted.ticket
 	} else {
-		if provider != s.config().SelectedInputProvider || provider == "browser" {
+		cfg := s.config()
+		if provider != cfg.SelectedInputProvider || provider == "browser" {
 			return domain.Transcript{}, domain.ErrProviderChanged
 		}
-	}
-	if p == nil || p.ASRCapability() == nil || p.ASRCapability().Streaming {
-		return domain.Transcript{}, domain.ErrUnavailable
-	}
-	if hard := p.ASRCapability().MaxDurationMS; hard > 0 && hard < maximum {
-		maximum = hard
+		p = s.provider(provider)
+		if p == nil {
+			return domain.Transcript{}, domain.ErrUnavailable
+		}
+		capability := p.ASRCapability()
+		if capability == nil || capability.Streaming {
+			return domain.Transcript{}, domain.ErrUnavailable
+		}
+		maximum, maxBytes = cfg.inputLimits(capability)
 	}
 	if audio.DurationMS > maximum || int64(len(audio.Bytes)) > maxBytes || (accepted != nil && audio.Format != accepted.input.Format) {
 		return domain.Transcript{}, domain.ErrInvalid
