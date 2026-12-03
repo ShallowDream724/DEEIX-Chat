@@ -38,8 +38,8 @@ const mocks = {
   },
   // Channel transports are replaced wholesale; each call pulls the next scripted
   // behaviour, so a case controls exactly what every attempt does.
-  './wetype': { createWetypeTransport: async () => globalThis.__offlineCapture.next() },
-  './doubao': { createDoubaoTransport: async () => globalThis.__offlineCapture.next() },
+  './wetype': { createWetypeTransport: async (options) => globalThis.__offlineCapture.next(options) },
+  './doubao': { createDoubaoTransport: async (options) => globalThis.__offlineCapture.next(options) },
 };
 
 globalThis.__captureMocks = mocks;
@@ -87,11 +87,12 @@ function fixture(script) {
   const made = [];
   globalThis.__offlineCapture = {
     made,
-    next() {
+    async next(options) {
       const behaviour = script[made.length];
       assert.ok(behaviour, 'unexpected extra attempt');
       const created = transport(behaviour);
       made.push(created);
+      if (behaviour.handshake) await behaviour.handshake(options, created);
       return created;
     },
   };

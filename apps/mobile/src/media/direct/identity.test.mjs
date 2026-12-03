@@ -90,3 +90,21 @@ test('a corrupt stored value is ignored rather than fatal', async () => {
     assert.equal(await store.load(), undefined, bad);
   }
 });
+
+test('replacement is atomic and allowed again after one hour', async () => {
+  const store = api.createDirectIdentityStore('wetype', 'https://speech.test', 'replacement-window');
+  await store.save({ deviceID: 'first' });
+  const now = Date.now;
+  let clock = 1_800_000_000_000;
+  Date.now = () => clock;
+  try {
+    assert.deepEqual(await Promise.all([store.reject(), store.reject()]), [true, false]);
+    assert.equal(await store.load(), undefined);
+    await store.save({ deviceID: 'second' });
+    clock += 3_600_000 - 1;
+    assert.equal(await store.reject(), false);
+    clock++;
+    assert.equal(await store.reject(), true);
+    assert.equal(await store.load(), undefined);
+  } finally { Date.now = now; }
+});

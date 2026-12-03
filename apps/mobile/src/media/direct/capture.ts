@@ -4,7 +4,7 @@ import { Platform } from 'react-native';
 import { resampleToMono16k } from '../pcm';
 import { createDoubaoTransport } from './doubao';
 import { createDirectIdentityStore } from './identity';
-import type { DirectIdentity, DirectIdentityPort, DirectOptions, DirectTransport } from './transport';
+import { REJECTED, type DirectIdentity, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
 import { createWetypeTransport } from './wetype';
 
 // Adapter between the composer's raw PCM and a provider transport. It owns
@@ -96,6 +96,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     const transport = options.provider === 'wetype'
       ? await createWetypeTransport({ ...shared, identity })
       : await createDoubaoTransport({ ...shared, identity });
+    try { await transport.ready; } catch (error) { transport.close(); throw error; }
     transport.onSnapshot = (text) => {
       if (closed || disposed) return;
       options.onSnapshot?.(text);
@@ -110,7 +111,14 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   const codecOpen = codec.open(options.sessionID).then(() => {
     if (abandoned || options.signal.aborted) closeCodec();
   }, () => { throw new Error('设备编码器不可用，请重试'); });
-  const transportOpen = open().then((value) => {
+  const openWithRetry = async () => {
+    try { return await open(); }
+    catch (cause) {
+      if (abandoned || options.signal.aborted || !(cause instanceof Error) || cause.message !== REJECTED || !(await identity.reject()) || abandoned || options.signal.aborted) throw cause;
+      return open();
+    }
+  };
+  const transportOpen = openWithRetry().then((value) => {
     if (abandoned || options.signal.aborted) value.close();
     return value;
   }, (cause) => { throw mapHandshakeError(cause, options.signal); });
@@ -285,6 +293,7 @@ function withCache(store: ReturnType<typeof createDirectIdentityStore>): DirectI
   return {
     load: () => loaded ??= store.load(),
     save: async (value) => { loaded = Promise.resolve(value); await store.save(value); },
+    reject: async () => { const rejected = await store.reject(); if (rejected) loaded = undefined; return rejected; },
   };
 }
 

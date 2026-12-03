@@ -5,7 +5,7 @@ import { fieldData, fieldVarint, parseProto, ProtoWriter } from './proto';
 import { snappyDecode, snappyEncode } from './snappy';
 import { connect, type Connection } from './socket';
 import { keepWarmed, takeWarmed, type WetypeSession } from './warm-pool';
-import { providerStatusError, type DirectIdentity, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
+import { REJECTED, providerStatusError, type DirectIdentity, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
 
 // Wire adapter for the WeType input-method transport. Field numbers come from
 // the server-side Go adapter in infra/speech, which was itself checked against
@@ -176,7 +176,7 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
       return writer.string(7, '').string(8, MACHINE).string(9, '').finish();
     };
     const reply = await request({ path: '/oauth_pubkey_v2', body: () => encryptECB(BOOT_KEY, payload()), command: CMD_AUTH, compression: '1' });
-    assertResponseOK(reply.status, '语音服务未能完成握手');
+    assertHandshakeOK(reply.status);
     const plain = parseProto(decryptECB(BOOT_KEY, reply.body));
     const serverPublic = new TextDecoder().decode(fieldData(plain, 2));
     const token = new TextDecoder().decode(fieldData(plain, 4));
@@ -196,7 +196,7 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
       const payload = (): Uint8Array => new ProtoWriter()
         .string(1, identity!.deviceID).string(2, serverPublic).string(4, token).finish();
       const reply = await request({ path: '/gen_uin_v2', body: () => encryptECB(shared!, payload()), command: CMD_GEN_UIN, compression: '1', token });
-      assertResponseOK(reply.status, '语音服务未能签发设备编号');
+      assertHandshakeOK(reply.status);
       const plain = parseProto(decryptECB(shared!, reply.body));
       const uin = fieldVarint(plain, 2);
       if (!uin) throw new Error('语音服务响应缺少设备编号');
@@ -204,7 +204,7 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
       await options.identity.save(identity);
     }
     const ready = await request({ path: '/api_v2', body: () => encryptECB(shared!, new Uint8Array(0)), command: CMD_READY, compression: '1' });
-    assertResponseOK(ready.status, '语音服务未能完成握手');
+    assertHandshakeOK(ready.status);
   };
 
   /** Replaces the socket and re-establishes everything that depends on it. */
@@ -341,6 +341,11 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
 function assertResponseOK(status: number, fallback: string) {
   if (!status) throw new Error('语音服务返回了不完整的响应');
   if (status !== 200) throw providerStatusError(status, fallback);
+}
+
+function assertHandshakeOK(status: number) {
+  if (!status) throw new Error('语音服务返回了不完整的响应');
+  if (status !== 200) throw new Error(REJECTED);
 }
 
 function compressed(headers: Map<string, string>) {

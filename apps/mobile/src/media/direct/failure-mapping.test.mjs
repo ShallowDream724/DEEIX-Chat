@@ -55,11 +55,11 @@ function weTypeResponse(status) {
 }
 
 for (const [status, message] of [
-  [401, '语音服务未授权本次请求'],
-  [403, '语音服务未授权本次请求'],
-  [429, '语音请求过于频繁，请稍后重试'],
-  [503, '语音服务暂不可用，请稍后重试'],
-  [418, '语音服务未能完成握手'],
+  [401, '语音服务拒识了本机设备'],
+  [403, '语音服务拒识了本机设备'],
+  [429, '语音服务拒识了本机设备'],
+  [503, '语音服务拒识了本机设备'],
+  [418, '语音服务拒识了本机设备'],
   [undefined, '语音服务返回了不完整的响应'],
 ]) {
   test(`WeType exchange failure ${status ?? '(missing status)'} preserves the saved identity`, async () => {
@@ -95,13 +95,13 @@ test('Doubao forwards a JSON failure from the background reader to the handshake
       return { binary: false, event: { event: 'TaskFailed', status_code: EXPECT_START_TASK, status_text: '语音服务拒识了本机设备' } };
     },
   });
-  await assert.rejects(createDoubaoTransport(options), { message: '语音服务未能完成握手' });
+  await assert.rejects(createDoubaoTransport(options), { message: '语音服务拒识了本机设备' });
   assert.equal(socket.sent, 1);
   assert.equal(socket.isOpen, false);
   assert.deepEqual(mutations, []);
 });
 
-test('Doubao reports a binary handshake failure with neutral copy', { timeout: 1500 }, async () => {
+test('Doubao reports a binary handshake rejection', { timeout: 1500 }, async () => {
   let reads = 0;
   const bytes = new ProtoWriter().string(4, 'TaskFailed').varint(5, EXPECT_START_TASK).string(10, '语音服务拒识了本机设备').finish();
   const { mutations, options, socket } = fixture({
@@ -110,7 +110,7 @@ test('Doubao reports a binary handshake failure with neutral copy', { timeout: 1
       return { binary: true, bytes };
     },
   });
-  await assert.rejects(createDoubaoTransport(options), { message: '语音服务未能完成握手' });
+  await assert.rejects(createDoubaoTransport(options), { message: '语音服务拒识了本机设备' });
   assert.equal(socket.sent, 1);
   assert.equal(socket.isOpen, false);
   assert.deepEqual(mutations, []);
@@ -125,7 +125,7 @@ test('Doubao keeps the JSON handshake exception for the expected StartTask statu
       return { binary: false, event: { event: 'TaskFailed' } };
     },
   });
-  await assert.rejects(createDoubaoTransport(options), { message: '语音服务未能完成握手' });
+  await assert.rejects(createDoubaoTransport(options), { message: '语音服务拒识了本机设备' });
   assert.equal(reads, 3);
   assert.equal(socket.sent, 1);
   assert.equal(socket.isOpen, false);
