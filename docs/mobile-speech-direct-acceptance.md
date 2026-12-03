@@ -143,11 +143,11 @@ APK 已安装并登录成功，模拟器可进入「按住说话」模式。交�
 
 ## 7. 上游事实备忘
 
-两家都是输入法私有协议，上游无公开文档。以下是从真实上游探测并与服务端 Go 适配器逐字节核对后确认的：
+以下常量与字节均已和服务端 Go 适配器逐项核对，并由 `wetype-compat.test.mjs` 常驻断言。
 
 - 微信：`wss://wetype.weixin.qq.com/`，`wxws_pb` 子协议，secp128r1 ECDH，**AES-256-ECB**（不是 CBC），Snappy，首包 `#!OPUS_RAW_V1` + `2,1,0`，每批最多 6 个长度前缀 Opus 帧，定稿优先 `polished` 纠错。
 - 豆包：先注册取 `device_id`，再连 `frontier-audio-ime-ws.doubao.com`，需 `Proto-Version: v2` 与 `X-Custom-Keepalive`，首包 `StartTask` 会先回一次可忽略的 `StartTaskExpected`，音频首帧 `kind=1` 其余 `kind=3`，结束发 `FinishSession`。
 
 排查时的两个坑：Node 内置 WebSocket 会**静默丢弃**构造函数的 headers（`ws` 不会），protobuf 帧必须以独立 `ArrayBuffer` 发送否则被当文本帧。
 
-协议若变更，改动集中在 `direct/` 下的两个状态机与 `wetype-compat.test.mjs`。
+改动集中在 `direct/` 下的两个状态机与 `wetype-compat.test.mjs`，两处都有对应的回归。

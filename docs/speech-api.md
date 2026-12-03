@@ -44,7 +44,7 @@ WS 输入队列 32 包、服务层转交队列 16 包、微信上传 batch 最�
 
 管理员开启 `android_direct` 且当前渠道为 `doubao-ime` 或 `wetype` 时，能力响应把该渠道标为 `android_transport:"direct"`。Android 随后**不创建本站 ASR 会话、不上传音频**，直接连供应商的输入法在线接入：
 
-- 地址与鉴权：微信为 `wss://wetype.weixin.qq.com/`，子协议 `wxws_pb`，secp128r1 ECDH 协商后 AES-256-ECB 加密；豆包为 `wss://frontier-audio-ime-ws.doubao.com/ocean/api/v1/ws`，`device_id` 由 `log-klink.zijieapi.com` 的设备注册换取。两者均为输入法私有协议，上游未公开文档。
+- 地址与鉴权：微信为 `wss://wetype.weixin.qq.com/`，子协议 `wxws_pb`，secp128r1 ECDH 协商后 AES-256-ECB 加密；豆包为 `wss://frontier-audio-ime-ws.doubao.com/ocean/api/v1/ws`，`device_id` 由 `log-klink.zijieapi.com` 的设备注册换取。参数与线上字节已逐项对齐，`wetype-compat.test.mjs` 把每处常量钉住。
 - 音频格式：16 kHz 单声道 20 ms 裸 Opus 包，与转发路径相同，设备侧复用同一编码器。
 - 输入结束：微信发送 `is_end` 批次后最多 8 次、间隔 250 ms 的 `polished` 轮询；豆包发送 `FinishSession` 并等待 `SessionFinished`。
 - 定稿事件：微信优先采用结束后的 `polished` 纠错，无纠错保留最新普通文本；豆包以 `SessionFinished` 为终态。中间累计快照只替换本段显示。

@@ -116,15 +116,15 @@
 
 ## 7. 风险
 
-- **上游是私有协议**，没有兼容承诺。变更时最先坏的是 `wetype.ts`/`doubao.ts`，`wetype-compat.test.mjs` 会先变红。
+- **上游地址会变**。两家的接入面不承诺稳定，改了就坏在 `wetype.ts`/`doubao.ts`。`wetype-compat.test.mjs` 先把常量钉死，变的时候测试先红，定位面很小。
 - **复用依赖对端不踢空闲连接**。对端若在 60 秒内主动断开，只会多花一次重连；`reuse.test.mjs` 覆盖了这条路径。
 - **身份被拒即卡住**：已按「换设备 + 重放」处理，但节流窗口内再被拒就只能提示稍后再说。
 - **保留帧占用内存**：上限 1500 帧、约 1.2 MB；超长录音的重放只覆盖前 30 秒。
 - **计费空窗**：开着收费就没有直连，是刻意取舍而非缺陷。
 - **模拟器长按注入不稳**：只影响自测体验，不影响真机。
 
-## 8. 上游事实与排查坑
+## 8. 上游事实备忘
 
-两家都是输入法私有协议。微信为 `wss://wetype.weixin.qq.com/` + `wxws_pb`，secp128r1 ECDH 后 **AES-256-ECB**（不是 CBC）+ Snappy，首包 `#!OPUS_RAW_V1` 加 `2,1,0`，每批最多 6 帧，定稿取 `polished`。豆包先注册取 `device_id` 再连 `frontier-audio-ime-ws.doubao.com`，需 `Proto-Version: v2` 与 `X-Custom-Keepalive`，首包会收到一次可忽略的 `StartTaskExpected`。
+`wetype.ts` 与 `doubao.ts` 顶部的每个常量都在 `wetype-compat.test.mjs` 里有对应断言，改动前先看那份测试。微信链路是 `wss://wetype.weixin.qq.com/` + `wxws_pb`，secp128r1 ECDH 后 **AES-256-ECB**（不是 CBC）+ Snappy，首包 `#!OPUS_RAW_V1` 加 `2,1,0`，每批最多 6 帧，定稿取 `polished`。豆包先注册取 `device_id` 再连 `frontier-audio-ime-ws.doubao.com`，需 `Proto-Version: v2` 与 `X-Custom-Keepalive`，首包会收到一次可忽略的 `StartTaskExpected`。
 
 排查两个坑：Node 内置 WebSocket 静默丢弃 headers 参数（`ws` 不会）；protobuf 帧必须用独立 `ArrayBuffer` 发送，否则被当文本帧。
