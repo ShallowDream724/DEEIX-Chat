@@ -4,7 +4,14 @@ export type SpeechConnection = Pick<MobileSession, 'origin' | 'request'>;
 export type SpeechCapabilities = {
   selected_input_provider: string;
   max_recording_duration_ms: number;
-  asr: { id: string; streaming: boolean; formats: string[]; max_duration_ms: number; max_bytes: number }[];
+  asr: {
+    id: string;
+    streaming: boolean;
+    formats: string[];
+    max_duration_ms: number;
+    max_bytes: number;
+    android_transport?: 'direct' | 'relay';
+  }[];
 };
 export type SpeechSession = {
   id: string;

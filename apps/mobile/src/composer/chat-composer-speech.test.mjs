@@ -146,7 +146,7 @@ const mocks = {
   './model-popover': hosts('ModelPopover'),
   './model-price': hosts('ModelPrice'),
   '../theme/mobile-theme': { useMobileTheme: () => ({ dark: fixture.dark, input: '#888', colors: themeColors }) },
-  './android-direct-capture': { androidDirectCaptureFor: assert.fail },
+  './android-direct-capture': { androidDirectCaptureFor: assert.fail, releaseWarmedDirect: () => {} },
   './speech-capture': { createStreamingCapture: assert.fail, createWaveCapture: assert.fail },
   './speech-input-hint': { createSpeechInputHint: () => ({ remember: noop, restore: async () => false }) },
   './system-recognition': { async createSystemRecognition(duration, signal, fail, _level, snapshot) {

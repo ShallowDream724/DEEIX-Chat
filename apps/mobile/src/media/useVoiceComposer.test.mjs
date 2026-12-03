@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
 
-const network = (provider = 'example') => ({
+// Composer tests that exercise both relay and direct routing. The direct
+// capture adapter is stubbed at the module boundary; the protocol internals are
+// covered by the direct/* suites.
+const network = (provider = 'wetype', extra = {}) => ({
   selected_input_provider: provider,
   max_recording_duration_ms: 10000,
-  asr: [{ id: provider, streaming: false, formats: ['wav'], max_duration_ms: 8000, max_bytes: 200000 }],
+  asr: [{ id: provider, streaming: true, formats: ['opus'], max_duration_ms: 8000, max_bytes: 200000, android_transport: 'direct', ...extra }],
 });
 const system = { selected_input_provider: 'browser', max_recording_duration_ms: 10000, asr: [] };
+const relay = (provider = 'wetype') => ({
+  selected_input_provider: provider,
+  max_recording_duration_ms: 10000,
+  asr: [{ id: provider, streaming: true, formats: ['opus'], max_duration_ms: 8000, max_bytes: 200000, android_transport: 'relay' }],
+});
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 const audio = { data: new ArrayBuffer(32), sampleRate: 16000, channels: 1 };
 const storage = new Map();
@@ -26,20 +34,33 @@ const mocks = {
     useMemo: (callback) => callback(),
     useEffect: (effect) => fixture.cleanups.push(effect()),
     useLayoutEffect: (effect) => fixture.cleanups.push(effect()),
+    createRef: () => ({ current: null }),
   },
   'react-native': {
     AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
     Animated: { Value: class { setValue() {} }, timing: () => ({ start() {} }) },
     Platform: { OS: 'android' },
+    TurboModuleRegistry: { get: () => null, getEnforcing: () => ({}) },
+    NativeEventEmitter: class { addListener() { return { remove() {} }; } },
+    NativeModules: {},
+  },
+  'expo-modules-core': {
+    requireNativeModule: () => ({}),
+    requireOptionalNativeModule: () => null,
+    EventEmitter: class {},
   },
   'expo-crypto': {
     CryptoDigestAlgorithm: { SHA256: 'sha256' },
     digestStringAsync: async (algorithm, value) => createHash(algorithm).update(value).digest('hex'),
+    getRandomValues: (bytes) => globalThis.crypto.getRandomValues(bytes),
   },
   'expo-secure-store': {
     WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'unlocked',
     getItemAsync: async (key) => storage.get(key) ?? null,
     setItemAsync: async (key, value) => { storage.set(key, value); },
+  },
+  'expo': {
+    requireOptionalNativeModule: () => null,
   },
   'expo-audio': {
     requestRecordingPermissionsAsync() {
@@ -59,17 +80,27 @@ const mocks = {
     },
   },
   './speech-capture': {
-    createStreamingCapture: () => { throw new Error('Unexpected streaming capture'); },
-    createWaveCapture(_, session, draftID, duration) {
-      fixture.events.push(['wave', session.provider, duration]);
-      const current = fixture;
+    createStreamingCapture: async () => { fixture.events.push('relay:stream'); return relayCapture(); },
+    createWaveCapture: () => { fixture.events.push('relay:wave'); return relayCapture(); },
+  },
+  './android-direct-capture': {
+    androidDirectCaptureFor: () => async (options) => {
+      fixture.events.push(['direct', options.sessionID ? 'session' : 'no-session']);
+      // Expose the live options so a case can drive snapshots and finish.
+      fixture.direct = options;
       return {
-        duration,
-        push: (buffer) => current.events.push(['transfer', buffer]),
-        finish: async () => 'transcript',
-        dispose() {},
+        duration: options.duration,
+        push: (buffer) => fixture.events.push(['direct:push', buffer]),
+        stop() {},
+        async finish() {
+          fixture.events.push('direct:finish');
+          if (fixture.directFinishError) throw fixture.directFinishError;
+          return fixture.directText ?? 'direct transcript';
+        },
+        dispose() { fixture.events.push('direct:dispose'); },
       };
     },
+    releaseWarmedDirect: () => fixture.events.push('direct:release-warmed'),
   },
   './system-recognition': {
     async createSystemRecognition(duration) {
@@ -78,6 +109,16 @@ const mocks = {
     },
   },
 };
+
+function relayCapture() {
+  const current = fixture;
+  return {
+    duration: 1000,
+    push: (buffer) => current.events.push(['transfer', buffer]),
+    finish: async () => 'transcript',
+    dispose() {},
+  };
+}
 
 globalThis.__deeixVoiceTestMocks = mocks;
 const { outputFiles: [bundle] } = await build({
@@ -108,7 +149,6 @@ function mount({ origin = 'https://speech.test', user = 'alice', policy = new Pr
     async request(path, init) {
       if (path.endsWith('/capabilities')) {
         current.events.push('policy:read');
-        // Capabilities wait for the service unless this session is invalidated.
         return new Promise((resolve, reject) => {
           init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
           Promise.resolve(policy).then((data) => resolve(Response.json({ data })), reject);
@@ -125,13 +165,12 @@ function mount({ origin = 'https://speech.test', user = 'alice', policy = new Pr
   const voice = useVoiceComposer(session, true, session.sessionID, session);
   return Object.assign(current, voice, { unmount: () => {
     current.cleanups.forEach((cleanup) => cleanup?.());
-    // Session shutdown normally clears the shared capabilities store.
     clearSessionReads(session);
   } });
 }
 
 test('restored hint retains a quick release before native readiness and awaits current policy and session', async () => {
-  const first = mount({ policy: network('old') });
+  const first = mount({ policy: relay('old') });
   await nextTurn();
   first.unmount();
   const policy = Promise.withResolvers();
@@ -147,9 +186,9 @@ test('restored hint retains a quick release before native readiness and awaits c
     mic.resolve();
     await nextTurn();
     assert.equal(second.events.at(-1), 'mic:stop');
-    policy.resolve(network('latest'));
+    policy.resolve(relay('latest'));
     assert.equal(await transcript, 'transcript');
-    assert.deepEqual(second.events.slice(-3), [['session', 'latest'], ['wave', 'latest', 3500], ['transfer', audio]]);
+    assert.deepEqual(second.events.slice(-3), [['session', 'latest'], 'relay:stream', ['transfer', audio]]);
   } finally { second.unmount(); }
 });
 
@@ -173,7 +212,7 @@ test('other users and sites wait for policy and preserve native system recogniti
 test('denied permission and release during the request leave the microphone and speech session unopened', async () => {
   for (const release of [false, true]) {
     const permission = Promise.withResolvers();
-    const current = mount({ policy: network(), permission: permission.promise });
+    const current = mount({ policy: relay(), permission: permission.promise });
     try {
       await nextTurn();
       assert.equal(current.start(), true);
@@ -188,7 +227,7 @@ test('denied permission and release during the request leave the microphone and 
 
 test('a network hint superseded by system policy discards locally buffered audio and preserves the next attempt', async () => {
   const user = 'changed-network';
-  const previous = mount({ user, policy: network() });
+  const previous = mount({ user, policy: relay() });
   await nextTurn();
   previous.unmount();
   const policy = Promise.withResolvers();
@@ -210,7 +249,7 @@ test('a network hint superseded by system policy discards locally buffered audio
 });
 
 test('a fresh configuration starts the recorder without another capabilities request', async () => {
-  const current = mount({ user: 'warm', policy: network() });
+  const current = mount({ user: 'warm', policy: relay() });
   try {
     await nextTurn();
     current.start();
@@ -223,7 +262,7 @@ test('a fresh configuration starts the recorder without another capabilities req
 });
 
 test('system policy can replace a network hint while microphone permission is pending', async () => {
-  const first = mount({ user: 'switching', policy: network() });
+  const first = mount({ user: 'switching', policy: relay() });
   await nextTurn();
   first.unmount();
   const policy = Promise.withResolvers();
@@ -240,3 +279,111 @@ test('system policy can replace a network hint while microphone permission is pe
     assert.deepEqual(current.events, ['policy:read', 'permission', 'system:start']);
   } finally { current.unmount(); }
 });
+
+test('a direct channel records locally without opening a DEEIX session', async () => {
+  const current = mount({ user: 'direct', policy: network() });
+  try {
+    await nextTurn();
+    assert.equal(current.start(), true);
+    await nextTurn();
+    current.deliver(audio);
+    assert.equal(await current.finish(), 'direct transcript');
+    // The direct path must never create or upload through DEEIX.
+    assert.equal(current.events.some((event) => Array.isArray(event) && event[0] === 'session'), false);
+    assert.equal(current.events.includes('relay:stream'), false);
+    assert.equal(current.events.includes('direct:finish'), true);
+    // Buffered audio recorded before the handshake resolved is still delivered.
+    assert.deepEqual(current.events.filter((event) => Array.isArray(event) && event[0] === 'direct:push'), [['direct:push', audio]]);
+  } finally { current.unmount(); }
+});
+
+test('a direct channel uses a fresh identifier per attempt and releases on completion', async () => {
+  const current = mount({ user: 'direct-id', policy: network('doubao-ime') });
+  try {
+    await nextTurn();
+    current.start();
+    await nextTurn();
+    const firstID = current.direct.sessionID;
+    assert.match(firstID, /^[0-9a-f-]{36}$/);
+    current.deliver(audio);
+    await current.finish();
+    assert.equal(current.events.includes('direct:dispose'), true);
+    assert.equal(current.start(), true);
+    await nextTurn();
+    assert.notEqual(current.direct.sessionID, firstID);
+  } finally { current.unmount(); }
+});
+
+test('cancelling a direct attempt disposes the capture and drops the snapshot', async () => {
+  const current = mount({ user: 'direct-cancel', policy: network() });
+  try {
+    await nextTurn();
+    current.start();
+    await nextTurn();
+    current.direct.onSnapshot('部分文字');
+    await nextTurn();
+    assert.equal(current.state.includes('部分文字'), true);
+    current.cancel();
+    assert.equal(current.events.includes('direct:dispose'), true);
+    assert.equal(current.events.includes('direct:finish'), false);
+    // Retiring clears the preview so the next segment starts blank.
+    assert.equal(current.state.at(-1), '');
+  } finally { current.unmount(); }
+});
+
+test('a direct failure reports the upstream message and keeps later attempts usable', async () => {
+  const current = mount({ user: 'direct-fail', policy: network() });
+  try {
+    await nextTurn();
+    current.start();
+    await nextTurn();
+    current.directFinishError = new Error('语音连接已中断，请重试');
+    current.deliver(audio);
+    assert.equal(await current.finish(), '');
+    assert.equal(current.state.includes('语音连接已中断，请重试'), true);
+    assert.equal(current.events.includes('direct:dispose'), true);
+    current.directFinishError = undefined;
+    assert.equal(current.start(), true);
+    await nextTurn();
+    assert.equal(await current.finish(), 'direct transcript');
+  } finally { current.unmount(); }
+});
+
+test('a direct channel marked unavailable falls back to the relay path', async () => {
+  const current = mount({ user: 'direct-relay', policy: relay('wetype') });
+  try {
+    await nextTurn();
+    current.start();
+    await nextTurn();
+    current.deliver(audio);
+    assert.equal(await current.finish(), 'transcript');
+    assert.equal(current.events.includes('relay:stream'), true);
+    assert.deepEqual(current.events.filter((event) => Array.isArray(event) && event[0] === 'session'), [['session', 'wetype']]);
+  } finally { current.unmount(); }
+});
+
+test('switching provider after capture started keeps the buffered audio for the new attempt', async () => {
+  // First attempt warms the hint so the second one starts the microphone before
+  // the policy arrives; that is the state where a provider switch matters.
+  const warm = mount({ user: 'direct-switch', policy: network() });
+  await nextTurn();
+  warm.unmount();
+  const policy = Promise.withResolvers();
+  const current = mount({ user: 'direct-switch', policy: policy.promise });
+  try {
+    await nextTurn();
+    current.start();
+    await nextTurn();
+    assert.deepEqual(current.events, ['policy:read', 'permission', 'mic:start']);
+    current.deliver(audio);
+    policy.resolve(system);
+    await nextTurn();
+    assert.equal(current.state.includes('语音输入服务已更改，请重新录制'), true);
+    assert.deepEqual(current.events, ['policy:read', 'permission', 'mic:start', 'mic:stop']);
+    current.start();
+    await nextTurn();
+    assert.equal(await current.finish(), 'system transcript');
+    assert.equal(current.events.at(-1), 'system:start');
+  } finally { current.unmount(); }
+});
+

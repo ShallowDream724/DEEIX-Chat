@@ -5,3 +5,5 @@
 /modules/**/android/.gradle/
 /modules/**/android/build/
 /src/chat/ui/rich-reader.generated.js
+
+/src/media/direct/probe/probe-bundle.mjs

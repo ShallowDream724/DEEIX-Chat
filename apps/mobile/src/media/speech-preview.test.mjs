@@ -47,7 +47,7 @@ const mocks = {
   'expo-file-system': { File: class {}, FileMode: {}, Paths: {} },
   './attachments': { deleteCapture() {} },
   './speech-input-hint': { createSpeechInputHint: () => undefined },
-  './android-direct-capture': { androidDirectCaptureFor: () => undefined },
+  './android-direct-capture': { androidDirectCaptureFor: () => undefined, releaseWarmedDirect: () => {} },
 };
 
 globalThis.__deeixSpeechPreviewMocks = mocks;
