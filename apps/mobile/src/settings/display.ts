@@ -4,7 +4,8 @@ import { parseObject, type UserSettingsMap } from './api';
 
 export function resolveChatDisplay(appearance: string | undefined, settings: UserSettingsMap) {
   const preferences = parseObject(appearance);
-  const fontDelta = preferences.fontSize === 'small' ? -2 : preferences.fontSize === 'medium' ? 1 : preferences.fontSize === 'large' ? 2 : 0;
+  // Body text is 15px on Web, with the three non-default scales from globals.css.
+  const fontDelta = preferences.fontSize === 'small' ? -1.8 : preferences.fontSize === 'medium' ? 1.8 : preferences.fontSize === 'large' ? 3.6 : 0;
   const fontFamily = preferences.chatFont === 'mono' ? (Platform.OS === 'ios' ? 'Menlo' : 'monospace') :
     preferences.chatFont === 'songti' ? (Platform.OS === 'ios' ? 'Songti SC' : 'serif') :
     preferences.chatFont === 'heiti' ? (Platform.OS === 'ios' ? 'PingFang SC' : 'sans-serif') : undefined;

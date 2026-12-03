@@ -15,6 +15,7 @@ import { MessageTrace } from './message-trace';
 import { hasInlineTrace } from './message-trace-model';
 import type { ChatRuntime } from '../runtime/use-chat-runtime';
 import { MessageTime } from './message-time';
+import { MessageUserBubble } from './message-user-bubble';
 import type { ChatDisplay } from '../../settings/display';
 import type { ChatTheme } from './theme';
 
@@ -92,10 +93,9 @@ export const MessageRow = memo(function MessageRow({ message, actions, colors, s
         {message.attachmentsList.map((file, index) => <AttachmentCard key={file.fileID || `${file.fileName}-${index}`} file={file} session={session} colors={colors}
           previewEnabled={previewEnabled} large={mediaReply} onPress={(frame) => onFile(file, frame)} />)}
       </View>}
-      {user ? Boolean(message.content) && (
-        <View style={[styles.bubble, { backgroundColor: colors.bubble }]}>
-          <Text selectable style={[styles.userText, { color: colors.foreground, fontSize: 15 + display.fontDelta, lineHeight: 23 + display.fontDelta }]}>{message.content}</Text>
-        </View>
+      {user ? Boolean(message.content.trim()) && (
+        <MessageUserBubble content={message.content} colors={colors} session={session} display={display} previewEnabled={previewEnabled}
+          onOpenRich={onRich} onImage={onImage} onFile={onFile} attachments={message.attachmentsList} />
       ) : <>
         {hasTrace && <MessageTrace message={message} colors={colors} display={display} temporary={temporary} loaders={actions} onImage={onImage} assetAccess={{ session, previewEnabled }} />}
         {!mediaReply && <MessageMarkdown content={message.content} colors={colors} origin={session.origin} session={session} previewEnabled={previewEnabled}
@@ -206,9 +206,7 @@ function MessageEditor({ message, actions, colors, onEnd }: { message: ChatMessa
 }
 
 const styles = StyleSheet.create({
-  row: { gap: 5, marginBottom: 13, alignSelf: 'stretch' }, userRow: { alignItems: 'flex-end', marginBottom: 14 },
-  bubble: { maxWidth: '86%', borderTopLeftRadius: 16, borderTopRightRadius: 16, borderBottomLeftRadius: 16, borderBottomRightRadius: 4, paddingVertical: 9, paddingHorizontal: 13 },
-  userText: { fontSize: 15, lineHeight: 23 },
+  row: { gap: 5, marginBottom: 13, alignSelf: 'stretch' }, userRow: { alignItems: 'flex-end', gap: 8, marginBottom: 14 },
   actions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginLeft: -7, minHeight: 36 }, userActions: { justifyContent: 'flex-end', marginLeft: 0, marginRight: -7, alignSelf: 'stretch' },
   model: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 8 }, time: { fontSize: 11, fontVariant: ['tabular-nums'] },
   versions: { flexDirection: 'row', alignItems: 'center', marginLeft: 3 },

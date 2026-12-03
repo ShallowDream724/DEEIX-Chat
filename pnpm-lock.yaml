@@ -46,6 +46,9 @@ importers:
       dompurify:
         specifier: 3.4.16
         version: 3.4.16
+      entities:
+        specifier: 6.0.1
+        version: 6.0.1
       expo:
         specifier: 56.0.24
         version: 56.0.24(patch_hash=d827c36fe586ee9bf798279f1a8ccd5351307e57de6b3a9cec04c317436a7f5d)(@babel/core@7.29.16)(@expo/dom-webview@56.0.6)(react-dom@19.2.3(react@19.2.3))(react-native-webview@13.16.1(patch_hash=c8833f4800fa994af70cc09ec960ccbb8257db763a9f9d844d940871c5cc7bff)(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@7.0.2)

@@ -13,6 +13,7 @@
     "./models/capability-presets": "./src/models/capability-presets.ts",
     "./chat/tool-result-presentation": "./src/chat/tool-result-presentation.ts",
     "./chat/tool-detail-cache": "./src/chat/tool-detail-cache.ts",
+    "./chat/markdown-table-analyzer": "./src/chat/markdown-table-analyzer.ts",
     "./files/delimited-rows": "./src/files/delimited-rows.ts",
     "./type-guards": "./src/type-guards.ts",
     "./billing/*": "./src/billing/*.ts",

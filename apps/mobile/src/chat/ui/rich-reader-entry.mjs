@@ -4,7 +4,7 @@ import 'katex/dist/katex.min.css';
 import { Marked } from 'marked';
 import { UI_WIDGET_MAX_BYTES, widgetTitle } from '@deeix/core';
 import { SANDBOX_IFRAME_PERMISSIONS, sandboxDocumentHead } from '../../../../web/shared/lib/sandbox-document.ts';
-import { mathFenceLanguage, messageMathExtensions } from './message-math-tokens.ts';
+import { mathFenceLanguage, messageMathExtensions, messageMathTables } from './message-math-tokens.ts';
 
 const state = window.deeixReaderContent;
 const main = document.querySelector('main');
@@ -28,7 +28,7 @@ const markdown = new Marked({ gfm: true, renderer: {
     if (block && /<(?:!doctype\b|html\b|script\b|style\b|svg\b|[a-z][\w-]*\b[^>]*\bon\w+\s*=)/i.test(raw)) return display('html', raw, 'HTML');
     return raw;
   },
-}, extensions: messageMathExtensions((text, inline) => display('math', text, '数学公式', inline)) });
+}, extensions: messageMathExtensions((text, inline) => display('math', text, '数学公式', inline)) }, messageMathTables);
 
 main.innerHTML = DOMPurify.sanitize(markdown.parse(state.content), {
   FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'base', 'meta', 'link'],

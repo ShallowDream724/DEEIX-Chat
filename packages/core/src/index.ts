@@ -39,6 +39,7 @@ export {
 } from "./capabilities/workspace-sections.ts";
 export type { AdminSection, SettingsSection } from "./capabilities/workspace-sections.ts";
 export { ChatStreamJSON } from "./chat/stream-json.ts";
+export { normalizeUserLineBreaks } from "./chat/user-markdown.ts";
 export { CHAT_CONTENT_WIDTH_OPTIONS, DEFAULT_CHAT_CONTENT_WIDTH, isChatContentWidth, parseChatContentWidth, resolveChatContentWidthPixels } from "./chat/content-width.ts";
 export type { ChatContentWidth } from "./chat/content-width.ts";
 export { isMediaSubmitTask, resolveChatSubmitDecision } from "./chat/task.ts";

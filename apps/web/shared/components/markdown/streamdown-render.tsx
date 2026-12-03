@@ -84,7 +84,7 @@ import {
 } from "./streamdown-icons";
 import { escapeUnsupportedInlineHTMLRehypePlugin } from "./streamdown-raw-html";
 import { normalizeBareURLRehypePlugin } from "./streamdown-url-normalize";
-import { scanUIBlockFences, UI_WIDGET_FENCE_LANGUAGE, widgetKey } from "@deeix/core";
+import { normalizeUserLineBreaks, scanUIBlockFences, UI_WIDGET_FENCE_LANGUAGE, widgetKey } from "@deeix/core";
 import { UIWidgetCompletionProvider } from "./ui-blocks";
 import { UIBlockOpenProvider } from "./ui-blocks/ui-block-actions";
 import { type UIBlockStateBinding, UIBlockStateProvider, useMessageUIBlockStateBinding } from "./ui-blocks/ui-block-state";
@@ -424,34 +424,6 @@ const THINKING_STREAMDOWN_COMPONENTS = {
   h5: ThinkingHeading,
   h6: ThinkingHeading,
 } as const;
-
-const USER_BLOCK_LINE_RE = /^\s*(?:[-*+]\s|\d+[.)]\s|>|#{1,6}\s|\||```|~~~)/;
-
-// In a typed message a single Enter means a new paragraph, but Markdown folds
-// it into the previous line. Promote single line breaks between two plain
-// text lines to paragraph breaks; list items, quotes, headings, table rows and
-// fenced code keep their single newlines because there they are structural.
-function normalizeUserLineBreaks(content: string): string {
-  const lines = content.split("\n");
-  const out: string[] = [];
-  let inFence = false;
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? "";
-    out.push(line);
-    if (/^\s*(?:```|~~~)/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    const next = lines[index + 1];
-    if (inFence || next === undefined || line.trim() === "" || next.trim() === "") {
-      continue;
-    }
-    if (!USER_BLOCK_LINE_RE.test(line) && !USER_BLOCK_LINE_RE.test(next)) {
-      out.push("");
-    }
-  }
-  return out.join("\n");
-}
 
 function normalizeStreamdownContent(
   content: unknown,

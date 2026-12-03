@@ -515,14 +515,14 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
           </View>}
           <View style={active ? styles.root : styles.hiddenChat} accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}>
           <ModelPopoverHost>
-            <ChatHeader key={scope} colors={colors} title={chatTitle} tablet={tablet} temporary={temporary}
+            <ChatHeader key={`header-${scope}`} colors={colors} title={chatTitle} tablet={tablet} temporary={temporary}
               canToggleTemporary={showToggle} readAloud={audio.autoRead}
               rename={active && conversation && !temporary ? { id: conversation.publicID, title: conversation.title, save: runtime.renameConversation, refresh: runtime.refreshConversation } : undefined}
               onSidebar={() => { Keyboard.dismiss(); sidebarOpen(); }} onNew={() => newChat(false, project)}
               onConversationMenu={conversation && !temporary ? (getAnchor) => { Keyboard.dismiss(); setPopup({ kind: 'conversation-menu', stage: 'menu', getAnchor }); } : undefined}
               onShareMenu={conversation || canScreenshot ? (getAnchor) => { Keyboard.dismiss(); setPopup({ kind: 'conversation-menu', stage: 'transfer', getAnchor }); } : undefined}
               onTemporary={() => newChat(!temporary)} onReadAloud={audio.toggleAutoRead} />
-            <ChatTimeline key={scope} active={active} messages={messages} stream={stream} environment={environment} hasEarlier={runtime.hasEarlier} loadingEarlier={runtime.loadingEarlier} loadEarlier={runtime.loadEarlier}
+            <ChatTimeline key={`timeline-${scope}`} active={active} messages={messages} stream={stream} environment={environment} hasEarlier={runtime.hasEarlier} loadingEarlier={runtime.loadingEarlier} loadEarlier={runtime.loadEarlier}
               loading={runtime.loading} busy={busy} speakingID={audio.speakingID} editID={editID} list={list} selected={screenshotSelected} onToggle={toggleScreenshot} />
             {error && <View style={[styles.error, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <View style={styles.errorBody}>
