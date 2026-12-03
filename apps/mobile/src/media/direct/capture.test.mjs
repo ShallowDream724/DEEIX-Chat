@@ -3,14 +3,14 @@ import test from 'node:test';
 import { codec, createDirectCapture, fixture, pcm, refuse, storage, succeed, transport } from './capture-fixture.mjs';
 
 // These tests exercise an ongoing recording. Cold start is checked independently
-// in encoder-start.acceptance.mjs, starting with no encoder owner.
+// in encoder-start.test.mjs, starting with no encoder owner.
 async function recordingFixture(script) {
   const f = fixture(script);
   await codec.open(f.options.sessionID);
   return f;
 }
 
-test('the offline codec enforces Android session ownership before open and after finish', async () => {
+test('the fixture mirrors Android session ownership', async () => {
   fixture([]);
   const samples = Uint8Array.of(1, 0);
   assert.equal(await codec.encode('current', samples), null);

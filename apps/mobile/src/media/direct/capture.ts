@@ -103,11 +103,29 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     return transport;
   };
 
+  let abandoned = false;
+  const closeCodec = () => { void codec.close(options.sessionID).catch(() => {}); };
+  const onAbort = () => { abandoned = true; closeCodec(); };
+  options.signal.addEventListener('abort', onAbort, { once: true });
+  const codecOpen = codec.open(options.sessionID).then(() => {
+    if (abandoned || options.signal.aborted) closeCodec();
+  }, () => { throw new Error('设备编码器不可用，请重试'); });
+  const transportOpen = open().then((value) => {
+    if (abandoned || options.signal.aborted) value.close();
+    return value;
+  }, (cause) => { throw mapHandshakeError(cause, options.signal); });
   let transport: DirectTransport;
   try {
-    transport = await open();
+    if (options.signal.aborted) onAbort();
+    [transport] = await Promise.all([transportOpen, codecOpen]);
+    if (options.signal.aborted) throw new Error('录音已取消');
   } catch (cause) {
-    throw mapHandshakeError(cause, options.signal);
+    abandoned = true;
+    closeCodec();
+    void transportOpen.then((value) => value.close(), () => {});
+    throw cause;
+  } finally {
+    options.signal.removeEventListener('abort', onAbort);
   }
 
   const readyTimer = setTimeout(() => {
