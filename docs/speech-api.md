@@ -8,7 +8,7 @@
 
 - `selected_input_provider`：管理员统一选择的 `browser`、`doubao-ime`、`wetype` 或 `deepseek`，默认 `browser`。
 - `max_recording_duration_ms`：当前所选渠道的有效单段录音上限，浏览器识别也使用此值。
-- `asr[]`：`id,name,streaming,formats,sample_rate,max_duration_ms,max_bytes`。仅返回当前所选渠道可用的能力；浏览器识别由端侧执行。
+- `asr[]`：`id,name,streaming,formats,sample_rate,max_duration_ms,max_bytes`。仅返回当前所选渠道可用的能力；浏览器识别由端侧执行。启用 Android 直连时，`wetype` 与 `doubao-ime` 的条目额外带 `android_transport:"direct"`。
 - `selected_tts_provider`：管理员选择的朗读渠道，支持 `deepseek`、`mimo` 和 `fish-audio`，升级保留原选择。
 - `auto_read_replies_default`：用户自动朗读偏好为 `inherit` 时生效的站点默认值。实际播放还要求当前渠道可用。
 - `tts[]`：仅返回当前已启用且配置有效的朗读渠道，字段包含 `id,name,streaming,formats,voices:[{id,name}],default_voice,max_weighted_characters,max_text_bytes`；支持速度与风格的渠道另提供 `speeds:[{id,name}],default_speed,supports_style,default_style,max_style_characters`。
@@ -39,6 +39,21 @@
 WS 输入队列 32 包、服务层转交队列 16 包、微信上传 batch 最多六个 Opus 帧。WS 输入队列满时暂停读取，最多等一秒以接纳当前帧，仍无法入队时返回 `speech.backpressure`。每用户及全站并发有上限，未连接票据到期释放预留；取消、服务关闭、超限和断线均关闭上游连接。流式 ASR 不留完整录音副本，所有 ASR 均不持久化输入音频。DeepSeek 接收完整上传，但 multipart 通过 header、原音频与 footer 的 `MultiReader` 保持 Content-Length，不再复制一份整段音频；3.84 MB 离线基准的附加分配约 38 KB/op，该数字不是进程 RSS 峰值。
 
 移动端同样读取站点选定的输入渠道。选用 `browser` 时，应用在设备上启动系统语音识别，使用当前设备语言，具体可用性由设备所装的识别服务决定。已知使用云端渠道时，移动端在确认最新站点配置和建立会话期间先用原生麦克风采集，并将开头音频暂存在有界内存中。DeepSeek 路径将麦克风 PCM 分块写成 16 kHz 单声道 WAV，上传结束或取消后清理临时文件。Android 的流式转发使用设备 Opus 编码器，按每 20 ms 一包的节奏向 DEEIX 逐包发送，启动期间暂存的音频和编码器尾包沿用同一节奏。WebSocket 只携带短效会话票据。松开即停麦并等待已采集的音频转写，定稿后发送文字。上滑取消或应用进入后台会停止采集并回收会话。
+
+## Android 直连
+
+管理员开启 `android_direct` 且当前渠道为 `doubao-ime` 或 `wetype` 时，能力响应把该渠道标为 `android_transport:"direct"`。Android 随后**不创建本站 ASR 会话、不上传音频**，直接连供应商的输入法在线接入：
+
+- 地址与鉴权：微信为 `wss://wetype.weixin.qq.com/`，子协议 `wxws_pb`，secp128r1 ECDH 协商后 AES-256-ECB 加密；豆包为 `wss://frontier-audio-ime-ws.doubao.com/ocean/api/v1/ws`，`device_id` 由 `log-klink.zijieapi.com` 的设备注册换取。两者均为输入法私有协议，上游未公开文档。
+- 音频格式：16 kHz 单声道 20 ms 裸 Opus 包，与转发路径相同，设备侧复用同一编码器。
+- 输入结束：微信发送 `is_end` 批次后最多 8 次、间隔 250 ms 的 `polished` 轮询；豆包发送 `FinishSession` 并等待 `SessionFinished`。
+- 定稿事件：微信优先采用结束后的 `polished` 纠错，无纠错保留最新普通文本；豆包以 `SessionFinished` 为终态。中间累计快照只替换本段显示。
+
+直连分支在建立连接前就选定，不会先开本站会话再换地址。设备身份（豆包 `device_id`、微信 UIN）按「账号+站点+渠道」保存在本机安全存储，DEEIX 不下发。站点登录令牌只发给 DEEIX。
+
+上游拒绝、握手超时或连接中断时明确报错并保留草稿，**不静默改走转发**；用户刚录下的音频始终只走一条路径。管理员关闭开关或切换渠道只影响下一段录音，正在进行的这一段按开始时的选择完成。选择 `android_transport` 后客户端再次解析渠道，若与已开始的采音方式不一致则报 `speech.input_provider_changed` 并要求重新录制。
+
+直连期间服务端不经手，`CreateSession` 的预留与实际毫秒结算都不发生。因此开启 `charge_asr` 时能力响应不再下发 `android_transport`，以保证站内账本完整；关闭收费即可用直连（见[语音设置](speech-settings.md)）。旧客户端与 Web 忽略新增字段，继续走转发。
 
 ## 朗读与复用
 

@@ -1,0 +1,153 @@
+# Android 语音直连：验收文档
+
+对应[交接文档](mobile-speech-direct-handoff.md)。交付方曾在 Node 探针中收到两个渠道的识别文字。App、Web 和并发行为的后续复核以[接收记录](mobile-speech-direct-open-decisions.md#acceptance-results)为准。下表记录交付当时的证据。
+
+先读[第 6 节 已知未验](#6-已知未验的部分)，避免把未覆盖项当成已通过。
+
+## 1. 验收结论汇总
+
+| 编号 | 检查项 | 结果 | 方式 |
+| --- | --- | --- | --- |
+| V1 | 微信直连真实转写 | **通过** | 自动化探针，真实上游 |
+| V2 | 豆包直连真实转写 | **通过** | 自动化探针，真实上游 |
+| V3 | 直连不经 DEEIX（零会话/零上传） | **通过** | 单元测试断言 |
+| V4 | 密码学与协议字节正确 | **通过** | 对 Node/Go 逐字节比对 |
+| V5 | Web 与 DeepSeek 路径未回归 | **通过** | Web 语音测试 89 项 |
+| V6 | 能力字段下发与计费互斥 | **通过** | 后端测试 + 本地实例实测 |
+| V7 | 管理开关生效 | **通过** | 本地实例实测 |
+| V8 | APK 构建与启动 | **通过** | 已装模拟器，登录到聊天页 |
+| V9 | 连接复用命中与失效重连 | **通过** | `reuse.test.mjs` 6 项 + 真上游连录两次 |
+| V10 | 判拒三条件与节流 | **通过** | `identity.test.mjs`、`replay.test.mjs` |
+| V11 | 重放不重复、只清本段预览 | **通过** | `replay.test.mjs` |
+| A1 | 模拟器内长按录音完整出字 | **未通过验证** | 手势注入不可靠，见 6.1 |
+| A2 | 五用户并发 | 受控识别服务两轮通过，真实上游并发待验 | 三个 Android 聊天输入实例和两个 Web 会话 |
+| A3 | 真机录音路由与体感耗时 | 待验 | 需真机与耳机 |
+
+## 2. 你只需要验这几件事
+
+按重要性排序。前两项是交接文档的硬性完成标准。
+
+### A. 五个账号并发转写（交接文档第 4 节第一行）
+
+五个人在同一时段各自按住说话，每人读一句独特的普通话短句。可用三台 Android 加两个 Web 会话，原生和 Web 各占一部分，然后换到另一个渠道复测一次。
+
+预期：五人都拿到自己的完整文字，开头结尾清晰可辨，原有草稿没丢，没有串号或重复发送。
+
+### B. 音频路径（交接文档第 4 节第二行）
+
+在测试实例上同时保留后端访问记录。Android 直连录音期间，DEEIX 侧应为：**零次 ASR 会话创建、零次录音上传、零个 Android ASR 音频帧**；Web 会话照常出现本站转发记录。
+
+这一项是「直连真的直连」的唯一硬证据，自动化只能证明代码没调用，只有抓真实请求才能证明。
+
+### C. 失败与恢复（交接文档第 4 节第三行）
+
+按下后极短说一句就松手；再测上滑取消；再测断网、拒绝麦克风、切后台回来。
+
+预期：快速松手能转写已录部分；取消不出字；失败有明确提示且下次可重录；**这些录音都没有被改发到 DEEIX**。
+
+### D. 录音设备与体感（交接文档第 4 节第四行）
+
+至少一台手机，分别用内置麦克风和可用耳机。分开记录「按下到首个本机音频帧」「上游就绪」「松手到定稿」三个耗时。
+
+### E. 管理开关
+
+在「管理 → 语音」把 `android_direct` 打开，重启 App 后录音走直连；关掉后再录，应回到原生转发。开关只对下一段录音生效，正在录的那一段不受影响。
+
+### F. 计费互斥
+
+开启 `charge_asr` 后，能力响应不再下发直连标记，App 回落转发。关掉即恢复直连。
+
+### G. 复用与重放
+
+**复用**：连续说两段，第二段应在按下时立刻进入录音态（没有握手等待）。隔两分钟再说一段，应照常走冷启动但同样出字。
+
+**重放**：让上游拒识本机设备（清掉 `deeix.mobile.speech-identity.*` 后连续快速触发，或在后台清空设备白名单）。预期提示「已更换设备，请再说一次」，且**这一段已说的话仍在**，只重放不重说；草稿里更早的听写不动，也没有重复文字。一小时内再被拒，提示换成「请稍后再说一次」，不重放。
+
+两项都可先看 `node --test apps/mobile/src/media/direct/reuse.test.mjs apps/mobile/src/media/direct/replay.test.mjs` 的自动化结论，真机再各做一次。
+
+## 3. 自动化怎么跑
+
+```sh
+node --test "apps/mobile/src/**/*.test.mjs"
+corepack pnpm --filter @deeix/mobile check
+node --test apps/web/scripts/test-speech-input.mjs
+cd backend && go test ./internal/application/speech ./internal/transport/http/speech ./internal/app
+cd backend && go test -race ./internal/application/speech ./internal/transport/http/speech ./internal/app
+```
+
+当前全绿：移动端 123 项、Web 语音 89 项、后端三包（含 `-race`）。
+
+连真实上游的探针在 `apps/mobile/src/media/direct/probe/`。跑之前需要 `Temp/probe16k.pcm`（16 kHz 单声道原始 PCM，约 3.8 秒普通话）。`probe-transcribe.mjs` 测微信，会连录两次以覆盖复用；`probe-doubao.mjs` 测豆包。两者都打印最终文字，直接连厂商、不经过 DEEIX。
+
+复用的实测基线：冷启动握手 626 ms，复用后 `ready` 为 0 ms，两次文字一致。豆包 ready 697 ms、定稿 864 ms，三次中间快照收敛到最后一句。
+
+## 4. 达成情况逐条对照
+
+| 交接文档要求 | 状态 |
+| --- | --- |
+| Android 选 `wetype`/`doubao-ime` 时直连，用户无需装输入法 | 已实现；不需要装输入法 |
+| Web 与 DeepSeek 继续走现有链路 | 未改动 |
+| 保留统一选渠道、单次时限、草稿与文字发送 | 未改动 |
+| 原生麦克风路由沿用现有策略 | 未改动 |
+| 直连期间零会话、零上传、零音频帧 | 测试断言通过，待真机抓包复核（B） |
+| 分支在开会话前选定，不先开响应再换地址 | 已实现，见 `selectInput` |
+| 授权若需 DEEIX 用独立无音频请求 | 不需要：设备身份存本机，登录令牌不出 DEEIX |
+| 上游失败明确报错、保留草稿、不静默改发 | 已实现并测试 |
+| 管理员可关闭，只对下一段生效 | 已实现 |
+| 录音上限取站点与上游较小值 | 站点上限生效，厂商无已知硬上限 |
+| 空音频、空定稿、上游报错可区分 | 已区分 |
+| 取消/切会话/切账号/切后台终止上游并释放 | 已实现，`dispose` 可重复调用 |
+| 迟到结果不写新会话 | 每段尝试独立连接与缓冲 |
+| 日志只含阶段/耗时/随机号/脱敏错误码 | 协议层不打印音频、文字、令牌 |
+| 中间结果替换本段、最终只提交一次 | 已实现，`finish()` 是唯一提交点 |
+| 五个账号并发、路径、失败、体感 | 待验（2.A–2.D） |
+
+## 5. 关键实现位置
+
+- 协议与密码学：`apps/mobile/src/media/direct/{bytes,proto,snappy,aes,curve,wetype-keys}.ts`，MD5/SHA-256 内嵌于 `wetype.ts`。
+- 渠道状态机：`direct/wetype.ts`、`direct/doubao.ts`。
+- 录音适配（重采样、Opus、背压、限长、回收、判拒重放）：`direct/capture.ts`。
+- 设备身份持久化与替换节流：`direct/identity.ts`；判拒条件与文案：`direct/rejection.ts`。
+- 空闲连接池：`direct/warm-pool.ts`，出口在 `media/android-direct-capture.ts` 的 `releaseWarmedDirect`。
+- 路由：`apps/mobile/src/media/useVoiceComposer.ts` 的 `selectInput` 与 direct 分支。
+- 服务端：`domain/speech/types.go` 的 `AndroidTransport`，`application/speech/service.go` 的下发与互斥，`settings/registry_speech.go` 的 `android_direct`。
+- 文档：[speech-api.md](speech-api.md#android-直连)、[speech-settings.md](speech-settings.md)、[apps/mobile/README.md](../apps/mobile/README.md)。
+
+## 6. 已知未验的部分
+
+### 6.1 模拟器里的长按手势
+
+APK 已安装并登录成功，模拟器可进入「按住说话」模式。交付时和后续复验都未在该 APK 取得完整的麦克风录音与回填记录。Node 探针不经过原生手势、麦克风和编码器；模拟器断线的原因以及真机表现尚未确认。
+
+若要用模拟器自测，建议改用 debug 包并打开 Metro，触摸注入会更容易观察。
+
+### 6.2 五用户并发
+
+本地并发核验使用五个独立测试身份，设备麦克风和厂商识别均以可控输入替代。使用五个实际账号走真实上游属于另一项验收。
+
+### 6.3 真机路由与耗时
+
+有线/USB/蓝牙耳机的实际选择、按下到首帧与松手到定稿的耗时，只能在真机上量。
+
+### 6.4 长录音与弱网
+
+接近 120 秒的录音、明显弱网下的背压表现没有实测。代码上缓冲上限为连接就绪前 20 秒 PCM、编码队列 24 帧，超限报错而不静默丢音。
+
+### 6.5 上游拒绝后的换绑
+
+已实现「换设备 + 重放」，但只在 Node 侧的假上游与两个真上游上验证过协议与顺序；真机触发一次真实拒识尚未做过（见 2.G）。节流窗口内重复被拒只提示稍后再说。
+
+### 6.6 Windows 上的既有失败
+
+`backend/internal/infra/config` 的 `local_test.go` 在 Windows 因文件权限不是 POSIX 0600 失败，与本次改动无关（该文件未改）。
+
+## 7. 上游事实备忘
+
+两家都是输入法私有协议，上游无公开文档。以下是从真实上游探测并与服务端 Go 适配器逐字节核对后确认的：
+
+- 微信：`wss://wetype.weixin.qq.com/`，`wxws_pb` 子协议，secp128r1 ECDH，**AES-256-ECB**（不是 CBC），Snappy，首包 `#!OPUS_RAW_V1` + `2,1,0`，每批最多 6 个长度前缀 Opus 帧，定稿优先 `polished` 纠错。
+- 豆包：先注册取 `device_id`，再连 `frontier-audio-ime-ws.doubao.com`，需 `Proto-Version: v2` 与 `X-Custom-Keepalive`，首包 `StartTask` 会先回一次可忽略的 `StartTaskExpected`，音频首帧 `kind=1` 其余 `kind=3`，结束发 `FinishSession`。
+
+排查时的两个坑：Node 内置 WebSocket 会**静默丢弃**构造函数的 headers（`ws` 不会），protobuf 帧必须以独立 `ArrayBuffer` 发送否则被当文本帧。
+
+协议若变更，改动集中在 `direct/` 下的两个状态机与 `wetype-compat.test.mjs`。
