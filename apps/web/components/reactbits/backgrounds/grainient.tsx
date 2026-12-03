@@ -164,15 +164,18 @@ const Grainient: React.FC<GrainientProps> = ({
     const container = containerRef.current;
     if (!container) return;
 
-    const renderer = new Renderer({
-      webgl: 2,
-      alpha: true,
-      antialias: false,
-      dpr: Math.min(window.devicePixelRatio || 1, 2),
-    });
+    const canvas = document.createElement("canvas");
+    const attributes = { alpha: true, antialias: false };
+    let renderer: Renderer;
+    try {
+      // The shaders require WebGL 2. Keep the parent gradient if the browser blocks it.
+      if (!canvas.getContext("webgl2", attributes)) return;
+      renderer = new Renderer({ canvas, webgl: 2, ...attributes, dpr: Math.min(window.devicePixelRatio || 1, 2) });
+    } catch {
+      return;
+    }
 
     const gl = renderer.gl;
-    const canvas = gl.canvas as HTMLCanvasElement;
     canvas.style.width = "100%";
     canvas.style.height = "100%";
     canvas.style.display = "block";
@@ -289,6 +292,7 @@ const Grainient: React.FC<GrainientProps> = ({
       contextRef.current = null;
       geometry.remove();
       program.remove();
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
       try {
         container.removeChild(canvas);
       } catch {
