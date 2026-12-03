@@ -1,4 +1,5 @@
 import { requestRecordingPermissionsAsync, useAudioStream, type AudioStreamBuffer } from 'expo-audio';
+import { randomUUID } from 'expo-crypto';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Animated, AppState, Platform } from 'react-native';
 import { createReadStore, sessionReadStore } from '../session/session-read-cache';
@@ -305,7 +306,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
           if (!userID) throw new Error('语音服务暂不可用，请重试');
           warmOwner = current;
           capture = await route.createCapture({
-            sessionID: crypto.randomUUID(), duration, signal, origin, userID,
+            sessionID: randomUUID(), duration, signal, origin, userID,
             fail: reportError,
             onSnapshot: reportSnapshot,
           });

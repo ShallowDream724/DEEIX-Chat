@@ -1,5 +1,6 @@
 import { requireOptionalNativeModule } from 'expo';
 import type { AudioStreamBuffer } from 'expo-audio';
+import { getRandomValues } from 'expo-crypto';
 import { Platform } from 'react-native';
 import { resampleToMono16k } from '../pcm';
 import { createDoubaoTransport } from './doubao';
@@ -77,7 +78,8 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   if (!codec) throw new Error('此设备无法使用站点选用的语音直连服务');
 
   const identity = withCache(directIdentityStore(options));
-  const shared: DirectOptions = { sessionID: options.sessionID, signal: options.signal, randomBytes, scope: `${options.provider}|${options.origin}|${options.userID}` };
+  const startupController = new AbortController();
+  const shared: DirectOptions = { sessionID: options.sessionID, signal: startupController.signal, randomBytes, scope: `${options.provider}|${options.origin}|${options.userID}` };
 
   let closed = false;
   let ready = false;
@@ -106,7 +108,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
 
   let abandoned = false;
   const closeCodec = () => { void codec.close(options.sessionID).catch(() => {}); };
-  const onAbort = () => { abandoned = true; closeCodec(); };
+  const onAbort = () => { abandoned = true; startupController.abort(); closeCodec(); };
   options.signal.addEventListener('abort', onAbort, { once: true });
   const codecOpen = codec.open(options.sessionID).then(() => {
     if (abandoned || options.signal.aborted) closeCodec();
@@ -122,30 +124,26 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     if (abandoned || options.signal.aborted) value.close();
     return value;
   }, (cause) => { throw mapHandshakeError(cause, options.signal); });
+  let readyTimer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    readyTimer = setTimeout(() => reject(new Error('连接语音服务超时，请重试')), READY_TIMEOUT_MS);
+  });
   let transport: DirectTransport;
   try {
     if (options.signal.aborted) onAbort();
-    [transport] = await Promise.all([transportOpen, codecOpen]);
+    [transport] = await Promise.race([Promise.all([transportOpen, codecOpen]), timeout]);
     if (options.signal.aborted) throw new Error('录音已取消');
   } catch (cause) {
     abandoned = true;
+    startupController.abort();
     closeCodec();
     void transportOpen.then((value) => value.close(), () => {});
     throw cause;
   } finally {
-    options.signal.removeEventListener('abort', onAbort);
+    clearTimeout(readyTimer!);
+    if (abandoned) options.signal.removeEventListener('abort', onAbort);
   }
-
-  const readyTimer = setTimeout(() => {
-    if (ready || disposed) return;
-    disposed = true;
-    void codec.close(options.sessionID).catch(() => {});
-    options.fail(new Error('连接语音服务超时，请重试'));
-  }, READY_TIMEOUT_MS);
-  if (!disposed) {
-    clearTimeout(readyTimer);
-    ready = true;
-  }
+  ready = true;
 
   const enqueue = (frame: Uint8Array) => {
     if (queue.length >= MAX_QUEUED_FRAMES) {
@@ -194,6 +192,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   const failCapture = (cause: unknown) => {
     if (disposed) return;
     disposed = true;
+    options.signal.removeEventListener('abort', onAbort);
     clearTimeout(readyTimer);
     transport.close();
     void codec.close(options.sessionID).catch(() => {});
@@ -258,6 +257,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
       } finally {
         closed = true;
         disposed = true;
+        options.signal.removeEventListener('abort', onAbort);
         transport.close();
         void codec.close(options.sessionID).catch(() => {});
       }
@@ -265,6 +265,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      options.signal.removeEventListener('abort', onAbort);
       clearTimeout(readyTimer);
       transport.close();
       pendingPCM.length = 0;
@@ -298,11 +299,5 @@ function withCache(store: ReturnType<typeof createDirectIdentityStore>): DirectI
 }
 
 function randomBytes(length: number) {
-  const bytes = new Uint8Array(length);
-  // expo-crypto is unavailable in this module's tests, and Math.random is not
-  // sufficient for the ECDH scalar, so prefer the platform CSPRNG.
-  const source = globalThis.crypto;
-  if (source?.getRandomValues) return source.getRandomValues(bytes);
-  for (let index = 0; index < length; index++) bytes[index] = Math.floor(Math.random() * 256);
-  return bytes;
+  return getRandomValues(new Uint8Array(length));
 }

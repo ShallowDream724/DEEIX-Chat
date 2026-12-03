@@ -100,6 +100,7 @@ class AnimatedValue {
 
 const icons = 'ArrowUp BookOpen CirclePlus FileText Images Paperclip Square Sparkles Wrench X Brain Check ChevronLeft ChevronRight CircleDollarSign Cpu FileSearch Globe ImageIcon Link2 TicketSlash List Mic Minus Pin Plus Search SlidersHorizontal Terminal Video Volume2 Pencil Clapperboard GitFork HatGlasses PanelLeft Repeat2 Trash2 WandSparkles'.split(' ');
 const mocks = {
+  'expo-crypto': { randomUUID: () => '00000000-0000-4000-8000-000000000001' },
   react: React,
   'react/jsx-runtime': { Fragment, jsx, jsxs },
   'react-native': {

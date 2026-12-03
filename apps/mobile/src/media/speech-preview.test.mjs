@@ -59,6 +59,7 @@ const recognizer = {
 };
 
 const mocks = {
+  'expo-crypto': { randomUUID: () => '00000000-0000-4000-8000-000000000001' },
   react: {
     useState(value) { return [typeof value === 'function' ? value() : value, (next) => fixture.updates.push(next)]; },
     useRef: (current) => ({ current }),

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomFillSync } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
@@ -29,6 +29,7 @@ const mocks = {
   'expo-crypto': {
     CryptoDigestAlgorithm: { SHA256: 'sha256' },
     digestStringAsync: async (algorithm, value) => createHash(algorithm).update(value).digest('hex'),
+    getRandomValues: randomFillSync,
   },
   'expo-secure-store': {
     WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'unlocked',

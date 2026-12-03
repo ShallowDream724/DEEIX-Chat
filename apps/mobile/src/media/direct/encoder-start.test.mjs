@@ -42,3 +42,19 @@ test('encoder startup failures have their own error', async () => {
   try { await assert.rejects(createDirectCapture(f.options), /设备编码器不可用/); }
   finally { codec.open = original; }
 });
+
+test('a stalled handshake times out and closes a late transport', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const gate = Promise.withResolvers();
+  const behavior = async () => 'offline';
+  behavior.handshake = async () => { await gate.promise; };
+  const f = fixture([behavior]);
+  const opening = createDirectCapture(f.options);
+  const result = assert.rejects(opening, /连接语音服务超时/);
+  t.mock.timers.tick(15_000);
+  await result;
+  assert.equal(codec.activeID, null);
+  gate.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.made[0].closed, true);
+});

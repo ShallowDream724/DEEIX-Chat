@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
@@ -54,6 +54,7 @@ const mocks = {
     CryptoDigestAlgorithm: { SHA256: 'sha256' },
     digestStringAsync: async (algorithm, value) => createHash(algorithm).update(value).digest('hex'),
     getRandomValues: (bytes) => globalThis.crypto.getRandomValues(bytes),
+    randomUUID,
   },
   'expo-secure-store': {
     WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'unlocked',
@@ -195,6 +196,22 @@ function mount({ origin = 'https://speech.test', user = 'alice', policy = new Pr
     clearSessionReads(session);
   } });
 }
+
+test('direct recording gets its session ID without global crypto', async () => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: undefined });
+  const current = mount({ user: 'no-global-crypto', policy: network() });
+  try {
+    await nextTurn();
+    assert.equal(current.start(), true);
+    await nextTurn();
+    assert.match(current.direct?.sessionID ?? '', /^[\da-f]{8}-[\da-f-]{27}$/i);
+  } finally {
+    current.unmount();
+    if (saved) Object.defineProperty(globalThis, 'crypto', saved);
+    else delete globalThis.crypto;
+  }
+});
 
 test('restored hint retains a quick release before native readiness and awaits current policy and session', async () => {
   const first = mount({ policy: relay('old') });

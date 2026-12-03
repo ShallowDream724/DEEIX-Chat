@@ -41,8 +41,6 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
   let lastSnapshot = '';
   let settled: ((outcome: Outcome) => void) | undefined;
   const final = new Promise<Outcome>((resolve) => { settled = resolve; });
-  let reportReadFailure: ((error: Error) => void) | undefined;
-  const readFailure = new Promise<Error>((resolve) => { reportReadFailure = resolve; });
 
   // Sentence buffers stay separate so a later correction only replaces its own
   // sentence; the aggregate is recomputed on demand.
@@ -62,7 +60,6 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
     if (!live) return;
     live = false;
     settled?.(outcome);
-    if ('error' in outcome) reportReadFailure?.(outcome.error);
   };
 
   // Consumes both control events and audio frames until a terminal event.
@@ -161,7 +158,6 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
   };
 
   try {
-    void receive().catch((error: Error) => finishRead({ error }));
     // All gateway frames are protobuf. The first message primes the task slot
     // and is answered with StartTaskExpected, which is expected and ignored.
     await send(socket, frame(sessionID, 'StartTask', {}));
@@ -169,6 +165,7 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
     await send(socket, sessionFrame(sessionID, sessionPayload(deviceID)));
     await expect('SessionStarted');
     started = Date.now();
+    void receive().catch((error: Error) => finishRead({ error }));
   } catch (error) {
     close();
     throw error;
@@ -184,9 +181,7 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
 
   async function expect(event: string) {
     for (let attempt = 0; attempt < 16; attempt++) {
-      // A failure received by the background reader also ends the handshake.
-      const inbound = await Promise.race([socket.receive(READ_TIMEOUT_MS), readFailure]);
-      if (inbound instanceof Error) throw inbound;
+      const inbound = await socket.receive(READ_TIMEOUT_MS);
       if (inbound.binary) {
         const f = parseProto(inbound.bytes);
         const name = new TextDecoder().decode(fieldData(f, 4));
