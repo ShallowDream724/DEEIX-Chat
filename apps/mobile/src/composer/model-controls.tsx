@@ -1,7 +1,7 @@
 import { compactModelLabels } from "@deeix/core";
 import {
   Brain, Check, ChevronLeft, ChevronRight, CircleDollarSign, Cpu, FileSearch, Globe, ImageIcon, Link2, TicketSlash,
-  List, Minus, Pin, Plus, Search, SlidersHorizontal, Terminal, Video, Volume2, Wrench,
+  List, Mic, Minus, Pin, Plus, Search, SlidersHorizontal, Terminal, Video, Volume2, Wrench,
 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -20,6 +20,7 @@ import {
   toolEnabled, validControlNumber, type ComposerTool, type ModelControl,
 } from "./composer-model";
 import type { ComposerPalette as Palette } from "./composer-theme";
+import { DictationBar, type ModelDictation } from "./dictation-bar";
 
 export type PinPreferences = Record<string, "toolbar" | "menu">;
 export type ModelPanel = { kind: "overview" | "models" | "groups" | "params" | "advanced" } | { kind: "group" | "control"; id: string } | { kind: "price"; id: string; group?: string } | null;
@@ -36,6 +37,7 @@ interface Props {
   origin: string;
   session?: MobileSession;
   billingEnabled: boolean;
+  dictation?: ModelDictation;
   onPanel: (panel: ModelPanel) => void;
   onSelect: (id: string) => void;
   onControl: (id: string, value: ControlValue | null) => void;
@@ -77,7 +79,7 @@ interface Parameter {
   tool?: ComposerTool;
 }
 
-export function ModelControls({ model, models, recent, pins, selections, tools, options, panel, palette, origin, session, billingEnabled, onPanel, onSelect, onControl, onTool, onPin, onOptions }: Props) {
+export function ModelControls({ model, models, recent, pins, selections, tools, options, panel, palette, origin, session, billingEnabled, dictation, onPanel, onSelect, onControl, onTool, onPin, onOptions }: Props) {
   const { width, fontScale } = useWindowDimensions();
   const shortNames = useMemo(() => {
     const labels = compactModelLabels(models.map((entry) => ({ id: entry.platformModelName, name: modelDisplayName(entry) })));
@@ -127,6 +129,7 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
     }
   };
   const close = () => onPanel(null);
+  const dictating = Boolean(dictation?.active);
   const pillStyle = { borderColor: palette.line, backgroundColor: palette.surface };
   const browsingModels = panel?.kind === "models" || panel?.kind === "groups" || panel?.kind === "group" || panel?.kind === "price";
   const panelWidth = browsingModels ? 360 : 288;
@@ -173,29 +176,47 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
   return (
     <View style={styles.container}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always"
+        pointerEvents={dictating ? "none" : "auto"} scrollEnabled={!dictating} accessibilityElementsHidden={dictating}
+        importantForAccessibility={dictating ? "no-hide-descendants" : "auto"} style={dictating && styles.hiddenStrip}
         onScrollBeginDrag={() => { setTooltip(false); if (panel) close(); }} contentContainerStyle={styles.strip}>
-        <Pressable ref={modelButton} collapsable={false} accessibilityRole="button" accessibilityLabel={effort !== null && reasoning ? `${title}，推理强度${controlValueLabel(reasoning, effort)}` : title}
-          accessibilityState={{ expanded: panel !== null }}
-          onPress={() => {
-            if (tooltip) { setTooltip(false); return; }
-            anchorRef.current = modelButton.current;
-            onPanel(panel ? null : { kind: model ? "overview" : "models" });
-          }}
-          onLongPress={canShowTooltip ? () => {
-            setTooltip(true);
-            if (tooltipTimeout.current) clearTimeout(tooltipTimeout.current);
-            tooltipTimeout.current = setTimeout(() => setTooltip(false), 3200);
-          } : undefined}
-          style={({ pressed }) => [styles.pill, pillStyle, styles.modelPill, { maxWidth: Math.min(width - 32, 220), backgroundColor: palette.chip }, pressed && styles.pressed]}>
-          <ModelMark icon={mark} origin={origin} color={palette.ink} />
-          <View style={styles.modelLabel} onLayout={(event) => setLabelWidth(event.nativeEvent.layout.width)}>
-            <Text numberOfLines={1} style={[styles.chipText, { color: palette.ink }]}>{shortName}</Text>
-            <View key={`${shortName}:${fontScale}`} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.measure}>
-              <Text style={styles.chipText} onTextLayout={(event) => setRequiredWidth(event.nativeEvent.lines[0]?.width ?? 0)}>{shortName}</Text>
+        <View style={[styles.leadingControls, { maxWidth: width - 32 }]}>
+          <Pressable ref={modelButton} collapsable={false} accessibilityRole="button" accessibilityLabel={effort !== null && reasoning ? `${title}，推理强度${controlValueLabel(reasoning, effort)}` : title}
+            accessibilityState={{ expanded: panel !== null }}
+            onPress={() => {
+              if (tooltip) { setTooltip(false); return; }
+              anchorRef.current = modelButton.current;
+              onPanel(panel ? null : { kind: model ? "overview" : "models" });
+            }}
+            onLongPress={canShowTooltip ? () => {
+              setTooltip(true);
+              if (tooltipTimeout.current) clearTimeout(tooltipTimeout.current);
+              tooltipTimeout.current = setTimeout(() => setTooltip(false), 3200);
+            } : undefined}
+            style={({ pressed }) => [styles.pill, pillStyle, styles.modelPill, { backgroundColor: palette.chip }, pressed && styles.pressed]}>
+            <ModelMark icon={mark} origin={origin} color={palette.ink} />
+            <View style={styles.modelLabel} onLayout={(event) => setLabelWidth(event.nativeEvent.layout.width)}>
+              <Text numberOfLines={1} style={[styles.chipText, { color: palette.ink }]}>{shortName}</Text>
+              <View key={`${shortName}:${fontScale}`} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.measure}>
+                <Text style={styles.chipText} onTextLayout={(event) => setRequiredWidth(event.nativeEvent.lines[0]?.width ?? 0)}>{shortName}</Text>
+              </View>
             </View>
-          </View>
-          {effort !== null && reasoning ? <Text style={[styles.chipText, { color: effortAccent }]}>{controlValueLabel(reasoning, effort)}</Text> : null}
-        </Pressable>
+            {effort !== null && reasoning ? <Text style={[styles.chipText, { color: effortAccent }]}>{controlValueLabel(reasoning, effort)}</Text> : null}
+          </Pressable>
+          {dictation ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="点击说话"
+              accessibilityState={{ disabled: dictation.disabled }} disabled={dictation.disabled}
+              onPress={(event) => {
+                event.stopPropagation();
+                setTooltip(false);
+                if (panel) close();
+                dictation.onPress();
+              }}
+              style={({ pressed }) => [styles.pill, pillStyle, dictation.disabled && styles.disabled, pressed && styles.pressed]}>
+              <Mic aria-hidden size={14} strokeWidth={1.8} color={palette.quiet} />
+              <Text numberOfLines={1} style={[styles.chipText, { color: palette.quiet }]}>点击说话</Text>
+            </Pressable>
+          ) : null}
+        </View>
         {pinned.map((parameter) => {
           const active = usedParams(parameter);
           const tint = active ? palette.active : palette.quiet;
@@ -212,12 +233,13 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
           );
         })}
       </ScrollView>
-      {tooltip ? (
+      {dictation?.active ? <DictationBar dictation={dictation} palette={palette} /> : null}
+      {!dictating && tooltip ? (
         <View style={[styles.tooltip, { backgroundColor: palette.ink }]} pointerEvents="none">
           <Text style={[styles.tooltipText, { color: palette.inverse }]}>{title}</Text>
         </View>
       ) : null}
-      {panel ? (
+      {!dictating && panel ? (
         <ModelPopover anchor={anchorRef} width={panelWidth} close={close}
           style={{ ...styles.panel, borderColor: palette.line, backgroundColor: palette.surface, shadowColor: palette.ink }}>
           {panel.kind !== "overview" ? (
@@ -383,12 +405,15 @@ function AdvancedOptions({ options, palette, onSave }: { options: Record<string,
 const styles = StyleSheet.create({
   container: { zIndex: 4 },
   strip: { minHeight: 36, alignItems: "center", gap: 5, paddingHorizontal: 2, paddingBottom: 4 },
+  hiddenStrip: { opacity: 0 },
+  leadingControls: { flexDirection: "row", gap: 5 },
   pill: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 9, height: 30, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5 },
-  modelPill: { paddingHorizontal: 9 },
+  modelPill: { flexShrink: 1, maxWidth: 220 },
   modelLabel: { flexShrink: 1, minWidth: 0, justifyContent: "center" },
   chipText: { fontWeight: "600", fontSize: 12, includeFontPadding: false, textAlignVertical: "center" },
   pinText: { fontWeight: "500", fontSize: 13, includeFontPadding: false, textAlignVertical: "center" },
   measure: { opacity: 0, position: "absolute", left: 0, top: 0, width: 5000, height: 1 },
+  disabled: { opacity: 0.46 },
   pressed: { opacity: 0.72 },
   tooltip: { maxWidth: 290, left: 3, bottom: 39, position: "absolute", borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, zIndex: 2 },
   tooltipText: { fontSize: 13, includeFontPadding: false },

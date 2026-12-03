@@ -27,6 +27,7 @@ export interface ChatComposerHandle {
   reuseMediaFile: (file: ComposerSavedFile, modelID: string, replace: boolean) => boolean;
   hasPendingContent: () => boolean;
   cancelVoice: () => void;
+  stopDictation: () => boolean;
   generationSettings: () => ComposerGenerationSettings;
 }
 
@@ -74,6 +75,7 @@ export interface ChatComposerProps {
   sendShortcut?: ChatSendShortcut;
   heightPreference?: string;
   voiceEnabled?: boolean;
+  onDictationChange?: (listening: boolean) => void;
   savedDraftFiles?: readonly ComposerSavedFile[];
   onSavedDraftFilesChange?: (files: ComposerSavedFile[]) => void;
 }

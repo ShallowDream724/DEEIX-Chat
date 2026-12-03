@@ -1,0 +1,533 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { act, createElement, createRef, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
+import * as React from 'react';
+
+// React DOM supplies reconciliation and ref/effect ordering. The host records
+// React Native props and models just the focus and responder events under test.
+class HostNode extends EventTarget {
+  constructor(ownerDocument, nodeType, name) {
+    super();
+    Object.assign(this, { ownerDocument, nodeType, nodeName: name.toUpperCase(), tagName: name.toUpperCase(),
+      childNodes: [], namespaceURI: 'http://www.w3.org/1999/xhtml' });
+  }
+  get firstChild() { return this.childNodes[0] ?? null; }
+  get lastChild() { return this.childNodes.at(-1) ?? null; }
+  get textContent() { return this.nodeValue ?? this.childNodes.map((child) => child.textContent).join(''); }
+  set textContent(value) {
+    this.childNodes.forEach((child) => this.removeChild(child));
+    if (value) this.appendChild(this.ownerDocument.createTextNode(value));
+  }
+  insertBefore(child, before) {
+    child.parentNode?.removeChild(child);
+    const index = before ? this.childNodes.indexOf(before) : this.childNodes.length;
+    this.childNodes.splice(index, 0, child);
+    child.parentNode = this;
+    return child;
+  }
+  appendChild(child) { return this.insertBefore(child, null); }
+  removeChild(child) {
+    this.childNodes = this.childNodes.filter((entry) => entry !== child);
+    child.parentNode = null;
+    return child;
+  }
+}
+
+function makeDocument() {
+  const document = new HostNode(null, 9, '#document');
+  document.createElement = (name) => new HostNode(document, 1, name);
+  document.createTextNode = (value) => Object.assign(new HostNode(document, 3, '#text'), { nodeValue: value });
+  document.createComment = (value) => Object.assign(new HostNode(document, 8, '#comment'), { nodeValue: value });
+  document.body = document.appendChild(document.createElement('deeix-root'));
+  document.activeElement = document.body;
+  document.defaultView = { document, HTMLElement: HostNode, HTMLIFrameElement: class {} };
+  return document;
+}
+
+const noop = () => {};
+const noListener = () => ({ remove: noop });
+const hostProps = new WeakMap();
+let fixture;
+
+function host(name) {
+  return function NativeHost({ ref, children, ...props }) {
+    const node = useRef(null);
+    const latest = useRef(props);
+    latest.current = props;
+    const controller = fixture;
+    useImperativeHandle(ref, () => {
+      const element = node.current;
+      if (name === 'FlatList') {
+        return { getNativeScrollRef: () => ({ getInnerViewRef: () => controller.scrollContent }) };
+      }
+      if (name !== 'TextInput') return element;
+      return {
+        isFocused: () => controller.focused === element,
+        focus() {
+          if (controller.focused === element) return;
+          controller.focused = element;
+          if (latest.current.showSoftInputOnFocus !== false) controller.keyboardVisible = true;
+          latest.current.onFocus?.();
+        },
+        blur() {
+          if (controller.focused !== element) return;
+          controller.focused = null;
+          controller.keyboardVisible = false;
+          latest.current.onBlur?.();
+        },
+      };
+    }, [controller]);
+    useLayoutEffect(() => {
+      hostProps.set(node.current, { name, ...props });
+    });
+    return createElement('deeix-host', { ref: node }, children);
+  };
+}
+
+function hosts(...names) {
+  return Object.fromEntries(names.map((name) => [name, host(name)]));
+}
+
+class AnimatedValue {
+  setValue() {}
+  interpolate() { return 0.5; }
+}
+
+const icons = 'ArrowUp BookOpen CirclePlus FileText Images Paperclip Square Sparkles Wrench X Brain Check ChevronLeft ChevronRight CircleDollarSign Cpu FileSearch Globe ImageIcon Link2 TicketSlash List Mic Minus Pin Plus Search SlidersHorizontal Terminal Video Volume2 Pencil Clapperboard GitFork HatGlasses PanelLeft Repeat2 Trash2 WandSparkles'.split(' ');
+const mocks = {
+  react: React,
+  'react/jsx-runtime': { Fragment, jsx, jsxs },
+  'react-native': {
+    ...hosts('ActivityIndicator', 'FlatList', 'Image', 'KeyboardAvoidingView', 'Pressable', 'ScrollView', 'Text', 'TextInput', 'View'),
+    AccessibilityInfo: { isReduceMotionEnabled: async () => true, addEventListener: noListener },
+    Alert: { alert: assert.fail },
+    Animated: { Value: AnimatedValue, View: host('Animated.View'), timing: () => ({ start: noop }) },
+    AppState: { currentState: 'active', addEventListener: noListener },
+    BackHandler: { addEventListener: noListener },
+    Easing: {}, Platform: { OS: 'android', select: ({ android, default: fallback }) => android ?? fallback },
+    StyleSheet: { create: (styles) => styles, absoluteFill: {}, hairlineWidth: 1 },
+    Keyboard: {
+      isVisible: () => fixture.keyboardVisible,
+      dismiss() {
+        fixture.dismissals++;
+        fixture.keyboardVisible = false;
+        fixture.keyboardListeners.forEach((handler) => handler());
+      },
+      addListener(event, listener) {
+        assert.equal(event, 'keyboardDidHide');
+        const { keyboardListeners } = fixture;
+        keyboardListeners.add(listener);
+        return { remove: () => keyboardListeners.delete(listener) };
+      },
+    },
+    useWindowDimensions: () => ({ width: 390, height: 760, fontScale: 1 }),
+  },
+  'react-native-svg': { ...hosts('Circle', 'Path', 'Defs', 'RadialGradient', 'Rect', 'Stop', 'SvgUri'), default: host('Svg') },
+  'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, left: 0, right: 0, bottom: 0 }) },
+  'lucide-react-native': hosts(...icons),
+  'expo-audio': { requestRecordingPermissionsAsync: async () => ({ granted: true }), useAudioStream: () => ({ stream: microphone }) },
+  'expo-secure-store': { getItemAsync: async () => null, setItemAsync: async () => {} },
+  '../media': hosts('CameraComposer', 'pickFileAttachments', 'pickImageAttachments'),
+  '../media/attachments': { deleteCapture: noop },
+  '../pictures/prepare-attachment': { disposePreparedAttachments: noop },
+  '../question-answers/question-context': { cameraFollowUpContext: assert.fail },
+  '../question-answers/solve-questions': { solveCameraQuestions: assert.fail },
+  '../theme/mobile-switch': hosts('SwitchIndicator'),
+  './command-menu': hosts('CommandMenu'),
+  './composer-api': { composerAttachmentScope: () => undefined, composerRequest: async () => ({}),
+    prepareComposerAttachment: assert.fail, uploadComposerAttachment: assert.fail },
+  './composer-commands': { useComposerCommands: () => ({}) },
+  './composer-keyboard': { ComposerKeyboardScope: host('ComposerKeyboardScope'), hasNativeComposerKeyboard: true },
+  './effort-slider': { ...hosts('EffortSlider'), effortTint: () => '#000' },
+  './model-popover': hosts('ModelPopover'),
+  './model-price': hosts('ModelPrice'),
+  '../theme/mobile-theme': { useMobileTheme: () => ({ dark: fixture.dark, input: '#888', colors: themeColors }) },
+  './android-direct-capture': { androidDirectCaptureFor: assert.fail },
+  './speech-capture': { createStreamingCapture: assert.fail, createWaveCapture: assert.fail },
+  './speech-input-hint': { createSpeechInputHint: () => ({ remember: noop, restore: async () => false }) },
+  './system-recognition': { async createSystemRecognition(duration, signal, fail, _level, snapshot) {
+    const result = Promise.withResolvers();
+    const attempt = { duration, signal, snapshot, fail, resolve: result.resolve, finishes: 0,
+      finish() { attempt.finishes++; return result.promise; }, dispose: noop };
+    fixture.captures.push(attempt);
+    return attempt;
+  } },
+};
+const microphone = { start: assert.fail, stop: assert.fail };
+const themeColors = { foreground: '#111', muted: '#555', subtle: '#666', surface: '#fff',
+  bubble: '#eee', border: '#ddd', accent: '#159', accentSurface: '#add', inverse: '#fff', danger: '#811' };
+const defaultDraftKey = 'new-chat';
+const chatScreenMocks = {
+  '../../composer/composer-api': mocks['./composer-api'],
+  '../../composer/model-popover': hosts('ComposerAnchorRegion', 'ModelPopover', 'ModelPopoverHost'),
+  '../../pictures/PictureViewer': hosts('PictureViewer'),
+  '../../session/use-mobile-capabilities': { useMobileCapabilities: () => ({}) },
+  '../../settings/api': { useNativeUserSettings: () => ({ settings: {}, loaded: true, refreshIfStale: noop }) },
+  '../../settings/chat-send-shortcut': { resolveChatSendShortcut: () => 'enter' },
+  '../../settings/completion-notifications': { notifyChatCompletion: assert.fail, useNativeCompletionNotifications: () => ({}) },
+  '../../settings/display': { resolveChatDisplay: () => ({ maxWidth: 720 }) },
+  '../runtime/use-chat-runtime': { useChatRuntime: () => fixture.chatRuntime },
+  '../runtime/media': { imageEditModel: assert.fail, videoExtensionModel: assert.fail },
+  './chat-header': hosts('ChatHeader'),
+  './chat-sidebar': hosts('ChatSidebar'),
+  './anchored-menu': hosts('AnchoredMenu'),
+  './conversation-actions': { ...hosts('ConversationActions'), HistoryActionsContext: React.createContext(null) },
+  './conversation-screenshot': { ...hosts('LatestConversationScreenshot', 'ScreenshotMenuRows', 'ScreenshotPreview', 'ScreenshotSelectionBar'),
+    maxScreenshotMessages: 10, isScreenshotMessage: () => false },
+  './controls': hosts('IconButton', 'MenuRow', 'Panel', 'TextButton'),
+  './message-row': { ...hosts('MessageRow'), isImageAttachment: () => false },
+  './reply-details': hosts('ReplyDetails'),
+  './upstream-debug-panel': hosts('UpstreamDebugPanel'),
+  './rich-reader': hosts('RichReader'),
+  './theme': { useChatTheme: () => ({ colors: themeColors, dark: fixture.dark }) },
+  './attachment-viewer': hosts('AttachmentViewer'),
+  './message-formula': { clearDisplayedFormulas: noop },
+  './use-reply-audio': { useReplyAudio: () => ({}) },
+  './use-chat-drawer': { useChatDrawer: () => ({ panel: { visible: false }, mainX: 0 }) },
+  './use-chat-drafts': {
+    newDraftKey: defaultDraftKey, conversationDraftKey: (id) => id, projectDraftKey: (id) => id,
+    useChatDrafts() {
+      const [entries, setEntries] = useState(() => ({ [defaultDraftKey]: { text: fixture.initialDraft } }));
+      const controller = fixture;
+      const setText = React.useCallback((key, text) => {
+        controller.writes.push(text);
+        setEntries((current) => ({ ...current, [key]: { ...current[key], text } }));
+      }, [controller]);
+      return { entries, setText, ready: true, preserve: true, setFiles: noop, move: noop,
+        discard: noop, consume: noop, flush: noop };
+    },
+  },
+};
+Object.assign(mocks, chatScreenMocks);
+
+globalThis.__deeixComposerSpeechMocks = mocks;
+const { outputFiles: [bundle] } = await build({
+  stdin: { contents: "export { ChatComposer } from './chat-composer';\nexport { ChatScreen } from '../chat/ui/chat-screen';",
+    resolveDir: fileURLToPath(new URL('./', import.meta.url)) },
+  platform: 'node', format: 'esm', bundle: true, jsx: 'automatic', write: false, loader: { '.png': 'empty' },
+  plugins: [{ name: 'composer-native-host', setup(builder) {
+    builder.onResolve({ filter: /.*/ }, ({ path }) => Object.hasOwn(mocks, path) ? { path, namespace: 'mock' } : undefined);
+    builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => {
+      const binding = `globalThis.__deeixComposerSpeechMocks[${JSON.stringify(path)}]`;
+      const exports = path === '../media' ? "\nexport { useVoiceComposer } from '../media/useVoiceComposer';" : '';
+      return {
+        contents: Object.keys(mocks[path]).filter((name) => /^[A-Za-z_$][\w$]*$/.test(name))
+          .map((name) => name === 'default' ? `export default ${binding}.default;`
+          : `export const ${name} = ${binding}.${name};`).join('\n') + exports,
+        resolveDir: fileURLToPath(new URL('./', import.meta.url)),
+      };
+    });
+  } }],
+});
+const source = `${bundle.text}\n//# sourceURL=deeix-chat-composer-speech-test-bundle.mjs`;
+const { ChatComposer, ChatScreen } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+delete globalThis.__deeixComposerSpeechMocks;
+
+const origin = 'https://offline.invalid';
+const model = { platformModelName: '本地测试模型' };
+const fetcher = async (url) => {
+  assert.equal(new URL(url, origin).pathname, '/api/v1/speech/capabilities');
+  return { ok: true, json: async () => ({ data: { selected_input_provider: 'browser' } }) };
+};
+
+function contact(x = 0, touches = 1) {
+  return { nativeEvent: { pageX: 140 + x, pageY: 620, identifier: 1, touches: Array.from({ length: touches }) } };
+}
+
+async function mount(t, { draft = '', dark = false, messages } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const document = makeDocument();
+  t.mock.method(globalThis, 'fetch', () => assert.fail('The test must stay offline'));
+  globalThis.window = document.defaultView;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(document.body);
+  const state = { dark, document, captures: [], writes: [], sends: [], dismissals: 0, focused: null,
+    keyboardVisible: false, keyboardListeners: new Set(), accountKey: 'account-a', sessionID: 'session-a',
+    conversationKey: 'chat-a', handle: createRef(), initialDraft: draft, scrollContent: {} };
+  const session = { origin, request: fetcher, sessionID: state.sessionID, user: { publicID: state.accountKey } };
+  state.chatRuntime = { messages, models: [model], selectedModel: model.platformModelName, send: assert.fail };
+  fixture = state;
+  let setDraft;
+  function Parent() {
+    const [value, update] = useState(draft);
+    setDraft = update;
+    return createElement(ChatComposer, { value, onChangeText: (next) => { state.writes.push(next); update(next); },
+      onSend: async (input) => { state.sends.push(input.text); return true; }, origin, fetcher,
+      models: [model], accountKey: state.accountKey, sessionID: state.sessionID,
+      conversationKey: state.conversationKey, ref: state.handle });
+  }
+  const render = () => root.render(messages ? createElement(ChatScreen, { session, onWorkspace: noop, onLogout: noop }) : createElement(Parent));
+  t.after(async () => {
+    try { await act(async () => root.unmount()); }
+    finally {
+      delete globalThis.window;
+      delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+    }
+  });
+  await act(async () => render());
+
+  function find(predicate, parent = document.body) {
+    const props = hostProps.get(parent);
+    if (props && predicate(props, parent)) return { props, node: parent };
+    for (const child of parent.childNodes) {
+      const result = find(predicate, child);
+      if (result) return result;
+    }
+  }
+  const label = (value) => find((props) => props.accessibilityLabel === value);
+  return Object.assign(state, {
+    find, label,
+    input: () => find(({ name }) => name === 'TextInput'),
+    surface: () => find(({ onResponderGrant }) => Boolean(onResponderGrant)),
+    text: (value) => find(({ name }, node) => name === 'Text' && node.textContent === value),
+    press: (value) => act(async () => {
+      const button = label(value);
+      assert.ok(button, `expected button ${value}`);
+      assert.equal(Boolean(button.props.disabled), false);
+      button.props.onPress({ stopPropagation: noop });
+    }),
+    nativeFocus: () => act(async () => {
+      const input = state.input();
+      state.focused = input.node;
+      state.keyboardVisible = true;
+      input.props.onFocus();
+    }),
+    selection: (start, end = start) => act(async () => state.input().props.onSelectionChange({ nativeEvent: { selection: { start, end } } })),
+    scope: (props, nextValue) => act(async () => { Object.assign(state, props); setDraft(nextValue); render(); }),
+    hold: async () => {
+      await act(async () => state.surface().props.onResponderGrant(contact()));
+      await act(async () => t.mock.timers.tick(250));
+      assert.equal(state.captures.length, 1);
+      return state.captures[0];
+    },
+    move: (x) => act(async () => state.surface().props.onResponderMove(contact(x))),
+    release: (x) => act(async () => state.surface().props.onResponderRelease(contact(x, 0))),
+  });
+}
+
+test('an existing draft stays a native editor during a normal long press', async (t) => {
+  const chat = await mount(t, { draft: '保留原有草稿' });
+  const field = chat.input().node;
+  assert.equal(chat.surface().props.pointerEvents, 'none');
+  await act(async () => {
+    chat.input().props.onPressIn({});
+    t.mock.timers.tick(300);
+  });
+  assert.equal(chat.input().node, field);
+  assert.equal(chat.input().props.value, '保留原有草稿');
+  assert.equal(chat.captures.length, 0);
+  assert.deepEqual(chat.writes, []);
+  assert.ok(chat.label('本地测试模型'));
+  assert.ok(chat.label('点击说话'));
+});
+
+test('holding an empty draft shows the live preview and releases to exactly one send', async (t) => {
+  const chat = await mount(t);
+  const recording = await chat.hold();
+  assert.ok(chat.text('松手发送'));
+  assert.ok(chat.find(({ stopColor }) => stopColor === '#1665cb'));
+  await act(async () => recording.snapshot('实时预览'));
+  assert.ok(chat.text('实时预览'));
+  assert.equal(chat.input().props.value, '');
+  await chat.release(0);
+  await chat.release(0);
+  assert.ok(chat.text('实时预览'));
+  assert.equal(recording.finishes, 1);
+  await act(async () => recording.resolve('定稿发送'));
+  assert.deepEqual(chat.sends, ['定稿发送']);
+  assert.deepEqual(chat.writes, []);
+  assert.equal(chat.text('实时预览'), undefined);
+});
+
+test('a left swipe cancels the hold and drops late recognition', async (t) => {
+  const chat = await mount(t, { dark: true });
+  const recording = await chat.hold();
+  assert.ok(chat.find(({ stopColor }) => stopColor === '#76baff'));
+  await chat.move(-64);
+  assert.ok(chat.text('松手取消'));
+  assert.ok(chat.find(({ stopColor }) => stopColor === '#ff9d9c'));
+  await chat.release(-64);
+  assert.equal(recording.signal.aborted, true);
+  assert.equal(recording.finishes, 0);
+  await act(async () => { recording.snapshot('过期预览'); recording.resolve('过期结果'); });
+  assert.deepEqual(chat.sends, []);
+  assert.deepEqual(chat.writes, []);
+  assert.equal(chat.text('过期预览'), undefined);
+});
+
+test('a right swipe inserts the final text, focuses typing and leaves sending to the user', async (t) => {
+  const chat = await mount(t);
+  const recording = await chat.hold();
+  await chat.move(62);
+  assert.ok(chat.text('松手编辑文字'));
+  assert.ok(chat.find(({ stopColor }) => stopColor === '#00776a'));
+  await chat.release(62);
+  await act(async () => recording.resolve('待编辑'));
+  assert.deepEqual(chat.writes, ['待编辑']);
+  assert.deepEqual(chat.sends, []);
+  assert.equal(chat.focused, chat.input().node);
+  assert.equal(chat.keyboardVisible, true);
+  assert.deepEqual(chat.input().props.selection, { start: 3, end: 3 });
+});
+
+for (const interruption of ['recognition error', 'empty final result']) {
+  test(`a hold keeps available words for editing after ${interruption}`, async (t) => {
+    const chat = await mount(t);
+    const recording = await chat.hold();
+    await act(async () => recording.snapshot('可编辑的临时转写'));
+    if (interruption === 'recognition error') {
+      await act(async () => recording.fail(new Error('模拟识别中断')));
+      await chat.release(0);
+    } else {
+      await chat.release(0);
+      await act(async () => recording.resolve(''));
+    }
+    assert.equal(chat.input().props.value, '可编辑的临时转写');
+    assert.deepEqual(chat.writes, ['可编辑的临时转写']);
+    assert.deepEqual(chat.sends, []);
+  });
+}
+
+for (const open of [false, true]) {
+  test(`dictation reuses the input and ${open ? 'keeps' : 'does not open'} the keyboard`, async (t) => {
+    const chat = await mount(t, { draft: '甲旧词乙' });
+    const field = chat.input().node;
+    if (open) await chat.nativeFocus();
+    await chat.selection(1, 3);
+    await chat.press('点击说话');
+    const [recording] = chat.captures;
+    assert.ok(recording);
+    assert.equal(chat.focused, field);
+    assert.equal(chat.input().props.showSoftInputOnFocus, open);
+    assert.equal(chat.keyboardVisible, open);
+    assert.equal(chat.dismissals, 0);
+    await act(async () => recording.snapshot('新🙂'));
+    assert.equal(chat.input().node, field);
+    assert.equal(chat.input().props.value, '甲新🙂乙');
+    assert.deepEqual(chat.input().props.selection, { start: 4, end: 4 });
+    assert.equal(chat.input().props.cursorColor, '#1665cb');
+    assert.deepEqual(chat.writes, []);
+    if (open) await chat.press('正在倾听，点此结束');
+    else await act(async () => {
+      assert.equal(chat.handle.current.stopDictation(), true);
+      assert.equal(chat.handle.current.stopDictation(), true);
+    });
+    await act(async () => recording.resolve('修正后'));
+    assert.equal(recording.finishes, 1);
+    assert.equal(chat.input().node, field);
+    assert.equal(chat.input().props.value, '甲修正后乙');
+    assert.deepEqual(chat.input().props.selection, { start: 4, end: 4 });
+    assert.deepEqual(chat.writes, ['甲修正后乙']);
+    assert.deepEqual(chat.sends, []);
+    assert.equal(chat.keyboardVisible, open);
+  });
+}
+
+for (const messages of [[], [{ publicID: 'existing', role: 'assistant' }]]) {
+  test(`a blank timeline tap stops dictation in ${messages.length ? 'a conversation with messages' : 'a new conversation'}`, async (t) => {
+    const chat = await mount(t, { draft: '保留原稿', messages });
+    await chat.nativeFocus();
+    assert.equal(chat.find(({ onTouchStart, onTouchEnd }) => Boolean(onTouchStart && onTouchEnd)), undefined);
+    await chat.press('点击说话');
+    const [recording] = chat.captures;
+    const surface = chat.find(({ onTouchStart, onTouchEnd }) => Boolean(onTouchStart && onTouchEnd));
+    assert.ok(surface, 'dictation enables the timeline touch handlers');
+    if (messages.length) assert.equal(surface.props.keyboardShouldPersistTaps, 'always');
+    const target = messages.length ? chat.scrollContent : surface.node;
+    const touch = (x, touches, timestamp, touched = target) => ({
+      target: touched, currentTarget: surface.node, nativeEvent: { ...contact(x, touches).nativeEvent, timestamp },
+    });
+    await act(async () => {
+      surface.props.onTouchStart(touch(0, 1, 100, {}));
+      surface.props.onTouchEnd(touch(0, 0, 200, {}));
+      surface.props.onTouchStart(touch(0, 1, 300));
+      surface.props.onTouchMove(touch(20, 1, 320));
+      surface.props.onTouchEnd(touch(20, 0, 400));
+    });
+    assert.equal(recording.finishes, 0);
+    await act(async () => {
+      surface.props.onTouchStart(touch(0, 1, 500));
+      surface.props.onTouchEnd(touch(2, 0, 600));
+    });
+    assert.equal(recording.finishes, 1);
+    await act(async () => recording.resolve('空白处停止后的定稿'));
+    assert.deepEqual(chat.writes, ['保留原稿\n空白处停止后的定稿']);
+    assert.equal(chat.keyboardVisible, true);
+    assert.equal(chat.find(({ onTouchStart, onTouchEnd }) => Boolean(onTouchStart && onTouchEnd)), undefined);
+  });
+}
+
+test('stopping without any transcript keeps the existing draft untouched', async (t) => {
+  const chat = await mount(t, { draft: '原稿' });
+  await chat.press('点击说话');
+  await chat.press('正在倾听，点此结束');
+  await act(async () => chat.captures[0].resolve(''));
+  assert.equal(chat.input().props.value, '原稿');
+  assert.deepEqual(chat.writes, []);
+  assert.deepEqual(chat.sends, []);
+});
+
+test('manual editing takes ownership before a pending final result arrives', async (t) => {
+  const chat = await mount(t, { draft: '原稿' });
+  await chat.nativeFocus();
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await act(async () => recording.snapshot('初步文字'));
+  assert.equal(chat.input().props.value, '原稿\n初步文字');
+  await chat.press('正在倾听，点此结束');
+  await act(async () => chat.input().props.onChangeText('用户修改后的草稿'));
+  assert.equal(recording.signal.aborted, true);
+  await act(async () => { recording.snapshot('迟到预览'); recording.resolve('迟到定稿'); });
+  assert.equal(chat.input().props.value, '用户修改后的草稿');
+  assert.deepEqual(chat.writes, ['用户修改后的草稿']);
+  assert.deepEqual(chat.sends, []);
+});
+
+test('tapping the editor keeps its visible words and cancels dictation', async (t) => {
+  const chat = await mount(t, { draft: '甲乙' });
+  await chat.nativeFocus();
+  await chat.selection(1);
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await act(async () => recording.snapshot('临时'));
+  await act(async () => chat.input().props.onPressIn({}));
+  assert.equal(recording.signal.aborted, true);
+  await act(async () => { recording.snapshot('迟到预览'); recording.resolve('迟到定稿'); });
+  assert.equal(chat.input().props.value, '甲临时乙');
+  assert.deepEqual(chat.writes, ['甲临时乙']);
+  assert.equal(chat.keyboardVisible, true);
+});
+
+test('an externally replaced draft cancels dictation within the same conversation', async (t) => {
+  const chat = await mount(t, { draft: '旧草稿' });
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await act(async () => recording.snapshot('旧草稿预览'));
+  await chat.press('正在倾听，点此结束');
+  await chat.scope({}, '已替换的新草稿');
+  assert.equal(recording.signal.aborted, true);
+  await act(async () => recording.resolve('旧草稿定稿'));
+  assert.equal(chat.input().props.value, '已替换的新草稿');
+  assert.deepEqual(chat.writes, []);
+  assert.deepEqual(chat.sends, []);
+});
+
+for (const scope of [{ accountKey: 'account-b' }, { sessionID: 'session-b' }, { conversationKey: 'chat-b' }]) {
+  test(`switching ${Object.keys(scope)[0]} drops a late final even if the new draft matches`, async (t) => {
+    const chat = await mount(t, { draft: '相同草稿' });
+    await chat.press('点击说话');
+    const [recording] = chat.captures;
+    await act(async () => recording.snapshot('旧会话预览'));
+    await chat.press('正在倾听，点此结束');
+    await chat.scope(scope, '相同草稿');
+    assert.equal(recording.signal.aborted, true);
+    await act(async () => { recording.resolve('旧会话定稿'); recording.snapshot('迟到预览'); });
+    assert.equal(chat.input().props.value, '相同草稿');
+    assert.deepEqual(chat.writes, []);
+    assert.deepEqual(chat.sends, []);
+  });
+}

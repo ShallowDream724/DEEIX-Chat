@@ -1,73 +1,119 @@
+import { Pencil, X } from "lucide-react-native";
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
 import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
 import type { ComposerPalette } from "./composer-theme";
 
-const cancelDistance = 56;
+export type VoiceHoldAction = "send" | "cancel" | "edit";
+
+const upwardCancelDistance = 56;
+const swipeDistance = 52;
+const swipeReturnDistance = 40;
+const tapSlop = 12;
 const holdDelay = 250;
 const textInset = 2;
 
-export function VoiceSurface({ label, color, disabled, held, handlesTouch, accessible, centerInset, onTap, onStart, onEnd, onCancelChange }: {
+type Touch = GestureResponderEvent["nativeEvent"];
+type VoiceHold = {
+  x: number; y: number; timestamp: number; identifier: Touch["identifier"]; began: boolean; tapEligible: boolean; action: VoiceHoldAction;
+};
+
+function releaseAction(frame: VoiceHold, touch: Touch): VoiceHoldAction {
+  const dx = touch.pageX - frame.x;
+  const dy = touch.pageY - frame.y;
+  const horizontal = Math.abs(dx);
+  const side = dx < 0 ? "cancel" : "edit";
+  const threshold = frame.action === side ? swipeReturnDistance : swipeDistance;
+  if (horizontal >= Math.max(threshold, -dy * 0.55) && dy <= horizontal * 0.5) return side;
+  return dy <= -upwardCancelDistance ? "cancel" : "send";
+}
+
+function withinTapSlop(frame: VoiceHold, touch: Touch) {
+  return Math.max(Math.abs(touch.pageX - frame.x), Math.abs(touch.pageY - frame.y)) <= tapSlop;
+}
+
+const recordingActions = [
+  { name: "activate", label: "结束录音并发送" },
+  { name: "cancelRecording", label: "取消录音" },
+  { name: "editRecording", label: "结束录音并编辑转写" },
+];
+
+export function VoiceSurface({ label, color, disabled, held, handlesTouch, accessible, centerInset, onTap, onStart, onEnd, onActionChange }: {
   label: string; color: string; disabled: boolean; held: boolean; handlesTouch: boolean; accessible: boolean; centerInset?: number;
-  onTap?: () => void; onStart: () => boolean; onEnd: (cancel: boolean) => void; onCancelChange: (canceled: boolean) => void;
+  onTap?: () => void; onStart: () => boolean; onEnd: (action: VoiceHoldAction) => void; onActionChange: (action: VoiceHoldAction) => void;
 }) {
-  const track = useRef<{ x: number; y: number; identifier: string; began: boolean; canceled: boolean; moved: boolean } | null>(null);
+  const track = useRef<VoiceHold | null>(null);
   const timeout = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latest = useRef({ onStart, disabled });
-  latest.current = { onStart, disabled };
+  const latest = useRef({ onStart, enabled: handlesTouch && !disabled });
+  latest.current = { onStart, enabled: handlesTouch && !disabled };
   useEffect(() => () => { if (timeout.current) clearTimeout(timeout.current); }, []);
 
-  function finish(terminated: boolean, event?: GestureResponderEvent) {
+  function clearTrack() {
     if (timeout.current) clearTimeout(timeout.current);
     timeout.current = null;
     const frame = track.current;
     track.current = null;
+    return frame;
+  }
+
+  function finish(touch?: Touch) {
+    const frame = clearTrack();
     if (!frame) return;
-    const touch = event?.nativeEvent;
-    const canceled = terminated || touch?.identifier !== frame.identifier || (touch.pageY - frame.y <= -cancelDistance);
-    if (frame.began) onEnd(canceled);
-    else if (!canceled && !frame.moved && !disabled) onTap?.();
+    if (!touch || touch.identifier !== frame.identifier || touch.touches.length || !latest.current.enabled) {
+      if (frame.began) onEnd("cancel");
+    } else if (frame.began) {
+      const releasedBeforeHold = onTap && touch.timestamp - frame.timestamp < holdDelay;
+      onEnd(releasedBeforeHold ? "cancel" : releaseAction(frame, touch));
+      if (releasedBeforeHold && withinTapSlop(frame, touch)) onTap();
+    } else if (frame.tapEligible && withinTapSlop(frame, touch)) onTap?.();
   }
 
   return (
     <View accessible={accessible} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
       accessibilityElementsHidden={!accessible} importantForAccessibility={accessible ? "yes" : "no-hide-descendants"}
-      accessibilityHint={held ? "可发送语音或取消录音" : onTap ? "轻点输入，长按开始录音" : "按住开始录音"}
-      accessibilityActions={held ? [{ name: "activate", label: "结束录音并发送" }, { name: "cancelRecording", label: "取消录音" }]
+      accessibilityHint={held ? "可发送、取消或编辑转写" : onTap ? "轻点输入，长按开始录音" : "按住开始录音"}
+      accessibilityActions={held ? recordingActions
         : [{ name: "activate" }, { name: "longpress", label: "开始录音" }]}
       onAccessibilityAction={({ nativeEvent: { actionName } }) => {
         if (disabled) return;
         if (held) {
-          if (actionName === "activate" || actionName === "cancelRecording") onEnd(actionName === "cancelRecording");
+          if (actionName === "activate" || actionName === "cancelRecording" || actionName === "editRecording") {
+            clearTrack();
+            onEnd(actionName === "activate" ? "send" : actionName === "cancelRecording" ? "cancel" : "edit");
+          }
         } else if (actionName === "activate" && onTap) onTap();
         else if (actionName === "activate" || actionName === "longpress") onStart();
       }}
       pointerEvents={handlesTouch ? "auto" : "none"} onStartShouldSetResponder={() => !disabled}
-      onResponderGrant={({ nativeEvent: { pageX, pageY, identifier, touches } }) => {
-        if (held || touches.length !== 1) return;
-        const frame = { x: pageX, y: pageY, identifier, began: false, canceled: false, moved: false };
+      onResponderGrant={({ nativeEvent: { pageX, pageY, timestamp, identifier, touches } }) => {
+        if (!latest.current.enabled || held || touches.length !== 1) return;
+        const frame: VoiceHold = { x: pageX, y: pageY, timestamp, identifier, began: false, tapEligible: true, action: "send" };
         track.current = frame;
         const start = () => {
           timeout.current = null;
-          if (track.current !== frame || frame.moved || latest.current.disabled) return;
+          if (track.current !== frame || !frame.tapEligible || !latest.current.enabled) return;
+          frame.tapEligible = false;
           frame.began = latest.current.onStart();
         };
         if (onTap) timeout.current = setTimeout(start, holdDelay);
         else start();
       }}
-      onTouchStart={(event) => { if (event.nativeEvent.touches.length > 1) finish(true); }}
-      onResponderMove={({ nativeEvent: { pageX, pageY, identifier } }) => {
+      onResponderStart={({ nativeEvent }) => { if (nativeEvent.touches.length > 1) finish(); }}
+      onResponderMove={({ nativeEvent }) => {
         const frame = track.current;
-        if (!frame || frame.identifier !== identifier) return;
-        const vertical = pageY - frame.y;
-        if (!frame.began && Math.max(Math.abs(vertical), Math.abs(pageX - frame.x)) > 12) frame.moved = true;
-        const canceled = vertical <= -cancelDistance;
-        if (frame.began && canceled !== frame.canceled) {
-          frame.canceled = canceled;
-          onCancelChange(canceled);
+        if (!frame) return;
+        if (!latest.current.enabled || nativeEvent.identifier !== frame.identifier || nativeEvent.touches.length !== 1) {
+          finish();
+        } else if (!frame.began) {
+          if (!withinTapSlop(frame, nativeEvent)) frame.tapEligible = false;
+        } else {
+          const action = releaseAction(frame, nativeEvent);
+          if (action === frame.action) return;
+          frame.action = action;
+          onActionChange(action);
         }
       }}
-      onResponderRelease={(event) => finish(false, event)} onResponderTerminate={() => finish(true)}
+      onResponderRelease={({ nativeEvent }) => finish(nativeEvent)} onResponderTerminate={() => finish()} onTouchCancel={() => finish()}
       onResponderTerminationRequest={() => !track.current?.began}
       style={[styles.surface, centerInset === undefined ? undefined : [styles.centered, { paddingStart: textInset + centerInset }]]}>
       {accessible ? <Text pointerEvents="none" numberOfLines={1} style={[styles.label, !onTap && styles.bold, { color }]}>{label}</Text> : null}
@@ -82,12 +128,29 @@ const bars = Array.from({ length: 42 }, (_, index) => {
   return { height: 4 + envelope * variation * 17, opacity: 0.3 + 0.7 * envelope };
 });
 
-export function VoiceHoldOverlay({ tint, label, palette, holding, live, hasLevel, level, transcript }: {
-  tint: string; label: string; palette: ComposerPalette; holding: boolean; live: boolean;
+const holdHints = [
+  { action: "cancel", label: "左滑取消", Icon: X },
+  { action: "edit", label: "右滑编辑", Icon: Pencil },
+] as const;
+
+const glowCenter = {
+  send: { light: "#8bcaff", dark: "#b8e4ff" },
+  cancel: { light: "#ec8a90", dark: "#ffc2bb" },
+  edit: { light: "#62dec3", dark: "#a8fbe8" },
+};
+
+export function voiceHoldTint(action: VoiceHoldAction, palette: ComposerPalette) {
+  if (action === "cancel") return palette.cancel;
+  if (action === "edit") return palette.dark ? "#5be5c8" : "#00776a";
+  return palette.dark ? "#76baff" : "#1665cb";
+}
+
+export function VoiceHoldOverlay({ action, tint, label, palette, holding, live, hasLevel, level, transcript }: {
+  action: VoiceHoldAction; tint: string; label: string; palette: ComposerPalette; holding: boolean; live: boolean;
   hasLevel: boolean; level: Animated.Value; transcript?: string;
 }) {
   const [pulse] = useState(() => new Animated.Value(0));
-  const [reduceMotion, setReduceMotion] = useState(false);
+  const [reduceMotion, setReduceMotion] = useState(true);
   useEffect(() => {
     let current = true;
     void AccessibilityInfo.isReduceMotionEnabled().then((value) => { if (current) setReduceMotion(value); });
@@ -101,22 +164,40 @@ export function VoiceHoldOverlay({ tint, label, palette, holding, live, hasLevel
     loop.start();
     return () => { loop.stop(); pulse.setValue(0); };
   }, [hasLevel, holding, live, pulse, reduceMotion]);
+  const center = glowCenter[action][palette.dark ? "dark" : "light"];
   return (
     <View pointerEvents="none" style={styles.overlay}>
       {holding ? (
         <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
           <Svg width="100%" height="100%">
             <Defs>
-              <RadialGradient id="voice-hold-arc" cx="50%" cy="108%" rx="81%" ry="106%">
+              <RadialGradient id="voice-hold-arc" cx="50%" cy="104%" rx="59%" ry="98%">
                 <Stop offset="0%" stopColor={tint} />
-                <Stop offset="36%" stopColor={tint} stopOpacity={0.92} />
-                <Stop offset="62%" stopColor={tint} stopOpacity={0.5} />
-                <Stop offset="82%" stopColor={tint} stopOpacity={0.12} />
+                <Stop offset="28%" stopColor={tint} stopOpacity={palette.dark ? 0.82 : 0.92} />
+                <Stop offset="60%" stopColor={tint} stopOpacity={palette.dark ? 0.40 : 0.37} />
+                <Stop offset="83%" stopColor={tint} stopOpacity={0.08} />
                 <Stop offset="100%" stopColor={tint} stopOpacity={0} />
+              </RadialGradient>
+              <RadialGradient id="voice-hold-center" cx="50%" cy="104%" rx="44%" ry="55%">
+                <Stop offset="0%" stopColor={center} stopOpacity={0.9} />
+                <Stop offset="43%" stopColor={center} stopOpacity={0.47} />
+                <Stop offset="100%" stopColor={center} stopOpacity={0} />
               </RadialGradient>
             </Defs>
             <Rect width="100%" height="100%" fill="url(#voice-hold-arc)" />
+            <Rect width="100%" height="100%" fill="url(#voice-hold-center)" />
           </Svg>
+          <View style={styles.hints}>
+            {holdHints.map(({ action: side, label: hint, Icon }) => {
+              const selected = action === side;
+              const color = selected ? tint : palette.quiet;
+              return <View key={side} style={[styles.hint, side === "edit" && styles.rightHint]}>
+                <Icon size={14} color={color} strokeWidth={selected ? 2.3 : 1.8} />
+                <Text numberOfLines={1} maxFontSizeMultiplier={1.5} style={[styles.hintText, selected && styles.selectedHint, { color }]}>{hint}</Text>
+              </View>;
+            })}
+          </View>
+          <Text numberOfLines={1} maxFontSizeMultiplier={1.5} style={[styles.prompt, { color: palette.ink }]}>{label}</Text>
           <View style={styles.bars}>
             {barGroups.map((length, group) => {
               const start = barGroups.slice(0, group).reduce((sum, count) => sum + count, 0);
@@ -130,12 +211,13 @@ export function VoiceHoldOverlay({ tint, label, palette, holding, live, hasLevel
           </View>
         </View>
       ) : null}
-      <View style={[styles.cue, !holding && styles.processingCue]}>
-        {transcript ? <View style={[styles.preview, { backgroundColor: palette.surface }]}>
-          <Text ellipsizeMode="head" numberOfLines={1} style={[styles.transcript, { color: palette.ink }]}>{transcript}</Text>
-        </View> : null}
-        {holding ? <Text accessibilityElementsHidden importantForAccessibility="no" style={[styles.prompt, { color: palette.ink }]}>{label}</Text> : null}
-      </View>
+      {transcript ? (
+        <View style={[styles.previewRow, !holding && styles.processingPreview]}>
+          <View style={[styles.preview, { backgroundColor: palette.surface }]}>
+            <Text ellipsizeMode="head" numberOfLines={1} style={[styles.transcript, { color: palette.ink }]}>{transcript}</Text>
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -145,12 +227,17 @@ const styles = StyleSheet.create({
   centered: { justifyContent: "center" },
   label: { flexShrink: 1, fontSize: 15, includeFontPadding: false },
   bold: { fontWeight: "600", fontSize: 14 },
-  overlay: { position: "absolute", left: 0, right: 0, bottom: 0, height: 152, zIndex: 5 },
-  cue: { position: "absolute", bottom: 82, left: 24, right: 24, alignItems: "center", gap: 8 },
-  processingCue: { bottom: 58 },
+  overlay: { position: "absolute", left: 0, right: 0, bottom: 0, height: 168, zIndex: 5 },
+  hints: { position: "absolute", left: 26, right: 26, bottom: 98, flexDirection: "row", direction: "ltr", gap: 12 },
+  hint: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 4 },
+  rightHint: { justifyContent: "flex-end" },
+  hintText: { flexShrink: 1, fontSize: 12, fontWeight: "500", includeFontPadding: false },
+  selectedHint: { fontWeight: "700" },
+  previewRow: { position: "absolute", bottom: 131, left: 24, right: 24, alignItems: "center" },
+  processingPreview: { bottom: 58 },
   preview: { maxWidth: "100%", borderRadius: 7, paddingHorizontal: 9, paddingVertical: 5 },
   transcript: { fontSize: 15 },
-  prompt: { fontSize: 14, fontWeight: "600", textAlign: "center" },
+  prompt: { position: "absolute", bottom: 67, left: 24, right: 24, fontSize: 14, fontWeight: "600", textAlign: "center" },
   bars: { position: "absolute", bottom: 28, alignSelf: "center", width: "69%", height: 24, flexDirection: "row", alignItems: "center" },
   barGroup: { flexDirection: "row", alignItems: "center", justifyContent: "space-around", height: "100%" },
   bar: { width: 2, borderRadius: 1, backgroundColor: "#fff" },

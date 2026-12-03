@@ -2,7 +2,7 @@ import { Check, Clapperboard, GitFork, HatGlasses, PanelLeft, Pencil, Plus, Repe
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Alert, Animated, BackHandler, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { ViewToken } from 'react-native';
+import type { GestureResponderEvent, NativeTouchEvent, ViewToken } from 'react-native';
 import { ChatComposer, type ChatComposerHandle } from '../../composer/chat-composer';
 import { ComposerAnchorRegion, ModelPopover, ModelPopoverHost } from '../../composer/model-popover';
 import { composerAttachmentScope, prepareComposerAttachment, uploadComposerAttachment } from '../../composer/composer-api';
@@ -81,18 +81,44 @@ const LiveReply = memo(function LiveReply({ stream, environment, active, selecti
   </View>;
 });
 
-const ChatTimeline = memo(function ChatTimeline({ active, messages, stream, environment, hasEarlier, loadingEarlier, loadEarlier, loading, busy, speakingID, editID, list, selected, onToggle }: {
+const ChatTimeline = memo(function ChatTimeline({ active, messages, stream, environment, hasEarlier, loadingEarlier, loadEarlier, loading, busy, speakingID, editID, list, selected, onToggle, onBlankTap }: {
   active: boolean;
   messages: ChatMessage[]; stream: StreamRegion; environment: RowEnvironment;
   hasEarlier: boolean; loadingEarlier: boolean; loadEarlier: () => void; loading: boolean; busy: boolean; speakingID?: string; editID?: string;
   list: React.RefObject<FlatList<ChatMessage> | null>;
   selected?: ReadonlySet<string>; onToggle: (id: string) => void;
+  onBlankTap?: () => void;
 }) {
   const reverse = useMemo(() => messages.slice().reverse(), [messages]);
   const selecting = selected !== undefined;
   const live = useMemo(() => <LiveReply stream={stream} environment={environment} active={active} selecting={selecting} />, [stream, environment, active, selecting]);
   const { colors } = environment;
   const [visible, setVisible] = useState<ReadonlySet<string>>(() => new Set());
+  const tapStart = useRef<NativeTouchEvent | null>(null);
+  const momentumTarget = useRef<GestureResponderEvent['currentTarget'] | null>(null);
+  const clearTap = () => { tapStart.current = null; };
+  const withinTapSlop = (start: NativeTouchEvent, touch: NativeTouchEvent) =>
+    start.identifier === touch.identifier && Math.hypot(touch.pageX - start.pageX, touch.pageY - start.pageY) <= 8;
+  const blankTapHandlers = onBlankTap && {
+    onTouchStart: ({ target, currentTarget, nativeEvent }: GestureResponderEvent) => {
+      // Only accept the timeline surface itself. Descendants keep their own touches.
+      clearTap();
+      if (momentumTarget.current === currentTarget || nativeEvent.touches.length !== 1) return;
+      const scroll = list.current?.getNativeScrollRef();
+      if (target === currentTarget || (scroll && 'getInnerViewRef' in scroll && typeof scroll.getInnerViewRef === 'function' && target === scroll.getInnerViewRef())) {
+        tapStart.current = nativeEvent;
+      }
+    },
+    onTouchMove: ({ nativeEvent }: GestureResponderEvent) => {
+      if (tapStart.current && (nativeEvent.touches.length !== 1 || !withinTapSlop(tapStart.current, nativeEvent))) clearTap();
+    },
+    onTouchEnd: ({ nativeEvent }: GestureResponderEvent) => {
+      const start = tapStart.current;
+      clearTap();
+      if (start && nativeEvent.touches.length === 0 && withinTapSlop(start, nativeEvent) && nativeEvent.timestamp - start.timestamp < 500) onBlankTap();
+    },
+    onTouchCancel: clearTap,
+  };
   const updateVisible = useCallback(({ viewableItems }: { viewableItems: ViewToken<ChatMessage>[] }) => {
     const keys = new Set(viewableItems.map(({ key }) => key));
     setVisible((previous) => keys.size === previous.size && [...keys].every((key) => previous.has(key)) ? previous : keys);
@@ -116,10 +142,12 @@ const ChatTimeline = memo(function ChatTimeline({ active, messages, stream, envi
     </View>;
   }, [active, colors, environment, busy, speakingID, editID, visible, selected, onToggle]);
   const load = useCallback(() => { if (active && hasEarlier && !loadingEarlier) loadEarlier(); }, [active, hasEarlier, loadingEarlier, loadEarlier]);
-  if (!messages.length && !busy) return <View style={styles.empty}>
+  if (!messages.length && !busy) return <View style={styles.empty} {...blankTapHandlers}>
     {loading ? <ActivityIndicator color={colors.muted} /> : <Text style={{ color: colors.muted, fontSize: 17, fontWeight: '500' }}>有什么想聊的？</Text>}
   </View>;
-  return <FlatList data={reverse} ref={list} inverted renderItem={render} keyboardShouldPersistTaps="handled" style={styles.timeline}
+  return <FlatList data={reverse} ref={list} inverted renderItem={render} keyboardShouldPersistTaps={onBlankTap ? 'always' : 'handled'} style={styles.timeline}
+    {...blankTapHandlers} onScrollBeginDrag={clearTap}
+    onMomentumScrollBegin={(event) => { momentumTarget.current = event.currentTarget; clearTap(); }} onMomentumScrollEnd={() => { momentumTarget.current = null; }}
     keyExtractor={messageKey} viewabilityConfig={attachmentViewability} onViewableItemsChanged={updateVisible} initialNumToRender={11} maxToRenderPerBatch={8} windowSize={7}
     contentContainerStyle={styles.timelineContent} ListHeaderComponent={live} onEndReached={load} onEndReachedThreshold={0.35}
     ListFooterComponent={hasEarlier ? <View style={styles.loadEarlier}>{loadingEarlier ? <ActivityIndicator color={colors.muted} /> : <TextButton colors={colors} label="加载更早消息" onPress={load} />}</View> : null} />;
@@ -150,6 +178,7 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
   const scopeDraftKeys = useRef(new Map([[scope, draftKey]]));
   const [options, setOptions] = useState<Record<string, Record<string, unknown>>>({});
   const [localError, setLocalError] = useState('');
+  const [dictation, setDictation] = useState<{ scope: string; sessionID: string }>();
   const [stream] = useState(createStreamRegion);
   const list = useRef<FlatList<ChatMessage>>(null);
   const composerRef = useRef<ChatComposerHandle>(null);
@@ -163,9 +192,23 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
   const { enabled: completionNotifications } = useNativeCompletionNotifications(session);
   const latest = useRef({ runtime, session, audio, scope, active });
   latest.current = { runtime, session, audio, scope, active };
+  const updateDictation = useCallback((listening: boolean) => {
+    if (listening && (!latest.current.active || latest.current.scope !== scope || latest.current.session.sessionID !== session.sessionID)) return;
+    setDictation((current) => {
+      const same = current?.scope === scope && current.sessionID === session.sessionID;
+      if (listening) return same ? current : { scope, sessionID: session.sessionID };
+      return same ? undefined : current;
+    });
+  }, [scope, session.sessionID]);
+  const stopDictationFromTimeline = useCallback(() => {
+    if (latest.current.active && latest.current.scope === scope && latest.current.session.sessionID === session.sessionID) {
+      composerRef.current?.stopDictation();
+    }
+  }, [scope, session.sessionID]);
   const { conversation, messages, streamingMessage, busy, temporary, project } = runtime;
   const screenshotSelected = screenshotSelection?.scope === scope ? screenshotSelection.selected : undefined;
   const selectingScreenshots = screenshotSelected !== undefined;
+  const listening = dictation?.scope === scope && dictation.sessionID === session.sessionID;
   const storedDraft = entries[draftKey];
   const draft = temporary ? temporaryDraft : storedDraft?.text || '';
   const firstConversation = useRef<string | undefined>(undefined);
@@ -523,7 +566,8 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
               onShareMenu={conversation || canScreenshot ? (getAnchor) => { Keyboard.dismiss(); setPopup({ kind: 'conversation-menu', stage: 'transfer', getAnchor }); } : undefined}
               onTemporary={() => newChat(!temporary)} onReadAloud={audio.toggleAutoRead} />
             <ChatTimeline key={`timeline-${scope}`} active={active} messages={messages} stream={stream} environment={environment} hasEarlier={runtime.hasEarlier} loadingEarlier={runtime.loadingEarlier} loadEarlier={runtime.loadEarlier}
-              loading={runtime.loading} busy={busy} speakingID={audio.speakingID} editID={editID} list={list} selected={screenshotSelected} onToggle={toggleScreenshot} />
+              loading={runtime.loading} busy={busy} speakingID={audio.speakingID} editID={editID} list={list} selected={screenshotSelected} onToggle={toggleScreenshot}
+              onBlankTap={Platform.OS === 'android' && active && listening && !selectingScreenshots ? stopDictationFromTimeline : undefined} />
             {error && <View style={[styles.error, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <View style={styles.errorBody}>
                 <Text selectable accessibilityRole="alert" style={{ color: colors.danger, fontSize: 13 }}>{error}</Text>
@@ -549,6 +593,7 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
                 sendShortcut={resolveChatSendShortcut(settings['chat.send_on_enter'])}
                 heightPreference={settings['chat.input_height']}
                 voiceEnabled={active && !selectingScreenshots}
+                onDictationChange={updateDictation}
                 savedDraftFiles={!temporary && draftsReady && preserveDrafts ? storedDraft?.files ?? emptySavedFiles : undefined}
                 onSavedDraftFilesChange={changeSavedFiles} />
               {temporary && <Pressable accessibilityRole="button" accessibilityHint="查看临时对话说明"

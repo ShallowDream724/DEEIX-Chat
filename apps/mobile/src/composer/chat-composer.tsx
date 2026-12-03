@@ -24,7 +24,10 @@ import { modelNativeTools, selectedControls, toggleTool, type ComposerTool } fro
 import { useComposerPalette, type ComposerPalette as Palette } from "./composer-theme";
 import { followDraftEdit, replaceDraftRange, resolveComposerTrigger, type DraftSelection } from "./draft-selection";
 import { ModelControls, type ModelPanel, type PinPreferences } from "./model-controls";
-import { VoiceHoldOverlay, VoiceSurface } from "./voice-hold-overlay";
+import { VoiceHoldOverlay, VoiceSurface, voiceHoldTint } from "./voice-hold-overlay";
+import { useComposerSpeechActions } from "./use-composer-speech-actions";
+import { useVoicePreview } from "./use-voice-preview";
+import { SpeechDraftInput } from "./speech-draft-input";
 
 export type { ChatComposerHandle, ChatComposerProps, ComposerAttachment, ComposerGenerationSettings, ComposerModel, ComposerSavedFile, ComposerSendInput } from "./composer-contract";
 
@@ -178,16 +181,14 @@ export function ChatComposer({
   ref, value, onChangeText, onSend, disabled = false, busy = false, onStop, models = emptyModels, modelId, onModelChange,
   params, onParamsChange, origin, fetcher, temporary = false, conversationKey = "", accountKey = "", sessionID = "", session,
   preserveDrafts = true, restoreDraftOnFailure = true, reuseModelOptions = true, sendShortcut = "enter", heightPreference, billingEnabled = true,
-  savedDraftFiles, onSavedDraftFilesChange, voiceEnabled = true,
+  savedDraftFiles, onSavedDraftFilesChange, voiceEnabled = true, onDictationChange,
 }: ChatComposerProps) {
   const palette = useComposerPalette();
   const request = useMemo<typeof fetch>(() => fetcher ?? ((url, init) => fetch(new URL(String(url), origin).href, init)), [fetcher, origin]);
   const input = useRef<TextInput>(null);
   const [editing, setEditing] = useState(false);
   const [voiceSelected, setVoiceMode] = useState(false);
-  const voiceMode = voiceEnabled && voiceSelected;
-  const [voiceHeld, setVoiceHeld] = useState(false);
-  const [voiceCancel, setVoiceCancel] = useState(false);
+  const voiceMode = voiceEnabled && voiceSelected && !value.length;
   const [inputHeight, setInputHeight] = useState(24);
   const minimumHeight = heightPreference === "loose" ? 48 : 24;
   const maximumHeight = heightPreference === "compact" ? 62 : heightPreference === "loose" ? 156 : 103;
@@ -217,8 +218,6 @@ export function ChatComposer({
   const valueRef = useRef(value);
   const selectionRef = useRef(selection);
   const lifecycle = useRef(0);
-  const voiceRef = useRef(voice);
-  const voiceAttempt = useRef<{ scopeKey: string; released: boolean } | null>(null);
   const keepDrafts = useRef(preserveDrafts);
   const uploadController = useRef<AbortController | null>(null);
   const eagerUpload = useRef<PendingAttachmentUpload | null>(null);
@@ -235,7 +234,6 @@ export function ChatComposer({
   if (currentExtras.current.scopeKey === scopeKey) currentExtras.current = { scopeKey, attachments, commands: selectionChips };
   valueRef.current = value;
   selectionRef.current = selection;
-  voiceRef.current = voice;
   keepDrafts.current = preserveDrafts;
   pinsRef.current = preferences.pins;
   const model = models.find((entry) => entry.platformModelName === modelId) ?? models[0];
@@ -254,9 +252,30 @@ export function ChatComposer({
   const knowledgeEnabled = filePolicy?.ragAvailable !== false;
   const activeCommandTab = !knowledgeEnabled && commandTab === "knowledge" ? "all" : commandTab;
   const results = useComposerCommands(commandKind, trigger?.query ?? "", activeCommandTab, commandPage, origin, accountKey, request, temporary, knowledgeEnabled, models);
-  const voiceActive = voiceHeld || voice.status !== "idle";
-  const sendVoice = useRef({ scopeKey, send });
-  sendVoice.current = { scopeKey, send };
+  const speech = useComposerSpeechActions({
+    scope: scopeKey, enabled: voiceEnabled, draft: value, voice,
+    canStart: () => !disabled && !busy && !submitting && !uploadController.current,
+    insertion: () => ({ base: valueRef.current, range: selectionRef.current }),
+    keyboard: () => ({ fieldFocused: Boolean(input.current?.isFocused()), keyboardVisible: Keyboard.isVisible() }),
+    started: (mode) => {
+      setNotice(undefined);
+      setModelPanel(null);
+      setAttachmentTray(false);
+      if (mode === "hold") Keyboard.dismiss();
+      else setVoiceMode(false);
+    },
+    commit: (text, caret, focus) => { setVoiceMode(false); setDraft(text, caret, focus); },
+    send: (text, current) => send(text, [], current), notice: setNotice,
+  });
+  const voiceAttempt = speech.owner;
+  const voiceHeld = speech.mode === "hold" && !speech.attempt?.released;
+  const dictating = speech.mode === "dictate";
+  useLayoutEffect(() => {
+    if (!dictating) return;
+    onDictationChange?.(true);
+    return () => onDictationChange?.(false);
+  }, [dictating, onDictationChange]);
+  const voiceActive = Boolean(speech.mode) || voice.status !== "idle";
   const preserveFiles = preserveDrafts && !temporary && savedDraftFiles !== undefined && restoredFilesScope === scopeKey;
   const persistence = useRef({ enabled: preserveFiles, update: onSavedDraftFilesChange });
   persistence.current = { enabled: preserveFiles, update: onSavedDraftFilesChange };
@@ -323,22 +342,6 @@ export function ChatComposer({
       if (temporary && preparationScope) disposePreparedAttachments(preparationScope);
     };
   }, [preparationScope, scopeKey, temporary]);
-
-  useLayoutEffect(() => {
-    setVoiceHeld(false);
-    setVoiceCancel(false);
-    return () => {
-      voiceAttempt.current = null;
-      voiceRef.current.cancel();
-    };
-  }, [scopeKey, voiceEnabled]);
-
-  useEffect(() => {
-    if (voice.status !== "idle" || !voiceHeld || voiceAttempt.current?.released) return;
-    voiceAttempt.current = null;
-    setVoiceHeld(false);
-    setVoiceCancel(false);
-  }, [voice.status, voiceHeld]);
 
   useEffect(() => () => {
     if (sessionID) disposePreparedAttachments(sessionID);
@@ -436,8 +439,8 @@ export function ChatComposer({
   useEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       const attempt = voiceAttempt.current;
-      if (attempt && (!attempt.released || voiceRef.current.status !== "idle")) {
-        cancelVoice();
+      if (attempt) {
+        speech.cancel();
         return true;
       }
       if (modelPanel) { setModelPanel(null); return true; }
@@ -453,8 +456,9 @@ export function ChatComposer({
   useEffect(() => {
     if (Platform.OS !== "android") return;
     const subscription = Keyboard.addListener("keyboardDidHide", () => {
-      // Android Back can leave the empty input focused after dismissing the IME.
-      if (!valueRef.current) input.current?.blur();
+      // Android Back may leave a focused editor with no IME. Reset that stale
+      // focus so the next tap opens the keyboard on both empty and filled drafts.
+      if (voiceAttempt.current?.mode !== "dictate") input.current?.blur();
     });
     return () => subscription.remove();
   }, []);
@@ -476,7 +480,8 @@ export function ChatComposer({
       return true;
     },
     hasPendingContent: () => attachments.length > 0 || selectionChips.length > 0 || voiceActive,
-    cancelVoice,
+    cancelVoice: speech.cancel,
+    stopDictation: speech.stopDictation,
     generationSettings,
   }));
 
@@ -795,61 +800,18 @@ export function ChatComposer({
     Keyboard.dismiss();
   }
 
-  function cancelVoice() {
-    voiceAttempt.current = null;
-    setVoiceHeld(false);
-    setVoiceCancel(false);
-    voiceRef.current.cancel();
-  }
-
-  function startVoice() {
-    if (!voiceEnabled || disabled || busy || uploadController.current || voiceAttempt.current || voiceRef.current.status !== "idle") return false;
-    if (!voiceRef.current.start()) return false;
-    voiceAttempt.current = { scopeKey, released: false };
-    setVoiceHeld(true);
-    setNotice(undefined);
-    setVoiceCancel(false);
-    setModelPanel(null);
-    setAttachmentTray(false);
-    Keyboard.dismiss();
-    return true;
-  }
-
-  function endVoice(cancel: boolean) {
-    const attempt = voiceAttempt.current;
-    if (!attempt || attempt.released) return;
-    if (cancel) { cancelVoice(); return; }
-    attempt.released = true;
-    setVoiceHeld(false);
-    setVoiceCancel(false);
-    const isCurrent = () => attempt === voiceAttempt.current && attempt.scopeKey === sendVoice.current.scopeKey;
-    void voiceRef.current.finish().then(async (transcript) => {
-      if (!transcript || !isCurrent()) return;
-      const sent = await sendVoice.current.send(transcript, [], isCurrent);
-      if (sent || !isCurrent()) return;
-      const current = valueRef.current;
-      const draft = current ? `${current}\n${transcript}` : transcript;
-      setVoiceMode(false);
-      setDraft(draft, draft.length, false);
-      setNotice("语音未发送，转写已保留在草稿中");
-    }).finally(() => {
-      if (attempt === voiceAttempt.current) voiceAttempt.current = null;
-    });
-  }
-
   const selectKeys = new Set(selectionChips.map((command) => command.key));
   for (const entry of attachments) if (entry.saved) selectKeys.add(`file:${entry.saved.fileID}`);
   if (activeID) selectKeys.add(`model:${activeID}`);
   const voiceDisabled = !voiceEnabled || disabled || submitting || busy || voice.status === "transcribing";
-  const showVoiceSurface = voiceActive || voiceMode || (!value && !voiceDisabled);
-  const showVoiceLabel = showVoiceSurface && (voiceActive || voiceMode || !editing);
-  const voiceTint = voiceCancel ? palette.cancel : palette.active;
-  const voicePrompt = voiceCancel ? "松手取消" : voice.atLimit ? "已达录音上限，松手发送" : "松手发送，上移取消";
+  const showVoiceSurface = !dictating && (speech.mode === "hold" || voiceMode || (!value && !voiceDisabled));
+  const showVoiceLabel = showVoiceSurface && (speech.mode === "hold" || voiceMode || !editing);
+  const voiceTint = voiceHoldTint(dictating ? "send" : speech.action, palette);
+  const voicePrompt = speech.action === "cancel" ? "松手取消" : speech.action === "edit" ? "松手编辑文字" : "松手发送";
   const voiceLabel = voice.status === "recording" ? voicePrompt : voice.status === "transcribing" ? "正在转写"
-    : voiceHeld ? voiceCancel ? "松手取消" : "正在启动录音" : voiceMode ? "按住说话" : placeholder;
+    : voiceHeld ? "正在启动录音" : voiceMode ? "按住说话" : placeholder;
   const showVoiceHold = voice.status === "recording" && voiceHeld;
-  const voicePreview = voiceAttempt.current?.scopeKey === scopeKey && !voiceCancel && (showVoiceHold || voice.status === "transcribing")
-    ? voice.snapshot?.trim() : undefined;
+  const showHoldPreview = speech.mode === "hold" && (showVoiceHold || voice.status === "transcribing");
   const effectiveNotice = notice || voice.error;
 
   return (
@@ -858,12 +820,17 @@ export function ChatComposer({
         results={results} tab={activeCommandTab} selected={selectKeys} onTab={(tab) => { setCommandTab(tab); setCommandPage(1); }}
         onSelect={chooseCommand} onClose={closeCommands} onMore={() => setCommandPage((page) => page + 1)} /> : null}
       <ModelControls model={model} models={models} recent={preferences.recent} pins={preferences.pins} selections={selections}
+        dictation={voiceEnabled && (value.length > 0 || dictating) ? {
+          active: dictating, listening: voice.status === "recording", level: voice.level, ending: dictating && !!speech.attempt?.released,
+          disabled: !dictating && (voiceActive || voiceDisabled),
+          onPress: () => { if (!speech.stopDictation()) speech.begin("dictate"); },
+        } : undefined}
         tools={activeTools} options={options} panel={modelPanel} palette={palette} origin={origin} session={session} billingEnabled={billingEnabled}
         onPanel={(panel) => { if (panel && panel.kind !== "advanced" && panel.kind !== "control") Keyboard.dismiss(); setModelPanel(panel); closeCommands(); setAttachmentTray(false); }}
         onSelect={chooseModel} onControl={chooseControl} onTool={(tool: ComposerTool) => chooseOptions(toggleTool(options, tool, activeTools))}
         onPin={choosePin}
         onOptions={chooseOptions} />
-      <View style={[styles.card, { borderColor: voiceActive ? (voiceCancel ? palette.cancel : palette.active) : palette.edge, backgroundColor: palette.surface, shadowColor: palette.ink }]}>
+      <View style={[styles.card, { borderColor: voiceActive ? voiceTint : palette.edge, backgroundColor: palette.surface, shadowColor: palette.ink }]}>
         {attachments.length || selectionChips.length ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={styles.chips}>
             {attachments.map((attachment) => (
@@ -902,7 +869,9 @@ export function ChatComposer({
               if (!voiceMode && currentExtras.current.scopeKey === scopeKey) void send(nativeEvent.text.trim());
             }}>
             {!voiceMode ? (
-              <TextInput ref={input} editable={!disabled} multiline value={value}
+              <SpeechDraftInput field={input} editable={!disabled} multiline value={value}
+                recording={dictating ? speech.attempt : null} tint={voiceTint}
+                takeOver={(text) => { speech.cancel(); onDraftChange(text); }}
                 placeholder={showVoiceLabel ? undefined : voiceDisabled ? "发消息" : placeholder} placeholderTextColor={palette.muted}
                 accessibilityLabel="发消息" accessibilityElementsHidden={showVoiceLabel}
                 importantForAccessibility={showVoiceLabel ? "no" : "auto"} autoCapitalize="none" underlineColorAndroid="transparent"
@@ -924,14 +893,14 @@ export function ChatComposer({
             <VoiceSurface label={voiceLabel} held={voiceHeld} handlesTouch={showVoiceSurface} accessible={showVoiceLabel}
               centerInset={voiceMode ? inputIconWidth + inputRowGap : undefined} disabled={voiceDisabled}
               color={voiceActive ? voice.status === "recording" ? "transparent" : voiceTint : voiceMode ? palette.ink : palette.muted}
-              onTap={voiceMode ? undefined : focusInput} onStart={startVoice} onEnd={endVoice} onCancelChange={setVoiceCancel} />
+              onTap={voiceMode ? undefined : focusInput} onStart={() => speech.begin("hold")} onEnd={speech.finish} onActionChange={speech.setAction} />
           </ComposerKeyboardScope>
           {busy && onStop ? (
             <ComposerIcon label="停止生成" onPress={onStop} primary={palette}><Square size={14} fill={palette.inverse} color={palette.inverse} /></ComposerIcon>
-          ) : shouldShowActivity(submitting, voice.status) ? (
+          ) : submitting || (!dictating && voice.status === "transcribing") ? (
             <View accessibilityLabel={submitting ? "正在发送" : "正在转写"} style={styles.icon}><ActivityIndicator color={palette.active} /></View>
-          ) : canSend && !voiceActive && !voiceMode ? (
-            <ComposerIcon label="发送" disabled={disabled || busy} onPress={() => void send()} primary={palette}>
+          ) : canSend && (!voiceActive || dictating) && !voiceMode ? (
+            <ComposerIcon label="发送" disabled={disabled || busy || dictating} onPress={() => void send()} primary={palette}>
               <ArrowUp size={20} strokeWidth={2.25} color={palette.inverse} />
             </ComposerIcon>
           ) : (
@@ -953,8 +922,9 @@ export function ChatComposer({
         </View>
       ) : null}
       {effectiveNotice ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{effectiveNotice}</Text> : null}
-      {showVoiceHold || voicePreview ? <VoiceHoldOverlay tint={voiceTint} label={voicePrompt} palette={palette}
-        holding={showVoiceHold} live={!voice.atLimit} hasLevel={voice.hasLevel} level={voice.level} transcript={voicePreview} /> : null}
+      {showHoldPreview && speech.attempt ? <HoldFeedback segment={speech.attempt.id} tint={voiceTint} label={voicePrompt} palette={palette}
+        action={speech.action} holding={showVoiceHold} live={!voice.atLimit} hasLevel={voice.hasLevel} level={voice.level}
+        transcript={speech.attempt.lastSnapshot} /> : null}
       {cameraMode ? <CameraComposer visible mode={cameraMode} onClose={() => setCameraMode(undefined)} options={cameraOptions} onSubmit={(files, mode, details) => {
         if (currentExtras.current.scopeKey !== scopeKey) return;
         setCameraMode(undefined);
@@ -971,8 +941,9 @@ export function ChatComposer({
   );
 }
 
-function shouldShowActivity(submitting: boolean, status: string) {
-  return submitting || status === "transcribing";
+function HoldFeedback({ segment, transcript, ...overlay }: Parameters<typeof VoiceHoldOverlay>[0] & { segment: number }) {
+  const preview = useVoicePreview({ segmentKey: segment, active: true, snapshot: transcript ?? "", immediate: !overlay.holding });
+  return <VoiceHoldOverlay {...overlay} transcript={preview} />;
 }
 
 function ComposerIcon({ label, onPress, children, disabled, expanded, primary }: {
