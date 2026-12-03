@@ -47,6 +47,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
   const [error, setError] = useState<string | null>(null);
   const [atLimit, setAtLimit] = useState(false);
   const [hasLevel, setHasLevel] = useState(false);
+  const [snapshot, setSnapshot] = useState('');
   const [level] = useState(() => new Animated.Value(0));
   const current = useRef<Attempt | null>(null);
   const micOwner = useRef<Attempt | null>(null);
@@ -126,7 +127,10 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     clearTimeout(attempt.startupTimer);
     stopMicrophone(attempt);
     attempt.bufferedAudio.length = 0;
-    if (!current.current || current.current === attempt) level.setValue(0);
+    if (!current.current || current.current === attempt) {
+      level.setValue(0);
+      setSnapshot('');
+    }
     if (!succeeded) {
       attempt.controller.abort();
       if (attempt.sessionID) {
@@ -205,6 +209,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     setError(null);
     setAtLimit(false);
     setHasLevel(false);
+    setSnapshot('');
     level.setValue(0);
     setStatus('preparing');
     attempt.startupTimer = setTimeout(() => fail(attempt, new Error('启动语音输入超时')), STARTUP_TIMEOUT);
@@ -242,12 +247,15 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
       inputMode = provider === 'browser' ? 'system' : 'network';
       const duration = limitDuration(capabilities.max_recording_duration_ms || DEFAULT_DURATION, MAX_DURATION);
       const reportError = (cause: Error) => fail(attempt, cause);
+      const reportSnapshot = (text: string) => {
+        if (current.current === attempt && attempt.phase !== 'transcribing') setSnapshot(text);
+      };
       let capture: VoiceCapture;
       if (provider === 'browser') {
         if (micOwner.current === attempt || attempt.recordingAt !== undefined) throw new Error(speechError('speech.input_provider_changed'));
         if (permission) await permission;
         if (signal.aborted) return;
-        capture = await createSystemRecognition(duration, signal, reportError, (value) => reportLevel(attempt, value));
+        capture = await createSystemRecognition(duration, signal, reportError, (value) => reportLevel(attempt, value), reportSnapshot);
       } else {
         const input = selectedCloudInput(capabilities);
         if (!input) throw new Error('站点选用的语音输入服务当前不可用');
@@ -265,7 +273,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
         const sessionDuration = limitDuration(session.max_duration_ms, configuredDuration);
         enforceDuration(attempt, sessionDuration);
         capture = input.streaming
-          ? await createStreamingCapture(origin, session, sessionDuration, signal, reportError)
+          ? await createStreamingCapture(origin, session, sessionDuration, signal, reportError, reportSnapshot)
           : createWaveCapture(request, session, draftID, sessionDuration, signal);
       }
 
@@ -357,5 +365,5 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     };
   }, [accountScope, cancel, origin, retire, userID]);
 
-  return { start, finish, cancel, status, error, atLimit, hasLevel, level };
+  return { start, finish, cancel, status, error, atLimit, hasLevel, level, snapshot };
 }

@@ -218,7 +218,7 @@ export function ChatComposer({
   const selectionRef = useRef(selection);
   const lifecycle = useRef(0);
   const voiceRef = useRef(voice);
-  const voiceAttempt = useRef<{ released: boolean } | null>(null);
+  const voiceAttempt = useRef<{ scopeKey: string; released: boolean } | null>(null);
   const keepDrafts = useRef(preserveDrafts);
   const uploadController = useRef<AbortController | null>(null);
   const eagerUpload = useRef<PendingAttachmentUpload | null>(null);
@@ -255,8 +255,8 @@ export function ChatComposer({
   const activeCommandTab = !knowledgeEnabled && commandTab === "knowledge" ? "all" : commandTab;
   const results = useComposerCommands(commandKind, trigger?.query ?? "", activeCommandTab, commandPage, origin, accountKey, request, temporary, knowledgeEnabled, models);
   const voiceActive = voiceHeld || voice.status !== "idle";
-  const sendVoice = useRef(send);
-  sendVoice.current = send;
+  const sendVoice = useRef({ scopeKey, send });
+  sendVoice.current = { scopeKey, send };
   const preserveFiles = preserveDrafts && !temporary && savedDraftFiles !== undefined && restoredFilesScope === scopeKey;
   const persistence = useRef({ enabled: preserveFiles, update: onSavedDraftFilesChange });
   persistence.current = { enabled: preserveFiles, update: onSavedDraftFilesChange };
@@ -435,6 +435,11 @@ export function ChatComposer({
   useEffect(() => { setCommandPage(1); }, [trigger?.query]);
   useEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      const attempt = voiceAttempt.current;
+      if (attempt && (!attempt.released || voiceRef.current.status !== "idle")) {
+        cancelVoice();
+        return true;
+      }
       if (modelPanel) { setModelPanel(null); return true; }
       if (attachmentTray) { setAttachmentTray(false); return true; }
       if (commandKind) { closeCommands(); return true; }
@@ -800,13 +805,13 @@ export function ChatComposer({
   function startVoice() {
     if (!voiceEnabled || disabled || busy || uploadController.current || voiceAttempt.current || voiceRef.current.status !== "idle") return false;
     if (!voiceRef.current.start()) return false;
-    const attempt = { released: false };
-    voiceAttempt.current = attempt;
+    voiceAttempt.current = { scopeKey, released: false };
     setVoiceHeld(true);
     setNotice(undefined);
     setVoiceCancel(false);
     setModelPanel(null);
     setAttachmentTray(false);
+    Keyboard.dismiss();
     return true;
   }
 
@@ -817,10 +822,10 @@ export function ChatComposer({
     attempt.released = true;
     setVoiceHeld(false);
     setVoiceCancel(false);
-    const isCurrent = () => attempt === voiceAttempt.current;
+    const isCurrent = () => attempt === voiceAttempt.current && attempt.scopeKey === sendVoice.current.scopeKey;
     void voiceRef.current.finish().then(async (transcript) => {
       if (!transcript || !isCurrent()) return;
-      const sent = await sendVoice.current(transcript, [], isCurrent);
+      const sent = await sendVoice.current.send(transcript, [], isCurrent);
       if (sent || !isCurrent()) return;
       const current = valueRef.current;
       const draft = current ? `${current}\n${transcript}` : transcript;
@@ -828,7 +833,7 @@ export function ChatComposer({
       setDraft(draft, draft.length, false);
       setNotice("语音未发送，转写已保留在草稿中");
     }).finally(() => {
-      if (isCurrent()) voiceAttempt.current = null;
+      if (attempt === voiceAttempt.current) voiceAttempt.current = null;
     });
   }
 
@@ -842,6 +847,9 @@ export function ChatComposer({
   const voicePrompt = voiceCancel ? "松手取消" : voice.atLimit ? "已达录音上限，松手发送" : "松手发送，上移取消";
   const voiceLabel = voice.status === "recording" ? voicePrompt : voice.status === "transcribing" ? "正在转写"
     : voiceHeld ? voiceCancel ? "松手取消" : "正在启动录音" : voiceMode ? "按住说话" : placeholder;
+  const showVoiceHold = voice.status === "recording" && voiceHeld;
+  const voicePreview = voiceAttempt.current?.scopeKey === scopeKey && !voiceCancel && (showVoiceHold || voice.status === "transcribing")
+    ? voice.snapshot?.trim() : undefined;
   const effectiveNotice = notice || voice.error;
 
   return (
@@ -945,8 +953,8 @@ export function ChatComposer({
         </View>
       ) : null}
       {effectiveNotice ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{effectiveNotice}</Text> : null}
-      {voice.status === "recording" && voiceHeld ? <VoiceHoldOverlay tint={voiceTint} label={voicePrompt} labelColor={palette.ink}
-        live={!voice.atLimit} hasLevel={voice.hasLevel} level={voice.level} /> : null}
+      {showVoiceHold || voicePreview ? <VoiceHoldOverlay tint={voiceTint} label={voicePrompt} palette={palette}
+        holding={showVoiceHold} live={!voice.atLimit} hasLevel={voice.hasLevel} level={voice.level} transcript={voicePreview} /> : null}
       {cameraMode ? <CameraComposer visible mode={cameraMode} onClose={() => setCameraMode(undefined)} options={cameraOptions} onSubmit={(files, mode, details) => {
         if (currentExtras.current.scopeKey !== scopeKey) return;
         setCameraMode(undefined);

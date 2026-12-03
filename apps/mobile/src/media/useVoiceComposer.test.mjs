@@ -25,6 +25,7 @@ const mocks = {
     useCallback: (callback) => callback,
     useMemo: (callback) => callback(),
     useEffect: (effect) => fixture.cleanups.push(effect()),
+    useLayoutEffect: (effect) => fixture.cleanups.push(effect()),
   },
   'react-native': {
     AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },

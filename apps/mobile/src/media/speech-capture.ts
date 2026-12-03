@@ -96,6 +96,7 @@ export async function createStreamingCapture(
   duration: number,
   signal: AbortSignal,
   fail: (error: Error) => void,
+  onSnapshot?: (text: string) => void,
 ): Promise<VoiceCapture> {
   const codec = Platform.OS === 'android' ? requireOptionalNativeModule<OpusModule>('DeeixOpus') : null;
   if (!codec) throw new Error('此设备无法使用站点配置的实时语音服务');
@@ -204,6 +205,8 @@ export async function createStreamingCapture(
       ready = true;
       clearTimeout(readyTimer);
       markReady();
+    } else if (event.type === 'transcript') {
+      if (ready && typeof event.text === 'string' && event.text.trim()) onSnapshot?.(event.text);
     } else if (event.type === 'final') {
       live = false;
       complete({ text: event.text ?? '' });

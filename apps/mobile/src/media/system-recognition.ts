@@ -19,12 +19,15 @@ export async function createSystemRecognition(
   signal: AbortSignal,
   fail: (error: Error) => void,
   onLevel: (level: number) => void,
+  onSnapshot?: (text: string) => void,
 ): Promise<VoiceCapture> {
   if (!recognizer.isRecognitionAvailable()) throw new Error('此设备没有可用的系统语音识别服务');
   const permission = await recognizer.requestPermissionsAsync();
   if (signal.aborted) throw new Error('录音已取消');
   if (!permission.granted) throw new Error('请在系统设置中允许使用麦克风和语音识别');
 
+  const language = Intl.DateTimeFormat().resolvedOptions().locale;
+  const separator = /^(zh|ja)(-|$)/i.test(language) ? '' : ' ';
   let stopped = false;
   let ended = false;
   let disposed = false;
@@ -38,9 +41,8 @@ export async function createSystemRecognition(
   const readyTimer = setTimeout(() => settle({ error: new Error('系统语音识别启动超时') }), 8000);
   let finalTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function text() {
-    const language = Intl.DateTimeFormat().resolvedOptions().locale;
-    return segments.join(/^(zh|ja)(-|$)/i.test(language) ? '' : ' ');
+  function text(includePartial = false) {
+    return (includePartial && partial ? [...segments, partial] : segments).join(separator);
   }
 
   function settle(result: { text: string } | { error: Error }) {
@@ -63,6 +65,7 @@ export async function createSystemRecognition(
       if (!stopped && !ended && Number.isFinite(value)) onLevel(Math.max(0, Math.min(1, value / 10)));
     }),
     recognizer.addListener('result', ({ results, isFinal }) => {
+      if (ended || disposed) return;
       const transcript = results[0]?.transcript.trim();
       if (!transcript) return;
       if (isFinal) {
@@ -71,6 +74,7 @@ export async function createSystemRecognition(
       } else {
         partial = transcript;
       }
+      onSnapshot?.(text(true));
     }),
     recognizer.addListener('error', ({ error }) => {
       if (error === 'no-speech' || error === 'speech-timeout') {
@@ -106,7 +110,7 @@ export async function createSystemRecognition(
   signal.addEventListener('abort', dispose, { once: true });
   try {
     recognizer.start({
-      lang: Intl.DateTimeFormat().resolvedOptions().locale,
+      lang: language,
       interimResults: true,
       maxAlternatives: 1,
       volumeChangeEventOptions: { enabled: true, intervalMillis: 80 },

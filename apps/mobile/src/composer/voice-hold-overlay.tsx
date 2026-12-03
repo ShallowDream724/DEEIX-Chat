@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
 import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
+import type { ComposerPalette } from "./composer-theme";
 
 const cancelDistance = 56;
 const holdDelay = 250;
@@ -36,9 +37,10 @@ export function VoiceSurface({ label, color, disabled, held, handlesTouch, acces
         : [{ name: "activate" }, { name: "longpress", label: "开始录音" }]}
       onAccessibilityAction={({ nativeEvent: { actionName } }) => {
         if (disabled) return;
-        if (held) onEnd(actionName === "cancelRecording");
-        else if (actionName === "activate" && onTap) onTap();
-        else onStart();
+        if (held) {
+          if (actionName === "activate" || actionName === "cancelRecording") onEnd(actionName === "cancelRecording");
+        } else if (actionName === "activate" && onTap) onTap();
+        else if (actionName === "activate" || actionName === "longpress") onStart();
       }}
       pointerEvents={handlesTouch ? "auto" : "none"} onStartShouldSetResponder={() => !disabled}
       onResponderGrant={({ nativeEvent: { pageX, pageY, identifier, touches } }) => {
@@ -80,8 +82,9 @@ const bars = Array.from({ length: 42 }, (_, index) => {
   return { height: 4 + envelope * variation * 17, opacity: 0.3 + 0.7 * envelope };
 });
 
-export function VoiceHoldOverlay({ tint, label, labelColor, live, hasLevel, level }: {
-  tint: string; label: string; labelColor: string; live: boolean; hasLevel: boolean; level: Animated.Value;
+export function VoiceHoldOverlay({ tint, label, palette, holding, live, hasLevel, level, transcript }: {
+  tint: string; label: string; palette: ComposerPalette; holding: boolean; live: boolean;
+  hasLevel: boolean; level: Animated.Value; transcript?: string;
 }) {
   const [pulse] = useState(() => new Animated.Value(0));
   const [reduceMotion, setReduceMotion] = useState(false);
@@ -92,37 +95,46 @@ export function VoiceHoldOverlay({ tint, label, labelColor, live, hasLevel, leve
     return () => { current = false; subscription.remove(); };
   }, []);
   useEffect(() => {
-    if (!live || hasLevel || reduceMotion) return;
+    if (!holding || !live || hasLevel || reduceMotion) return;
     const move = (toValue: number) => Animated.timing(pulse, { toValue, duration: 540, easing: Easing.inOut(Easing.sin), useNativeDriver: true, isInteraction: false });
     const loop = Animated.loop(Animated.sequence([move(1), move(0)]));
     loop.start();
     return () => { loop.stop(); pulse.setValue(0); };
-  }, [hasLevel, live, pulse, reduceMotion]);
+  }, [hasLevel, holding, live, pulse, reduceMotion]);
   return (
-    <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.overlay}>
-      <Svg width="100%" height="100%">
-        <Defs>
-          <RadialGradient id="voice-hold-arc" cx="50%" cy="108%" rx="81%" ry="106%">
-            <Stop offset="0%" stopColor={tint} />
-            <Stop offset="36%" stopColor={tint} stopOpacity={0.92} />
-            <Stop offset="62%" stopColor={tint} stopOpacity={0.5} />
-            <Stop offset="82%" stopColor={tint} stopOpacity={0.12} />
-            <Stop offset="100%" stopColor={tint} stopOpacity={0} />
-          </RadialGradient>
-        </Defs>
-        <Rect width="100%" height="100%" fill="url(#voice-hold-arc)" />
-      </Svg>
-      <Text style={[styles.prompt, { color: labelColor }]}>{label}</Text>
-      <View style={styles.bars}>
-        {barGroups.map((length, group) => {
-          const start = barGroups.slice(0, group).reduce((sum, count) => sum + count, 0);
-          const scaleY = !live || reduceMotion ? 0.52 : hasLevel
-            ? level.interpolate({ inputRange: [0, 1], outputRange: [0.38, 1 - Math.abs(group - 2) * 0.08] })
-            : pulse.interpolate({ inputRange: [0, 1], outputRange: group % 2 ? [0.72, 0.51] : [0.51, 0.72] });
-          return <Animated.View key={group} style={[styles.barGroup, { flex: length, transform: [{ scaleY }] }]}>
-            {bars.slice(start, start + length).map((bar, index) => <View key={index} style={[styles.bar, bar]} />)}
-          </Animated.View>;
-        })}
+    <View pointerEvents="none" style={styles.overlay}>
+      {holding ? (
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
+          <Svg width="100%" height="100%">
+            <Defs>
+              <RadialGradient id="voice-hold-arc" cx="50%" cy="108%" rx="81%" ry="106%">
+                <Stop offset="0%" stopColor={tint} />
+                <Stop offset="36%" stopColor={tint} stopOpacity={0.92} />
+                <Stop offset="62%" stopColor={tint} stopOpacity={0.5} />
+                <Stop offset="82%" stopColor={tint} stopOpacity={0.12} />
+                <Stop offset="100%" stopColor={tint} stopOpacity={0} />
+              </RadialGradient>
+            </Defs>
+            <Rect width="100%" height="100%" fill="url(#voice-hold-arc)" />
+          </Svg>
+          <View style={styles.bars}>
+            {barGroups.map((length, group) => {
+              const start = barGroups.slice(0, group).reduce((sum, count) => sum + count, 0);
+              const scaleY = !live || reduceMotion ? 0.52 : hasLevel
+                ? level.interpolate({ inputRange: [0, 1], outputRange: [0.38, 1 - Math.abs(group - 2) * 0.08] })
+                : pulse.interpolate({ inputRange: [0, 1], outputRange: group % 2 ? [0.72, 0.51] : [0.51, 0.72] });
+              return <Animated.View key={group} style={[styles.barGroup, { flex: length, transform: [{ scaleY }] }]}>
+                {bars.slice(start, start + length).map((bar, index) => <View key={index} style={[styles.bar, bar]} />)}
+              </Animated.View>;
+            })}
+          </View>
+        </View>
+      ) : null}
+      <View style={[styles.cue, !holding && styles.processingCue]}>
+        {transcript ? <View style={[styles.preview, { backgroundColor: palette.surface }]}>
+          <Text ellipsizeMode="head" numberOfLines={1} style={[styles.transcript, { color: palette.ink }]}>{transcript}</Text>
+        </View> : null}
+        {holding ? <Text accessibilityElementsHidden importantForAccessibility="no" style={[styles.prompt, { color: palette.ink }]}>{label}</Text> : null}
       </View>
     </View>
   );
@@ -134,7 +146,11 @@ const styles = StyleSheet.create({
   label: { flexShrink: 1, fontSize: 15, includeFontPadding: false },
   bold: { fontWeight: "600", fontSize: 14 },
   overlay: { position: "absolute", left: 0, right: 0, bottom: 0, height: 152, zIndex: 5 },
-  prompt: { position: "absolute", bottom: 82, alignSelf: "center", fontSize: 14, fontWeight: "600" },
+  cue: { position: "absolute", bottom: 82, left: 24, right: 24, alignItems: "center", gap: 8 },
+  processingCue: { bottom: 58 },
+  preview: { maxWidth: "100%", borderRadius: 7, paddingHorizontal: 9, paddingVertical: 5 },
+  transcript: { fontSize: 15 },
+  prompt: { fontSize: 14, fontWeight: "600", textAlign: "center" },
   bars: { position: "absolute", bottom: 28, alignSelf: "center", width: "69%", height: 24, flexDirection: "row", alignItems: "center" },
   barGroup: { flexDirection: "row", alignItems: "center", justifyContent: "space-around", height: "100%" },
   bar: { width: 2, borderRadius: 1, backgroundColor: "#fff" },
