@@ -87,7 +87,7 @@ class OfflineSocket {
   }
 }
 
-function mount(t, provider, streaming = true) {
+function mount(t, provider) {
   const current = { updates: [], cleanups: [], nativeListeners: new Map(), nativeStops: 0, sockets: [] };
   fixture = current;
   const connection = {
@@ -95,7 +95,7 @@ function mount(t, provider, streaming = true) {
     async request(path, init) {
       if (path.endsWith('/capabilities')) return Response.json({ data: {
         selected_input_provider: provider, max_recording_duration_ms: 10000,
-        asr: [{ id: provider, streaming, formats: [streaming ? 'opus' : 'wav'], max_duration_ms: 10000 }],
+        asr: [{ id: provider, streaming: true, formats: ['opus'], max_duration_ms: 10000 }],
       } });
       if (path.endsWith('/asr/sessions')) return Response.json({ data: {
         id: sessionID, provider, max_duration_ms: 10000,
