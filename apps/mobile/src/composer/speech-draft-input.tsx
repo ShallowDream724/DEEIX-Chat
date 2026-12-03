@@ -30,7 +30,9 @@ export function SpeechDraftInput({ field, recording, tint, takeOver, ...input }:
   }, [field, recording]);
   return <TextInput {...input} ref={field} value={preview?.text ?? input.value}
     showSoftInputOnFocus={recording ? recording.keyboardVisible : undefined}
-    cursorColor={recording ? tint : undefined}
+    cursorColor={recording ? tint : input.cursorColor}
+    selectionColor={recording ? tint : input.selectionColor}
+    selectionHandleColor={recording ? tint : input.selectionHandleColor}
     selection={preview ? { start: preview.caret, end: preview.caret } : input.selection}
     onPressIn={(event) => {
       if (recording) { acquiredFocus.current = false; takeOver(preview?.text ?? recording.base); }

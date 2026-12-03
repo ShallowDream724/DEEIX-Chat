@@ -1,7 +1,7 @@
 import { Pencil, X } from "lucide-react-native";
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
-import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
+import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from "react-native-svg";
 import type { ComposerPalette } from "./composer-theme";
 
 export type VoiceHoldAction = "send" | "cancel" | "edit";
@@ -12,6 +12,7 @@ const swipeReturnDistance = 40;
 const tapSlop = 12;
 const holdDelay = 250;
 const textInset = 2;
+const glowRise = 94;
 
 type Touch = GestureResponderEvent["nativeEvent"];
 type VoiceHold = {
@@ -166,27 +167,42 @@ export function VoiceHoldOverlay({ action, tint, label, palette, holding, live, 
   }, [hasLevel, holding, live, pulse, reduceMotion]);
   const center = glowCenter[action][palette.dark ? "dark" : "light"];
   return (
-    <View pointerEvents="none" style={styles.overlay}>
+    <View pointerEvents="none" style={[styles.overlay, holding && styles.raised]}>
       {holding ? (
-        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.glow}>
-          <Svg width="100%" height="100%">
-            <Defs>
-              <RadialGradient id="voice-hold-arc" cx="50%" cy="104%" rx="59%" ry="98%">
-                <Stop offset="0%" stopColor={tint} />
-                <Stop offset="28%" stopColor={tint} stopOpacity={palette.dark ? 0.82 : 0.92} />
-                <Stop offset="60%" stopColor={tint} stopOpacity={palette.dark ? 0.40 : 0.37} />
-                <Stop offset="83%" stopColor={tint} stopOpacity={0.08} />
-                <Stop offset="100%" stopColor={tint} stopOpacity={0} />
-              </RadialGradient>
-              <RadialGradient id="voice-hold-center" cx="50%" cy="104%" rx="44%" ry="55%">
-                <Stop offset="0%" stopColor={center} stopOpacity={0.9} />
-                <Stop offset="43%" stopColor={center} stopOpacity={0.47} />
-                <Stop offset="100%" stopColor={center} stopOpacity={0} />
-              </RadialGradient>
-            </Defs>
-            <Rect width="100%" height="100%" fill="url(#voice-hold-arc)" />
-            <Rect width="100%" height="100%" fill="url(#voice-hold-center)" />
-          </Svg>
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
+          <View style={[StyleSheet.absoluteFill, { backgroundColor: palette.background }]} />
+          <View style={styles.backdropFade}>
+            <Svg width="100%" height="100%">
+              <Defs>
+                <LinearGradient id="voice-hold-backdrop" x1="0%" y1="0%" x2="0%" y2="100%">
+                  <Stop offset="0%" stopColor={palette.background} stopOpacity={0} />
+                  <Stop offset="45%" stopColor={palette.background} stopOpacity={0.7} />
+                  <Stop offset="82%" stopColor={palette.background} />
+                </LinearGradient>
+              </Defs>
+              <Rect width="100%" height="100%" fill="url(#voice-hold-backdrop)" />
+            </Svg>
+          </View>
+          <View style={styles.glow}>
+            <Svg width="100%" height="100%">
+              <Defs>
+                <RadialGradient id="voice-hold-arc" cx="50%" cy="102%" r="74%" rx="63%" ry="104%">
+                  <Stop offset="0%" stopColor={tint} />
+                  <Stop offset="26%" stopColor={tint} stopOpacity={0.89} />
+                  <Stop offset="54%" stopColor={tint} stopOpacity={palette.dark ? 0.55 : 0.47} />
+                  <Stop offset="77%" stopColor={tint} stopOpacity={0.16} />
+                  <Stop offset="100%" stopColor={tint} stopOpacity={0} />
+                </RadialGradient>
+                <RadialGradient id="voice-hold-center" cx="50%" cy="106%" r="51%" rx="46%" ry="74%">
+                  <Stop offset="0%" stopColor={center} stopOpacity={0.98} />
+                  <Stop offset="44%" stopColor={center} stopOpacity={0.54} />
+                  <Stop offset="100%" stopColor={center} stopOpacity={0} />
+                </RadialGradient>
+              </Defs>
+              <Rect width="100%" height="100%" fill="url(#voice-hold-arc)" />
+              <Rect width="100%" height="100%" fill="url(#voice-hold-center)" />
+            </Svg>
+          </View>
           <View style={styles.bars}>
             {barGroups.map((length, group) => {
               const start = barGroups.slice(0, group).reduce((sum, count) => sum + count, 0);
@@ -232,7 +248,9 @@ const styles = StyleSheet.create({
   label: { flexShrink: 1, fontSize: 15, includeFontPadding: false },
   bold: { fontWeight: "600", fontSize: 14 },
   overlay: { ...StyleSheet.absoluteFill, zIndex: 5 },
-  glow: { position: "absolute", left: 0, right: 0, bottom: 0, height: 168 },
+  raised: { elevation: 3 },
+  backdropFade: { position: "absolute", left: 0, right: 0, top: -glowRise, height: glowRise },
+  glow: { position: "absolute", left: 0, right: 0, top: -glowRise, bottom: 0 },
   feedback: { position: "absolute", left: 24, right: 24, bottom: "100%", paddingBottom: 6, alignItems: "center", gap: 10 },
   processingFeedback: { bottom: 58, paddingBottom: 0 },
   actions: { alignSelf: "stretch", gap: 8 },

@@ -19,7 +19,7 @@ const mocks = {
     AccessibilityInfo: { isReduceMotionEnabled: async () => true, addEventListener: () => ({ remove() {} }) },
     Easing: {},
   },
-  'react-native-svg': { default: 'Svg', Defs: 'Defs', RadialGradient: 'RadialGradient', Rect: 'Rect', Stop: 'Stop' },
+  'react-native-svg': { default: 'Svg', Defs: 'Defs', LinearGradient: 'LinearGradient', RadialGradient: 'RadialGradient', Rect: 'Rect', Stop: 'Stop' },
   'lucide-react-native': { X: 'X', Pencil: 'Pencil' },
 };
 
@@ -156,7 +156,7 @@ function visibleText(node) {
 
 test('the directional cues and live transcript coexist, and the transcript persists during processing', () => {
   const props = {
-    action: 'edit', tint: '#00776a', label: '松手编辑', palette: { dark: false, ink: '#000', quiet: '#444', surface: '#fff' },
+    action: 'edit', tint: '#00776a', label: '松手编辑', palette: { dark: false, ink: '#000', quiet: '#444', surface: '#fff', background: '#eee' },
     live: true, hasLevel: false, transcript: '当前正在转写的内容',
   };
   assert.deepEqual(visibleText(VoiceHoldOverlay({ ...props, holding: true })), [props.transcript, '左滑取消', '右滑编辑', '松手编辑']);

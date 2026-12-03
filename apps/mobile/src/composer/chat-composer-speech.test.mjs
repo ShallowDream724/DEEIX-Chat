@@ -126,7 +126,7 @@ const mocks = {
     },
     useWindowDimensions: () => ({ width: 390, height: 760, fontScale: 1 }),
   },
-  'react-native-svg': { ...hosts('Circle', 'Path', 'Defs', 'RadialGradient', 'Rect', 'Stop', 'SvgUri'), default: host('Svg') },
+  'react-native-svg': { ...hosts('Circle', 'Path', 'Defs', 'LinearGradient', 'RadialGradient', 'Rect', 'Stop', 'SvgUri'), default: host('Svg') },
   'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, left: 0, right: 0, bottom: 0 }) },
   'lucide-react-native': hosts(...icons),
   'expo-audio': { requestRecordingPermissionsAsync: async () => ({ granted: true }), useAudioStream: () => ({ stream: microphone }) },
@@ -410,6 +410,8 @@ for (const open of [false, true]) {
     assert.equal(chat.input().props.value, '甲新🙂乙');
     assert.deepEqual(chat.input().props.selection, { start: 4, end: 4 });
     assert.equal(chat.input().props.cursorColor, '#1665cb');
+    assert.equal(chat.input().props.selectionColor, chat.input().props.cursorColor);
+    assert.equal(chat.input().props.selectionHandleColor, chat.input().props.cursorColor);
     assert.deepEqual(chat.writes, []);
     if (open) await chat.press('正在倾听，点此结束');
     else await act(async () => {

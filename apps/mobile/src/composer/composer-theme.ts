@@ -3,6 +3,7 @@ import { useMobileTheme } from "../theme/mobile-theme";
 export function useComposerPalette() {
   const { colors, dark, input } = useMobileTheme();
   return {
+    background: colors.background,
     ink: colors.foreground,
     quiet: colors.muted,
     muted: colors.subtle,

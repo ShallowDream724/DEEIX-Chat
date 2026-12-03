@@ -830,7 +830,7 @@ export function ChatComposer({
         onSelect={chooseModel} onControl={chooseControl} onTool={(tool: ComposerTool) => chooseOptions(toggleTool(options, tool, activeTools))}
         onPin={choosePin}
         onOptions={chooseOptions} />
-      <View style={[styles.card, { borderColor: voiceActive ? voiceTint : palette.edge, backgroundColor: palette.surface, shadowColor: palette.ink }]}>
+      <View style={[styles.card, showVoiceHold && styles.cardBehindVoice, { borderColor: voiceActive ? voiceTint : palette.edge, backgroundColor: palette.surface, shadowColor: palette.ink }]}>
         {attachments.length || selectionChips.length ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={styles.chips}>
             {attachments.map((attachment) => (
@@ -968,6 +968,7 @@ function TrayItem({ icon, label, palette, onPress }: { icon: ReactNode; label: s
 const styles = StyleSheet.create({
   wrap: { width: "100%", maxWidth: 720, alignSelf: "center", paddingHorizontal: 12, paddingBottom: 7, zIndex: 4 },
   card: { borderWidth: 1, borderRadius: 15, shadowOpacity: 0.08, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 2 },
+  cardBehindVoice: { elevation: 0, shadowOpacity: 0 },
   inputRow: { flexDirection: "row", alignItems: "center", minHeight: 47, gap: inputRowGap, paddingHorizontal: 3 },
   icon: { width: inputIconWidth, height: inputTapHeight, alignItems: "center", justifyContent: "center", flexShrink: 0 },
   primaryIcon: { width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center" },
