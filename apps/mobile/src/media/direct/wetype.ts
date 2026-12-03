@@ -4,9 +4,8 @@ import { createKeypair, sharedSecretHex, type Keypair } from './wetype-keys';
 import { fieldData, fieldVarint, parseProto, ProtoWriter } from './proto';
 import { snappyDecode, snappyEncode } from './snappy';
 import { connect, type Connection } from './socket';
-import { applyRejection } from './rejection';
 import { keepWarmed, takeWarmed, type WetypeSession } from './warm-pool';
-import { REJECTED, type DirectIdentity, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
+import { providerStatusError, type DirectIdentity, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
 
 // Wire adapter for the WeType input-method transport. Field numbers come from
 // the server-side Go adapter in infra/speech, which was itself checked against
@@ -51,11 +50,7 @@ export type WetypeOptions = DirectOptions & {
 
 type RequestInit = {
   path: string;
-  /**
-   * Body factory rather than bytes: a resend after reconnecting runs against a
-   * new shared secret, so a body encrypted for the dead connection would not
-   * decrypt. Only the caller knows how to rebuild it.
-   */
+  /** Builds the body with the shared secret of the connection chosen for the request. */
   body: () => Uint8Array;
   command: number;
   compression: '1' | '2';
@@ -77,29 +72,19 @@ class FrameCounter {
 // device string and .uin the issued user number.
 export type WetypeIdentity = DirectIdentity;
 
-/**
- * Builds and sends, then reads one reply. This is the only place that talks to
- * the socket, so the retry below can replay a request by calling it again with
- * the same body factory.
- */
-
 export async function createWetypeTransport(options: WetypeOptions): Promise<WetypeTransport> {
   // A warmed connection skips the handshake entirely, which is the whole point:
   // the key exchange happens between recordings instead of after the user has
-  // already started speaking. Such a socket may have died while idle, so the
-  // first request that fails on one reconnects once and resends the same request.
+  // already started speaking. Check that the connection is still usable before
+  // submitting the first request.
   const borrowed = takeWarmed<WetypeSession>(options.scope);
-  // A warmed socket that already failed is no better than none: discard it so the
-  // attempt starts from a clean handshake instead of burning the retry.
   const warmed = borrowed?.socket.usable ? borrowed : undefined;
   if (borrowed && !warmed) borrowed.socket.close();
   // The socket outlives the signal that opened it, so cancellation has to be
   // re-armed for this attempt.
   warmed?.socket.setSignal(options.signal);
   let socket = warmed?.socket ?? await openSocket(options.signal);
-  // True only while the connection still comes from the pool and has not failed.
-  // Exactly one retry is allowed per attempt, so it is cleared on the way in.
-  let reused = Boolean(warmed);
+  let checkWarmedConnection = Boolean(warmed);
   let shared = warmed?.shared;
   let keypair: Keypair | undefined;
   // Task ids keep ascending on a borrowed connection: the peer tracks them per
@@ -172,23 +157,13 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
     return { status, body: replyBody, headers: replyHeaders };
   };
 
-  /**
-   * One request, retried once on a freshly established connection when the
-   * connection came from the pool. The body is rebuilt by the caller on the
-   * retry because the new connection has a new shared secret; callers must
-   * therefore keep the plaintext around, which they already do.
-   */
   const request = async (init: RequestInit) => {
-    try {
-      return await transact(init);
-    } catch (error) {
-      // A refusal is the peer's answer, not a dead socket.
-      if (!reused || (error instanceof Error && error.message === REJECTED)) throw error;
-      reused = false;
-      if (options.signal.aborted) throw error;
-      await reconnect();
-      return await transact(init);
+    if (options.signal.aborted) throw new Error('录音已取消');
+    if (checkWarmedConnection) {
+      checkWarmedConnection = false;
+      if (!socket.usable || !socket.isOpen) await reconnect();
     }
+    return transact(init);
   };
 
   const exchange = async (isNew: boolean) => {
@@ -201,7 +176,7 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
       return writer.string(7, '').string(8, MACHINE).string(9, '').finish();
     };
     const reply = await request({ path: '/oauth_pubkey_v2', body: () => encryptECB(BOOT_KEY, payload()), command: CMD_AUTH, compression: '1' });
-    if (reply.status !== 200) throw new Error(REJECTED);
+    assertResponseOK(reply.status, '语音服务未能完成握手');
     const plain = parseProto(decryptECB(BOOT_KEY, reply.body));
     const serverPublic = new TextDecoder().decode(fieldData(plain, 2));
     const token = new TextDecoder().decode(fieldData(plain, 4));
@@ -211,44 +186,25 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
     return { token, serverPublic };
   };
 
-  // The device string is generated locally, so a rejected identity is cheap to
-  // rebuild in place: drop the UIN, mint a new device, and retry the exchange
-  // once. Only a refused handshake qualifies; network errors surface as-is.
-  const renewIdentity = async () => {
-    await options.identity.reject().catch(() => false);
-    identity = { deviceID: buildDevice(options.randomBytes), uin: '0' };
-    keypair = undefined;
-    return exchange(true);
-  };
-
   /** Full handshake. Runs on a cold connection and after a failed warm one. */
   const handshake = async () => {
     await request({ path: '/timestamp', body: () => new Uint8Array(0), command: 0, compression: '1' });
     if (!identity) identity = { deviceID: buildDevice(options.randomBytes), uin: '0' };
-    let greeting: Awaited<ReturnType<typeof exchange>>;
-    try {
-      greeting = await exchange(identity.uin === '0');
-    } catch {
-      // A stored identity that no longer handshakes is treated as refused.
-      if (!identity) throw new Error(REJECTED);
-      greeting = await renewIdentity();
-      await options.identity.save(identity);
-    }
-    const { token, serverPublic } = greeting;
+    const { token, serverPublic } = await exchange(identity.uin === '0');
     if (identity.uin === '0') {
       // Field 2 carries the server public key, not the derived secret.
       const payload = (): Uint8Array => new ProtoWriter()
         .string(1, identity!.deviceID).string(2, serverPublic).string(4, token).finish();
       const reply = await request({ path: '/gen_uin_v2', body: () => encryptECB(shared!, payload()), command: CMD_GEN_UIN, compression: '1', token });
-      if (reply.status !== 200) throw new Error(REJECTED);
+      assertResponseOK(reply.status, '语音服务未能签发设备编号');
       const plain = parseProto(decryptECB(shared!, reply.body));
       const uin = fieldVarint(plain, 2);
-      if (!uin) throw new Error(REJECTED);
+      if (!uin) throw new Error('语音服务响应缺少设备编号');
       identity = { ...identity, uin: String(uin) };
       await options.identity.save(identity);
     }
     const ready = await request({ path: '/api_v2', body: () => encryptECB(shared!, new Uint8Array(0)), command: CMD_READY, compression: '1' });
-    if (ready.status !== 200) throw new Error(REJECTED);
+    assertResponseOK(ready.status, '语音服务未能完成握手');
   };
 
   /** Replaces the socket and re-establishes everything that depends on it. */
@@ -304,7 +260,7 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
     payload.varint(22, 1).varint(23, 1).varint(24, 1);
     const plainBody = payload.finish();
     const reply = await request({ path: '/api_v2', body: () => encryptECB(shared!, snappyEncode(wrap(plainBody))), command: CMD_VOICE, compression: '2' });
-    if (reply.status !== 200) throw new Error('语音识别暂不可用');
+    assertResponseOK(reply.status, '语音识别暂不可用');
     let plain = decryptECB(shared!, reply.body);
     if (compressed(reply.headers)) plain = snappyDecode(plain);
     let fields = parseProto(plain);
@@ -380,6 +336,11 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
   }
 
   return transport;
+}
+
+function assertResponseOK(status: number, fallback: string) {
+  if (!status) throw new Error('语音服务返回了不完整的响应');
+  if (status !== 200) throw providerStatusError(status, fallback);
 }
 
 function compressed(headers: Map<string, string>) {

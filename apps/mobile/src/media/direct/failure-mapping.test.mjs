@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+
+const { outputFiles: [bundle] } = await build({
+  stdin: {
+    contents: "export { createWetypeTransport } from './wetype'; export { createDoubaoTransport } from './doubao'; export { ProtoWriter } from './proto';",
+    resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+    loader: 'ts',
+  },
+  format: 'esm', platform: 'node', bundle: true, write: false,
+  plugins: [{
+    name: 'fake-socket',
+    setup(plugin) {
+      plugin.onResolve({ filter: /^\.\/socket$/ }, () => ({ path: 'socket', namespace: 'fake-socket' }));
+      plugin.onLoad({ filter: /.*/, namespace: 'fake-socket' }, () => ({
+        contents: 'export const connect = () => globalThis.__providerFailureSocket;',
+      }));
+    },
+  }],
+});
+const { createWetypeTransport, createDoubaoTransport, ProtoWriter } = await import(
+  `data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`
+);
+const EXPECT_START_TASK = 40100003;
+
+function fixture(connection) {
+  const mutations = [];
+  const socket = {
+    sent: 0,
+    isOpen: true,
+    send() { this.sent++; },
+    close() { this.isOpen = false; },
+    ...connection,
+  };
+  globalThis.__providerFailureSocket = socket;
+  return {
+    mutations, socket,
+    options: {
+      scope: 'fixture', sessionID: 'fixture', signal: new AbortController().signal,
+      randomBytes: (length) => new Uint8Array(length).fill(1),
+      identity: {
+        async load() { return { deviceID: 'saved-device', uin: '1' }; },
+        async save(value) { mutations.push(value); },
+        async reject() { mutations.push('reject'); return true; },
+      },
+    },
+  };
+}
+
+function weTypeResponse(status) {
+  if (status === undefined) return new Uint8Array(0);
+  return new ProtoWriter().message(4, new ProtoWriter().varint(2, status)).finish();
+}
+
+for (const [status, message] of [
+  [401, '语音服务未授权本次请求'],
+  [403, '语音服务未授权本次请求'],
+  [429, '语音请求过于频繁，请稍后重试'],
+  [503, '语音服务暂不可用，请稍后重试'],
+  [418, '语音服务未能完成握手'],
+  [undefined, '语音服务返回了不完整的响应'],
+]) {
+  test(`WeType exchange failure ${status ?? '(missing status)'} preserves the saved identity`, async () => {
+    const { mutations, options, socket } = fixture({
+      async receiveBinary() { return weTypeResponse(this.sent === 1 ? 200 : status); },
+    });
+    await assert.rejects(createWetypeTransport(options), { message });
+    assert.equal(socket.sent, 2);
+    assert.equal(socket.isOpen, false);
+    assert.deepEqual(mutations, []);
+  });
+}
+
+for (const cause of [new Error('语音连接已中断'), new Error('录音已取消'), new Error('麦克风权限未获准')]) {
+  test(`WeType propagates ${cause.message} without changing the identity`, async () => {
+    const { mutations, options, socket } = fixture({
+      async receiveBinary() {
+        if (this.sent === 1) return weTypeResponse(200);
+        throw cause;
+      },
+    });
+    await assert.rejects(createWetypeTransport(options), (error) => error === cause);
+    assert.equal(socket.sent, 2);
+    assert.deepEqual(mutations, []);
+  });
+}
+
+test('Doubao forwards a JSON failure from the background reader to the handshake', { timeout: 1500 }, async () => {
+  let reads = 0;
+  const { mutations, options, socket } = fixture({
+    async receive() {
+      if (++reads !== 1) return new Promise(() => {});
+      return { binary: false, event: { event: 'TaskFailed', status_code: EXPECT_START_TASK, status_text: '语音服务拒识了本机设备' } };
+    },
+  });
+  await assert.rejects(createDoubaoTransport(options), { message: '语音服务未能完成握手' });
+  assert.equal(socket.sent, 1);
+  assert.equal(socket.isOpen, false);
+  assert.deepEqual(mutations, []);
+});
+
+test('Doubao reports a binary handshake failure with neutral copy', { timeout: 1500 }, async () => {
+  let reads = 0;
+  const bytes = new ProtoWriter().string(4, 'TaskFailed').varint(5, EXPECT_START_TASK).string(10, '语音服务拒识了本机设备').finish();
+  const { mutations, options, socket } = fixture({
+    async receive() {
+      if (++reads === 1) return new Promise(() => {});
+      return { binary: true, bytes };
+    },
+  });
+  await assert.rejects(createDoubaoTransport(options), { message: '语音服务未能完成握手' });
+  assert.equal(socket.sent, 1);
+  assert.equal(socket.isOpen, false);
+  assert.deepEqual(mutations, []);
+});
+
+test('Doubao keeps the JSON handshake exception for the expected StartTask status', { timeout: 1500 }, async () => {
+  let reads = 0;
+  const { mutations, options, socket } = fixture({
+    async receive() {
+      if (++reads === 1) return new Promise(() => {});
+      if (reads === 2) return { binary: false, event: { event: 'TaskFailed', status_code: EXPECT_START_TASK } };
+      return { binary: false, event: { event: 'TaskFailed' } };
+    },
+  });
+  await assert.rejects(createDoubaoTransport(options), { message: '语音服务未能完成握手' });
+  assert.equal(reads, 3);
+  assert.equal(socket.sent, 1);
+  assert.equal(socket.isOpen, false);
+  assert.deepEqual(mutations, []);
+});

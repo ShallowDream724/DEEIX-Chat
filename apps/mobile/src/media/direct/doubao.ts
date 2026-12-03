@@ -1,7 +1,6 @@
 import { fieldData, fieldVarint, parseProto, ProtoWriter } from './proto';
-import { applyRejection } from './rejection';
 import { connect, type Connection } from './socket';
-import { REJECTED, hex, send, type DirectIdentity, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
+import { hex, providerStatusError, send, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
 
 // Wire adapter for the Doubao input-method transport.
 //
@@ -20,7 +19,7 @@ const READ_TIMEOUT_MS = 20_000;
 const FINAL_TIMEOUT_MS = 25_000;
 const FRAME_MS = 20;
 
-type Control = { event?: string; status_code?: number; status_text?: string; task_id?: string };
+type Control = { event?: string; status_code?: number };
 type Outcome = { text: string } | { error: Error };
 
 export type DoubaoOptions = DirectOptions & {
@@ -42,6 +41,8 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
   let lastSnapshot = '';
   let settled: ((outcome: Outcome) => void) | undefined;
   const final = new Promise<Outcome>((resolve) => { settled = resolve; });
+  let reportReadFailure: ((error: Error) => void) | undefined;
+  const readFailure = new Promise<Error>((resolve) => { reportReadFailure = resolve; });
 
   // Sentence buffers stay separate so a later correction only replaces its own
   // sentence; the aggregate is recomputed on demand.
@@ -61,6 +62,7 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
     if (!live) return;
     live = false;
     settled?.(outcome);
+    if ('error' in outcome) reportReadFailure?.(outcome.error);
   };
 
   // Consumes both control events and audio frames until a terminal event.
@@ -69,27 +71,23 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
       const inbound = await socket.receive(READ_TIMEOUT_MS);
       if (!inbound.binary) {
         const control = inbound.event as Control;
-        if (!control.event?.endsWith('Failed')) continue;
-        return finishRead({ error: await rejectionError() });
+        if (control.event?.endsWith('Failed')) return finishRead({ error: sessionError() });
+        continue;
       }
       const fields = parseProto(inbound.bytes);
       const audio = fieldData(fields, 7);
       if (audio?.byteLength) update(audio);
       const event = new TextDecoder().decode(fieldData(fields, 4));
-      if (event.endsWith('Failed')) return finishRead({ error: await rejectionError() });
+      if (event.endsWith('Failed')) return finishRead({ error: sessionError() });
       if (event === 'SessionFinished') {
-        return fieldVarint(fields, 5) === OK ? finishRead({ text: render() }) : finishRead({ error: new Error('语音识别未正常结束') });
+        return fieldVarint(fields, 5) === OK ? finishRead({ text: render() }) : finishRead({ error: sessionError() });
       }
     }
   };
 
-  // Only a provider-side session/device refusal renews the identity, and only
-  // when nothing was transcribed: partial text proves the device was accepted.
-  // The capture adapter also retries on this message, so it must stay stable.
-  const rejectionError = async () => {
-    await applyRejection(options.identity, { reason: 'provider-failed', producedText: Boolean(render()) });
-    return new Error(REJECTED);
-  };
+  function sessionError() {
+    return new Error(started ? '语音识别未正常结束' : '语音服务未能完成握手');
+  }
 
   function update(raw: Uint8Array) {
     let parsed: { results?: Result[] };
@@ -186,20 +184,20 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
 
   async function expect(event: string) {
     for (let attempt = 0; attempt < 16; attempt++) {
-      const inbound = await socket.receive(READ_TIMEOUT_MS);
+      // A failure received by the background reader also ends the handshake.
+      const inbound = await Promise.race([socket.receive(READ_TIMEOUT_MS), readFailure]);
+      if (inbound instanceof Error) throw inbound;
       if (inbound.binary) {
         const f = parseProto(inbound.bytes);
         const name = new TextDecoder().decode(fieldData(f, 4));
-        const code = fieldVarint(f, 2);
-        const text = new TextDecoder().decode(fieldData(f, 10));
         if (name === event) return;
-        if (name.endsWith('Failed')) throw new Error(text || '语音服务拒绝了连接');
+        if (name.endsWith('Failed')) throw sessionError();
         continue;
       }
       const control = inbound.event as Control;
       if (control.event === event) return;
       if (control.event?.endsWith('Failed') && control.status_code !== EXPECT_START_TASK) {
-        throw new Error(control.status_text || '语音服务拒绝了连接');
+        throw sessionError();
       }
     }
     throw new Error('语音服务握手超时');
@@ -273,7 +271,7 @@ async function resolveDevice(options: DoubaoOptions) {
     body: JSON.stringify({ magic_tag: 'ss_app_log', header, _gen_time: Date.now() }),
     signal: options.signal,
   });
-  if (!response.ok) throw new Error('语音服务暂不可用');
+  if (!response.ok) throw providerStatusError(response.status, '语音服务未能签发设备编号');
   const body = await response.json() as { device_id_str?: string; device_id?: number };
   const deviceID = body.device_id_str || (body.device_id ? String(body.device_id) : '');
   if (!deviceID || deviceID === '0') throw new Error('语音服务没有签发设备编号');

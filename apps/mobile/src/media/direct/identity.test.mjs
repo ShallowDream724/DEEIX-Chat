@@ -4,8 +4,6 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
-// The identity store and the rejection policy together decide when a device is
-// replaced. Both are pure enough to test without a device.
 const storage = new Map();
 const mocks = {
   'expo-crypto': {
@@ -23,7 +21,7 @@ const mocks = {
 globalThis.__identityMocks = mocks;
 const { outputFiles: [bundle] } = await build({
   stdin: {
-    contents: "export * from './identity'; export * from './rejection';",
+    contents: "export * from './identity';",
     resolveDir: fileURLToPath(new URL('.', import.meta.url)),
     loader: 'ts',
   },
@@ -60,45 +58,16 @@ test('an identity round trips through the store', async () => {
   assert.deepEqual(await store.load(), { deviceID: 'device-1', uin: undefined });
 });
 
-test('a saved identity keeps its throttle stamp across saves', async () => {
-  const s = scope('stamp');
+test('old device records remain readable without changing storage', async () => {
+  const s = scope('existing');
   const store = api.createDirectIdentityStore(s.provider, s.origin, s.userID);
-  await store.save({ deviceID: 'device-1' });
-  assert.equal(await store.reject(), true);
-  // Renewed identity names a new device but must not clear the stamp.
-  await store.save({ deviceID: 'device-2' });
-  assert.equal(await store.reject(), false);
-});
-
-test('rejecting drops the identity so the next load registers anew', async () => {
-  const s = scope('drop');
-  const store = api.createDirectIdentityStore(s.provider, s.origin, s.userID);
-  await store.save({ deviceID: 'device-1' });
-  assert.equal(await store.reject(), true);
-  assert.equal(await store.load(), undefined);
-});
-
-test('rejection is throttled to one replacement per window', async () => {
-  const s = scope('throttle');
-  const store = api.createDirectIdentityStore(s.provider, s.origin, s.userID);
-  await store.save({ deviceID: 'device-1' });
-  assert.equal(await store.reject(), true);
-  await store.save({ deviceID: 'device-2' });
-  assert.equal(await store.reject(), false);
-  await store.save({ deviceID: 'device-3' });
-  assert.equal(await store.reject(), false);
-});
-
-test('the throttle window expires', async () => {
-  const s = scope('expiry');
-  const store = api.createDirectIdentityStore(s.provider, s.origin, s.userID);
-  const key = await keyOf(store, 'expiry');
-  assert.equal(await store.reject(), true);
-  // Rewrite the stamp into the past rather than waiting an hour.
-  const tombstone = JSON.parse(storage.get(key));
-  storage.set(key, JSON.stringify({ ...tombstone, replacedAt: Date.now() - 61 * 60 * 1000 }));
-  await store.save({ deviceID: 'device-2' });
-  assert.equal(await store.reject(), true);
+  const key = await keyOf(store, 'existing');
+  for (const deviceID of ['original-device', '']) {
+    const raw = JSON.stringify({ deviceID, uin: '123', replacedAt: 1730000000000 });
+    storage.set(key, raw);
+    assert.deepEqual(await store.load(), deviceID ? { deviceID, uin: '123' } : undefined);
+    assert.equal(storage.get(key), raw);
+  }
 });
 
 test('scopes are isolated per account and per site', async () => {
@@ -120,30 +89,4 @@ test('a corrupt stored value is ignored rather than fatal', async () => {
     storage.set(key, bad);
     assert.equal(await store.load(), undefined, bad);
   }
-});
-
-test('only a provider refusal with no text counts as a rejection', () => {
-  assert.equal(api.isIdentityRejection({ reason: 'provider-failed', producedText: false }), true);
-  assert.equal(api.isIdentityRejection({ reason: 'protocol', producedText: false }), true);
-  // Partial text proves the device was accepted.
-  assert.equal(api.isIdentityRejection({ reason: 'provider-failed', producedText: true }), false);
-});
-
-test('applying a rejection without an identity is a no-op', async () => {
-  const outcome = await api.applyRejection(undefined, { reason: 'provider-failed', producedText: false });
-  assert.equal(outcome.replaced, false);
-});
-
-test('applying a rejection renews once and reports the throttle on the next', async () => {
-  const s = scope('apply');
-  const store = api.createDirectIdentityStore(s.provider, s.origin, s.userID);
-  await store.save({ deviceID: 'device-1' });
-  assert.equal((await api.applyRejection(store, { reason: 'provider-failed', producedText: false })).replaced, true);
-  await store.save({ deviceID: 'device-2' });
-  assert.equal((await api.applyRejection(store, { reason: 'provider-failed', producedText: false })).replaced, false);
-});
-
-test('the two refusal messages differ so the UI never claims a fresh device falsely', () => {
-  assert.notEqual(api.rejectionMessage(true), api.rejectionMessage(false));
-  assert.match(api.rejectionMessage(true), /已更换/);
 });

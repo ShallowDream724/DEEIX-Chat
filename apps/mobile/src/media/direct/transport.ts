@@ -1,12 +1,13 @@
 import { bytesToHex } from './bytes';
 import type { Connection } from './socket';
 
-/**
- * Message of the error thrown when the provider refused the device itself. The
- * capture adapter matches on it to decide whether a retry is worth it, so both
- * transports must use this exact string.
- */
-export const REJECTED = '语音服务拒识了本机设备';
+/** HTTP-style failures describe the request, not the identity of the microphone or device. */
+export function providerStatusError(status: number, fallback: string): Error {
+  if (status === 401 || status === 403) return new Error('语音服务未授权本次请求');
+  if (status === 429) return new Error('语音请求过于频繁，请稍后重试');
+  if (status >= 500 && status < 600) return new Error('语音服务暂不可用，请稍后重试');
+  return new Error(fallback);
+}
 
 // Shared surface for both direct channels. A transport resolves once the
 // provider can accept audio, reports cumulative snapshots for the draft, and
@@ -40,15 +41,9 @@ export type DirectOptions = {
 /** Long-lived device identity that upstream issues once per account. */
 export type DirectIdentity = { deviceID: string; uin?: string };
 
-/**
- * Identity persistence handed to a transport. `reject` is called only when the
- * provider refuses the identity itself (not on network trouble) and resolves
- * false when the replacement throttle had not elapsed.
- */
 export type DirectIdentityPort = {
   load: () => Promise<DirectIdentity | undefined>;
   save: (identity: DirectIdentity) => Promise<void>;
-  reject: () => Promise<boolean>;
 };
 
 /** Sends one protobuf frame. Synchronous wrappers are lifted so callers can await. */

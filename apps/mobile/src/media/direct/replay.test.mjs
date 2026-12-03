@@ -4,10 +4,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
-// The capture adapter is where a refused device is retried. Two properties must
-// hold and are easy to break: only *this* segment's preview may be cleared, and
-// the replayed packets must be the whole segment in order. Resampling and the
-// size limits are covered by the composer tests.
+// Exercise finalization and error propagation with a local codec and transport.
 
 const storage = new Map();
 // The codec returns one packet per PCM block, so the frame order is the encoding
@@ -117,6 +114,20 @@ function fixture(script) {
 
 const pcm = (...values) => ({ data: new Int16Array(values).buffer, channels: 1, sampleRate: 16_000 });
 
+test('finishing preserves permission, connection and service errors without changing the device', async () => {
+  for (const message of ['麦克风权限被拒绝', '服务器拒绝连接', '语音服务拒识了本机设备', '连接超时']) {
+    const original = new Error(message);
+    const f = fixture([async () => { throw original; }, succeed]);
+    const capture = await createDirectCapture(f.options);
+    const before = new Map(storage);
+    capture.push(pcm(1, 2));
+    await assert.rejects(capture.finish(), error => error === original);
+    assert.deepEqual(storage, before, message);
+    assert.equal(f.made.length, 1, message);
+    assert.deepEqual(f.snapshots, [], message);
+  }
+});
+
 test('PCM with no encoded audio fails locally and never requests a transcript', async (t) => {
   const f = fixture([]);
   let finalized = false;
@@ -130,7 +141,7 @@ test('PCM with no encoded audio fails locally and never requests a transcript', 
   assert.equal(finalized, false);
 });
 
-test('a transcript cannot be made from a truncated recording or after partial text has already appeared', async () => {
+test('long recordings and existing partial text are not resubmitted after failure', async () => {
   for (const incomplete of [false, true]) {
     const f = fixture([refuse, succeed]);
     f.options.userID = incomplete ? 'oversize-draft' : 'already-previewed';
@@ -149,7 +160,7 @@ test('a transcript cannot be made from a truncated recording or after partial te
   }
 });
 
-test('a long recording has its full finalization allowance even when only its start fits in memory', async (t) => {
+test('a long recording has its full finalization allowance', async (t) => {
   const delays = [];
   const schedule = globalThis.setTimeout;
   t.mock.method(globalThis, 'setTimeout', (fn, delay, ...args) => {
@@ -195,50 +206,4 @@ test('cancel wins over a late failure during finalization', async () => {
   pending.reject(new Error('服务拒绝了本次识别'));
   assert.equal(await result, '');
   assert.equal(f.made.length, 1);
-});
-/** Little-endian byte view of a 16-bit sample, which is what the codec receives. */
-const bytes = (...values) => [...new Int16Array(values).buffer].slice(0, 2);
-
-test('a refused device replays the whole segment after clearing only its own preview', async () => {
-  const f = fixture([refuse, succeed]);
-  const capture = await createDirectCapture(f.options);
-  capture.push(pcm(1, 2));
-  capture.push(pcm(3, 4));
-  const text = await capture.finish();
-
-  assert.equal(text, 'final');
-  assert.equal(f.made.length, 2, 'one fresh transport for the retry');
-  // Exactly one empty preview: the clear for this segment.
-  assert.deepEqual(f.snapshots, ['']);
-  const replayed = f.made[1].pushes;
-  assert.equal(replayed.length, 2, 'both packets replayed');
-  // The codec returns [first sample low byte, high byte] per packet.
-  assert.deepEqual([...replayed[0]], [1, 0]);
-  assert.deepEqual([...replayed[1]], [3, 0], 'order preserved');
-  assert.ok(f.made[0].closed, 'the refused transport was closed');
-  assert.ok(f.made[1].closed, 'the retry transport was closed too');
-});
-
-test('a plain failure does not replay and keeps the original message', async () => {
-  const f = fixture([async () => { throw new Error('等待语音服务超时'); }]);
-  const capture = await createDirectCapture(f.options);
-  capture.push(pcm(9, 9));
-  await assert.rejects(capture.finish(), /等待语音服务超时/);
-  assert.equal(f.made.length, 1, 'no retry');
-});
-
-test('a throttled refusal reports the accurate message and does not replay', async () => {
-  const f = fixture([refuse, succeed, refuse]);
-  f.options.userID = 'throttled-user';
-
-  const first = await createDirectCapture(f.options);
-  first.push(pcm(1, 1));
-  await first.finish();
-  assert.equal(f.made.length, 2, 'the first refusal replaced the device and replayed');
-
-  // The replacement stamp is fresh, so this refusal cannot replace again.
-  const second = await createDirectCapture(f.options);
-  second.push(pcm(2, 2));
-  await assert.rejects(second.finish(), /请稍后再说一次/);
-  assert.equal(f.made.length, 3, 'throttled: no third transport');
 });

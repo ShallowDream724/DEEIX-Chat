@@ -4,7 +4,6 @@ import { Platform } from 'react-native';
 import { resampleToMono16k } from '../pcm';
 import { createDoubaoTransport } from './doubao';
 import { createDirectIdentityStore } from './identity';
-import { applyRejection, rejectionMessage } from './rejection';
 import type { DirectIdentity, DirectIdentityPort, DirectOptions, DirectTransport } from './transport';
 import { createWetypeTransport } from './wetype';
 
@@ -23,9 +22,6 @@ const READY_TIMEOUT_MS = 15_000;
 // provider still fails in bounded time.
 const FINISH_TIMEOUT_BASE_MS = 10_000;
 const FINISH_TIMEOUT_MAX_MS = 60_000;
-// A replay re-sends stored packets; beyond this the wait outweighs the benefit.
-const MAX_REPLAY_FRAMES = 1500;
-const REPLAY_PACE_MS = 5;
 
 export type DirectProvider = 'wetype' | 'doubao-ime';
 
@@ -88,18 +84,10 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   let disposed = false;
   const pendingPCM: Uint8Array[] = [];
   const queue: Uint8Array[] = [];
-  // Opus packets already handed to the transport. Kept only so a refused
-  // identity can be retried once without re-recording: ~800 B/s against the
-  // 32 KB/s the equivalent PCM would cost.
-  const sentFrames: Uint8Array[] = [];
   let totalFrames = 0;
-  let receivedText = false;
   let pendingBytes = 0;
   let pumping = false;
   let pcmBytes = 0;
-  // Set only when a refusal is recognised, so the surfaced error is accurate
-  // even though the raw upstream text is not user-facing.
-  let thrownMessage: string | undefined;
 
   const maxPCMBytes = Math.floor(options.duration * SAMPLE_RATE / 1000) * 2;
   const pcmToMono16k = resampleToMono16k();
@@ -110,7 +98,6 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
       : await createDoubaoTransport({ ...shared, identity });
     transport.onSnapshot = (text) => {
       if (closed || disposed) return;
-      if (text.trim()) receivedText = true;
       options.onSnapshot?.(text);
     };
     return transport;
@@ -147,7 +134,6 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   const send = (frame: Uint8Array) => {
     transport.push(frame);
     totalFrames++;
-    if (sentFrames.length < MAX_REPLAY_FRAMES) sentFrames.push(frame);
   };
 
   // Encoding is serialized: MediaCodec drains in order and the provider expects
@@ -242,31 +228,10 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
         return await finishOnce();
       } catch (error) {
         if (disposed || options.signal.aborted) return '';
-        if (receivedText || !totalFrames) throw error;
-        if (sentFrames.length !== totalFrames) {
-          if (classify(error)) throw new Error('这段录音未能完整转写，请重新录制');
-          throw error;
-        }
-        // A refused identity is worth one transparent retry: the packets are
-        // already encoded, so replaying them costs no re-encode. Only a device
-        // refusal qualifies, and `reject` enforces its own throttle.
-        //
-        // The retry starts a brand-new upstream session, so everything this
-        // attempt displayed is discarded first: the preview restarts empty and
-        // the replayed packets rebuild the same segment. Only this segment is
-        // touched — earlier dictation already lives in the draft.
-        const replaced = await retryAfterRejection(error);
-        // A cancel during the reconnect wins over the retry.
-        if (disposed || options.signal.aborted) return '';
-        if (!replaced) throw thrownMessage ? new Error(thrownMessage) : error;
-        await replay();
-        if (disposed) return '';
-        return finishOnce();
+        throw error;
       } finally {
         closed = true;
         disposed = true;
-        // `transport` may have been replaced by a retry, so close whatever the
-        // current one is rather than assuming it is the original.
         transport.close();
         void codec.close(options.sessionID).catch(() => {});
       }
@@ -278,64 +243,9 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
       transport.close();
       pendingPCM.length = 0;
       queue.length = 0;
-      sentFrames.length = 0;
       void codec.close(options.sessionID).catch(() => {});
     },
   };
-
-  /**
-   * Decides whether the failure was an identity refusal and renews the stored
-   * identity. Returns true only when a retry should actually run.
-   */
-  async function retryAfterRejection(error: unknown): Promise<boolean> {
-    if (!sentFrames.length) return false;
-    const reason = classify(error);
-    if (!reason) return false;
-    const outcome = await applyRejection(identity, { reason, producedText: false });
-    if (disposed || options.signal.aborted) return false;
-    if (!outcome.replaced) {
-      // Throttled: keep the refusal message accurate instead of the raw one.
-      thrownMessage = rejectionMessage(false);
-      return false;
-    }
-    // The refused connection is unusable; release it before opening a new one so
-    // its socket cannot linger behind the replacement.
-    transport.close();
-    try {
-      transport = await open();
-      if (disposed || options.signal.aborted) {
-        transport.close();
-        return false;
-      }
-    } catch {
-      return false;
-    }
-    // A retry starts a fresh upstream session, so the preview restarts too.
-    options.onSnapshot?.('');
-    return true;
-  }
-
-  async function replay() {
-    for (const frame of sentFrames) {
-      // A cancel mid-replay stops feeding the new session; the caller then sees
-      // `disposed` and returns the empty transcript, which is the same outcome
-      // as cancelling during normal transcription.
-      if (disposed) return;
-      try {
-        transport.push(frame);
-      } catch {
-        throw new Error('录音未能完整传输，本段转写已停止');
-      }
-      await new Promise((resolve) => setTimeout(resolve, REPLAY_PACE_MS));
-    }
-  }
-}
-
-// Only provider-side refusals qualify; a timeout or socket drop is transient.
-function classify(error: unknown) {
-  const message = error instanceof Error ? error.message : '';
-  if (/拒|拒绝/.test(message)) return 'provider-failed' as const;
-  return undefined;
 }
 
 function finishTimeoutMs(frames: number) {
@@ -347,7 +257,6 @@ function finishTimeoutMs(frames: number) {
 function mapHandshakeError(cause: unknown, signal: AbortSignal) {
   if (signal.aborted) return new Error('录音已取消');
   if (!(cause instanceof Error)) return new Error('无法连接语音服务，请重试');
-  if (cause.message.includes('中断')) return new Error('语音连接已中断，请重试');
   return cause;
 }
 
@@ -358,7 +267,6 @@ function withCache(store: ReturnType<typeof createDirectIdentityStore>): DirectI
   return {
     load: () => loaded ??= store.load(),
     save: async (value) => { loaded = Promise.resolve(value); await store.save(value); },
-    reject: store.reject,
   };
 }
 

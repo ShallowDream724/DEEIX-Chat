@@ -247,22 +247,40 @@ test('a clean finish warms the connection so the next attempt skips the handshak
   assert.deepEqual(peer.paths, ['/api_v2#4548', '/api_v2#4548'], 'only voice batches, no handshake');
 });
 
-test('a warmed socket that died while idle is replaced and the batch is resent', async () => {
+test('a warmed socket that died while idle is replaced before submitting audio', async () => {
   const first = await open('acct-a');
   await speak(first);
   await first.finish();
 
   const second = await open('acct-a');
   assert.equal(peer.connections.length, 1, 'reused the warm socket');
-  peer.connections.at(-1).send = () => { throw new Error('语音连接已中断'); };
+  peer.connections.at(-1).close();
+  peer.batches.length = 0;
   await speak(second);
   assert.equal(await second.finish(), '这一段的文字');
 
   assert.equal(peer.connections.length, 2, 'reconnected exactly once');
   assert.ok(peer.paths.includes('/oauth_pubkey_v2'), 'the new connection handshook');
-  // The replayed batch reached the peer with its audio intact: a resend of the
-  // old ciphertext would have failed to decrypt under the new secret.
-  assert.ok(peer.batches.some((length) => length > 0), 'audio survived the reconnect');
+  assert.equal(peer.batches.filter((length) => length > 0).length, 1);
+});
+
+test('a warmed socket that drops after a submission attempt does not send the batch again', async () => {
+  const first = await open('acct-a');
+  await speak(first);
+  await first.finish();
+
+  const second = await open('acct-a');
+  const socket = peer.connections.at(-1);
+  let attempts = 0;
+  socket.send = () => {
+    attempts++;
+    socket.close();
+  };
+  await speak(second);
+  await assert.rejects(second.finish(), { message: '语音连接已中断' });
+
+  assert.equal(attempts, 1);
+  assert.equal(peer.connections.length, 1);
 });
 
 test('a cancel closes the socket instead of warming it', async () => {
