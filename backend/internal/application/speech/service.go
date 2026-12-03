@@ -28,9 +28,22 @@ type Config struct {
 	MaxConcurrentPerUser   int
 	MaxConcurrent          int
 	MaxAudioBytes          int64
+	// AndroidDirect announces the direct transport; ChargeASR suppresses it
+	// because a direct recording never reaches the metering path.
+	AndroidDirect bool
+	ChargeASR     bool
 }
 
 const APIBasePath = "/api/v1"
+
+// AndroidTransportDirect tells an Android client to reach the provider itself.
+const AndroidTransportDirect = "direct"
+
+// directInputProvider reports whether a provider owns an Android transport the
+// app can drive without DEEIX, i.e. the two input-method channels.
+func directInputProvider(provider string) bool {
+	return provider == "wetype" || provider == "doubao-ime"
+}
 
 type Service struct {
 	cfg       func() Config
@@ -197,6 +210,12 @@ func (s *Service) Capabilities() Capabilities {
 			v := *a
 			v.MaxDurationMS, v.MaxBytes = cfg.inputLimits(a)
 			c.MaxRecordingDurationMS = v.MaxDurationMS
+			// Direct is only announced for channels that own a third-party
+			// transport, and only while billing is off: a direct recording never
+			// reaches CreateSession, so the server cannot meter it.
+			if cfg.AndroidDirect && directInputProvider(cfg.SelectedInputProvider) && !cfg.ChargeASR {
+				v.AndroidTransport = AndroidTransportDirect
+			}
 			c.ASR = append(c.ASR, v)
 		}
 	}

@@ -34,6 +34,10 @@ type SpeechConfig struct {
 	AutoReadRepliesDefault bool
 	ChargeASR              bool
 	ChargeTTS              bool
+	// AndroidDirect lets an Android client use the selected provider's own
+	// third-party transport instead of the DEEIX relay. It only affects the
+	// capability response; the relay keeps working for Web and old clients.
+	AndroidDirect bool
 	// TTSEnabled retains the persisted deepseek_tts_enabled key for upgrades.
 	TTSEnabled               bool
 	DeepSeekBaseURL          string

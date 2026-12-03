@@ -45,6 +45,10 @@ type Capability struct {
 	SupportsProviderReady bool     `json:"-"`
 	Formats               []string `json:"formats"`
 	SampleRate            int      `json:"sample_rate,omitempty"`
+	// AndroidTransport is "direct" when an Android client should reach the
+	// provider itself, and absent (or "relay") when it must use DEEIX. Old
+	// clients ignore the field and keep the relay.
+	AndroidTransport string `json:"android_transport,omitempty"`
 	MaxDurationMS         int64    `json:"max_duration_ms,omitempty"`
 	MaxBytes              int64    `json:"max_bytes,omitempty"`
 	Voices                []Voice  `json:"voices,omitempty"`

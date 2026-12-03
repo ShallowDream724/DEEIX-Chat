@@ -76,6 +76,7 @@ func newSpeechModule(runtime *config.Runtime, billingService *billing.Service) (
 			SelectedInputProvider: cfg.InputProvider, SelectedTTSProvider: cfg.TTSProvider, AutoReadRepliesDefault: cfg.AutoReadRepliesDefault,
 			CapabilitySigningKey: current.JWTSecret, MaxRecordingSeconds: cfg.MaxRecordingSeconds,
 			MaxConcurrentPerUser: cfg.MaxConcurrentPerUser, MaxConcurrent: 32, MaxAudioBytes: 8 << 20,
+			AndroidDirect: cfg.AndroidDirect, ChargeASR: cfg.ChargeASR,
 		}
 	}, providers, accounting, accounting, store)
 	handler := speechhttp.NewHandler(service, func() []string {
