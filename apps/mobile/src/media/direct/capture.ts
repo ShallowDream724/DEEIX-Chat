@@ -1,6 +1,7 @@
 import { requireOptionalNativeModule } from 'expo';
 import type { AudioStreamBuffer } from 'expo-audio';
 import { Platform } from 'react-native';
+import { resampleToMono16k } from '../pcm';
 import { createDoubaoTransport } from './doubao';
 import { createDirectIdentityStore } from './identity';
 import { applyRejection, rejectionMessage } from './rejection';
@@ -12,7 +13,6 @@ import { createWetypeTransport } from './wetype';
 // protocol-only and the composer keeps a single capture shape.
 const SAMPLE_RATE = 16000;
 const FRAME_MS = 20;
-const FRAME_BYTES = SAMPLE_RATE / 50 * 2;
 // Audio recorded before the upstream accepts input, and while the encoder is
 // behind. Bounded so a stalled connection cannot grow without limit.
 const MAX_PENDING_PCM_BYTES = SAMPLE_RATE * 2 * 20;
@@ -91,7 +91,9 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   // Opus packets already handed to the transport. Kept only so a refused
   // identity can be retried once without re-recording: ~800 B/s against the
   // 32 KB/s the equivalent PCM would cost.
-  let sentFrames: Uint8Array[] = [];
+  const sentFrames: Uint8Array[] = [];
+  let totalFrames = 0;
+  let receivedText = false;
   let pendingBytes = 0;
   let pumping = false;
   let pcmBytes = 0;
@@ -107,7 +109,9 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
       ? await createWetypeTransport({ ...shared, identity })
       : await createDoubaoTransport({ ...shared, identity });
     transport.onSnapshot = (text) => {
-      if (!closed && !disposed) options.onSnapshot?.(text);
+      if (closed || disposed) return;
+      if (text.trim()) receivedText = true;
+      options.onSnapshot?.(text);
     };
     return transport;
   };
@@ -142,6 +146,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
 
   const send = (frame: Uint8Array) => {
     transport.push(frame);
+    totalFrames++;
     if (sentFrames.length < MAX_REPLAY_FRAMES) sentFrames.push(frame);
   };
 
@@ -192,13 +197,15 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
       try {
         send(frame);
       } catch {
-        break;
+        const error = new Error('录音末尾传输失败，本段未能完整转写');
+        failCapture(error);
+        throw error;
       }
     }
   };
 
   const finishOnce = async () => {
-    const timer = setTimeout(() => failCapture(new Error('等待语音转写超时')), finishTimeoutMs(sentFrames.length));
+    const timer = setTimeout(() => failCapture(new Error('等待语音转写超时')), finishTimeoutMs(totalFrames));
     try {
       return await transport.finish();
     } finally {
@@ -226,13 +233,20 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
       // The composer only stops feeding; recording length stays authoritative.
     },
     async finish() {
-      if (!pcmBytes) throw new Error('录音太短，请按住说话后再松开');
+      if (!pcmBytes) throw new Error('录音太短，请再说一次');
       await settle();
       // Cancelled while draining: nothing left to wait for.
       if (disposed) return '';
       try {
+        if (!totalFrames) throw new Error('音频编码未产生可转写的录音');
         return await finishOnce();
       } catch (error) {
+        if (disposed || options.signal.aborted) return '';
+        if (receivedText || !totalFrames) throw error;
+        if (sentFrames.length !== totalFrames) {
+          if (classify(error)) throw new Error('这段录音未能完整转写，请重新录制');
+          throw error;
+        }
         // A refused identity is worth one transparent retry: the packets are
         // already encoded, so replaying them costs no re-encode. Only a device
         // refusal qualifies, and `reject` enforces its own throttle.
@@ -242,9 +256,9 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
         // the replayed packets rebuild the same segment. Only this segment is
         // touched — earlier dictation already lives in the draft.
         const replaced = await retryAfterRejection(error);
-        if (!replaced) throw thrownMessage ? new Error(thrownMessage) : error;
         // A cancel during the reconnect wins over the retry.
-        if (disposed) return '';
+        if (disposed || options.signal.aborted) return '';
+        if (!replaced) throw thrownMessage ? new Error(thrownMessage) : error;
         await replay();
         if (disposed) return '';
         return finishOnce();
@@ -264,8 +278,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
       transport.close();
       pendingPCM.length = 0;
       queue.length = 0;
-      // Keep `sentFrames` so a finish already in flight can still decide about
-      // a retry; the array is small and the capture is dropped afterwards.
+      sentFrames.length = 0;
       void codec.close(options.sessionID).catch(() => {});
     },
   };
@@ -279,6 +292,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     const reason = classify(error);
     if (!reason) return false;
     const outcome = await applyRejection(identity, { reason, producedText: false });
+    if (disposed || options.signal.aborted) return false;
     if (!outcome.replaced) {
       // Throttled: keep the refusal message accurate instead of the raw one.
       thrownMessage = rejectionMessage(false);
@@ -289,6 +303,10 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     transport.close();
     try {
       transport = await open();
+      if (disposed || options.signal.aborted) {
+        transport.close();
+        return false;
+      }
     } catch {
       return false;
     }
@@ -306,7 +324,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
       try {
         transport.push(frame);
       } catch {
-        return;
+        throw new Error('录音未能完整传输，本段转写已停止');
       }
       await new Promise((resolve) => setTimeout(resolve, REPLAY_PACE_MS));
     }
@@ -352,31 +370,4 @@ function randomBytes(length: number) {
   if (source?.getRandomValues) return source.getRandomValues(bytes);
   for (let index = 0; index < length; index++) bytes[index] = Math.floor(Math.random() * 256);
   return bytes;
-}
-
-function resampleToMono16k() {
-  let phase = 0;
-  let sum = 0;
-  let total = 0;
-  return ({ data, channels, sampleRate }: AudioStreamBuffer) => {
-    if (sampleRate === SAMPLE_RATE && channels === 1) {
-      return new Uint8Array(data).slice(0, Math.floor(data.byteLength / FRAME_BYTES) * FRAME_BYTES || data.byteLength);
-    }
-    const input = new Int16Array(data);
-    const output = new Int16Array(Math.ceil(input.length / channels * SAMPLE_RATE / sampleRate));
-    let count = 0;
-    for (let index = 0; index < input.length; index += channels) {
-      const sample = channels === 1 ? input[index] : (input[index] + input[index + 1]) / 2;
-      sum += sample;
-      total++;
-      phase += SAMPLE_RATE;
-      while (phase >= sampleRate) {
-        output[count++] = total ? sum / total : sample;
-        phase -= sampleRate;
-        sum = 0;
-        total = 0;
-      }
-    }
-    return new Uint8Array(output.buffer, 0, count * 2);
-  };
 }

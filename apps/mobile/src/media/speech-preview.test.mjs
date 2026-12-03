@@ -16,7 +16,7 @@ const recognizer = {
   },
   start() { fixture.nativeListeners.get('start')(); },
   stop() { fixture.nativeStops++; },
-  abort() {},
+  abort() { fixture.nativeListeners.get('end')?.(); },
 };
 
 const mocks = {

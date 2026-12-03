@@ -13,6 +13,8 @@ corepack pnpm --filter @deeix/mobile check
 
 Windows 上先启用系统长路径并安装 Android SDK 中的 CMake 4.1.2。该版本自带支持长路径的 Ninja 1.12.1。执行 `corepack pnpm --filter @deeix/mobile android:prebuild` 生成 Android 工程，然后在 `apps/mobile/android/local.properties` 中设置 `cmake.dir=C:/Android/Sdk/cmake/4.1.2`。将示例改成 SDK 中实际的 CMake 目录，路径用正斜杠。
 
+如果当前终端未设置 `ANDROID_HOME`，在同一份 `local.properties` 里另起一行填写 `sdk.dir=C:/Android/Sdk`，换成本机的 SDK 根目录。`cmake.dir` 只定位 CMake。该文件按机器配置，由 Git 忽略。
+
 ```sh
 corepack pnpm --filter @deeix/mobile android:apk
 ```

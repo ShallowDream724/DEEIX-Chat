@@ -4,10 +4,21 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const element = (type, props) => ({ type, props });
+let rendering;
 const mocks = {
   react: {
     useEffect: (effect) => effect(),
-    useRef: (current) => ({ current }),
+    useLayoutEffect: (effect, deps) => {
+      const frame = rendering;
+      const index = frame.layoutIndex++;
+      const previous = frame.layouts[index];
+      if (previous && deps.every((value, i) => Object.is(value, previous.deps[i]))) return;
+      frame.pending.push(() => {
+        previous?.cleanup?.();
+        frame.layouts[index] = { deps, cleanup: effect() };
+      });
+    },
+    useRef: (current) => rendering ? rendering.refs[rendering.refIndex++] ??= { current } : { current },
     useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
   },
   'react/jsx-runtime': { jsx: element, jsxs: element },
@@ -47,25 +58,40 @@ function surface(t, overrides = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const events = [];
   let timestamp = 1000;
-  const { props } = VoiceSurface({
+  const state = {
     label: '发消息或按住说话', color: '#fff', held: false, handlesTouch: true, accessible: true, disabled: false,
     onTap: () => events.push('tap'),
     onStart: () => { events.push('start'); return true; },
     onActionChange: (action) => events.push(`move:${action}`),
     onEnd: (action) => events.push(`release:${action}`),
     ...overrides,
-  });
+  };
+  const renderFrame = { refs: [], layouts: [] };
+  let props;
+  function update(changes) {
+    Object.assign(state, changes);
+    Object.assign(renderFrame, { refIndex: 0, layoutIndex: 0, pending: [] });
+    rendering = renderFrame;
+    try {
+      ({ props } = VoiceSurface(state));
+    } finally {
+      rendering = undefined;
+    }
+    for (const effect of renderFrame.pending) effect();
+  }
+  update();
   const contact = (x = 0, y = 0, touchCount = 1, identifier = 'primary', eventTime = timestamp) => ({
     nativeEvent: { pageX: 140 + x, pageY: 620 + y, identifier, timestamp: eventTime, touches: Array.from({ length: touchCount }) },
   });
   return {
-    events, props,
+    events, get props() { return props; }, update,
     down: () => props.onResponderGrant(contact()),
     wait: () => { timestamp += 250; t.mock.timers.tick(250); },
     move: (x, y) => props.onResponderMove(contact(x, y)),
     up: (x, y, dispatchDelay = 0) => props.onResponderRelease(contact(x, y, 0, 'primary', timestamp - dispatchDelay)),
     secondFinger: () => props.onResponderStart(contact(20, 0, 2, 'secondary')),
     interrupt: () => props.onResponderTerminate(),
+    accessibilityAction: (actionName) => props.onAccessibilityAction({ nativeEvent: { actionName } }),
   };
 }
 
@@ -140,6 +166,48 @@ test('extra contacts and interruptions cancel an active hold once and suppress a
   interrupt();
   up(0, 0);
   assert.deepEqual(events, ['start', 'move:edit', 'release:cancel', 'start', 'release:cancel']);
+});
+
+test('disabling the surface immediately cancels recording and invalidates a pending touch', (t) => {
+  const { events, down, wait, up, update } = surface(t);
+  down();
+  wait();
+  update({ held: true });
+  update({ disabled: true });
+  assert.deepEqual(events, ['start', 'release:cancel']);
+  update({ held: false, disabled: false });
+  up(0, 0);
+  down();
+  update({ handlesTouch: false });
+  update({ handlesTouch: true });
+  wait();
+  up(0, 0);
+  assert.deepEqual(events, ['start', 'release:cancel']);
+});
+
+test('the old finger cannot finish a new accessible recording after the app ends the first recording', (t) => {
+  const { accessibilityAction, events, down, wait, move, up, update } = surface(t);
+  down();
+  wait();
+  update({ held: true });
+  update({ held: false });
+  accessibilityAction('longpress');
+  update({ held: true });
+  move(60, 0);
+  up(60, 0);
+  accessibilityAction('editRecording');
+  assert.deepEqual(events, ['start', 'start', 'release:edit']);
+});
+
+test('accessibility activation supersedes a pending touch and respects a hidden surface', (t) => {
+  const { accessibilityAction, events, down, wait, up, update } = surface(t);
+  down();
+  accessibilityAction('activate');
+  wait();
+  up(0, 0);
+  update({ accessible: false });
+  accessibilityAction('longpress');
+  assert.deepEqual(events, ['tap']);
 });
 
 test('the held surface exposes send, cancel and edit to accessibility services', (t) => {

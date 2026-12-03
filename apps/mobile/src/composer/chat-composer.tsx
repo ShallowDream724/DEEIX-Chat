@@ -552,6 +552,11 @@ export function ChatComposer({
     setDismissed(triggerKey);
   }
 
+  function submitFromKeyboard(text?: string) {
+    if (voiceMode || currentExtras.current.scopeKey !== scopeKey || speech.stopDictation()) return;
+    void send(text?.trim());
+  }
+
   function chooseModel(id: string) {
     onModelChange?.(id);
     setPreferences((current) => ({ ...current, recent: [id, ...current.recent.filter((item) => item !== id)].slice(0, 8) }));
@@ -807,7 +812,8 @@ export function ChatComposer({
   const showVoiceSurface = !dictating && (speech.mode === "hold" || voiceMode || (!value && !voiceDisabled));
   const showVoiceLabel = showVoiceSurface && (speech.mode === "hold" || voiceMode || !editing);
   const voiceTint = voiceHoldTint(dictating ? "send" : speech.action, palette);
-  const voicePrompt = speech.action === "cancel" ? "松手取消" : speech.action === "edit" ? "松手编辑文字" : "松手发送";
+  const releaseLabel = speech.action === "cancel" ? "松手取消" : speech.action === "edit" ? "松手编辑文字" : "松手发送";
+  const voicePrompt = voice.atLimit ? `已到录音时限，${releaseLabel}` : voice.inputEnded ? `录音已结束，${releaseLabel}` : releaseLabel;
   const voiceLabel = voice.status === "recording" ? voicePrompt : voice.status === "transcribing" ? "正在转写"
     : voiceHeld ? "正在启动录音" : voiceMode ? "按住说话" : placeholder;
   const showVoiceHold = voice.status === "recording" && voiceHeld;
@@ -865,18 +871,16 @@ export function ChatComposer({
             <InputGlyph kind="camera" color={palette.ink} />
           </ComposerIcon>
           <ComposerKeyboardScope key={scopeKey} style={styles.draftField} submitWithEnter={submitWithEnter}
-            onKeyboardSubmit={({ nativeEvent }) => {
-              if (!voiceMode && currentExtras.current.scopeKey === scopeKey) void send(nativeEvent.text.trim());
-            }}>
+            onKeyboardSubmit={({ nativeEvent }) => submitFromKeyboard(nativeEvent.text)}>
             {!voiceMode ? (
               <SpeechDraftInput field={input} editable={!disabled} multiline value={value}
                 recording={dictating ? speech.attempt : null} tint={voiceTint}
-                takeOver={(text) => { speech.cancel(); onDraftChange(text); }}
+                takeOver={(text) => { speech.cancel(); if (text !== undefined && text !== valueRef.current) onDraftChange(text); }}
                 placeholder={showVoiceLabel ? undefined : voiceDisabled ? "发消息" : placeholder} placeholderTextColor={palette.muted}
                 accessibilityLabel="发消息" accessibilityElementsHidden={showVoiceLabel}
                 importantForAccessibility={showVoiceLabel ? "no" : "auto"} autoCapitalize="none" underlineColorAndroid="transparent"
                 submitBehavior={submitWithEnter ? "submit" : "newline"} returnKeyType={submitWithEnter ? "send" : "default"}
-                onSubmitEditing={submitWithEnter && !hasNativeComposerKeyboard ? () => void send() : undefined}
+                onSubmitEditing={submitWithEnter && !hasNativeComposerKeyboard ? () => submitFromKeyboard() : undefined}
                 selection={forcedSelection} onChangeText={onDraftChange}
                 onKeyPress={(event) => { if (event.nativeEvent.key === "Escape") closeCommands(); }}
                 onFocus={() => { setEditing(true); setModelPanel(null); setAttachmentTray(false); }}
@@ -923,7 +927,7 @@ export function ChatComposer({
       ) : null}
       {effectiveNotice ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{effectiveNotice}</Text> : null}
       {showHoldPreview && speech.attempt ? <HoldFeedback segment={speech.attempt.id} tint={voiceTint} label={voicePrompt} palette={palette}
-        action={speech.action} holding={showVoiceHold} live={!voice.atLimit} hasLevel={voice.hasLevel} level={voice.level}
+        action={speech.action} holding={showVoiceHold} live={!voice.inputEnded} hasLevel={voice.hasLevel} level={voice.level}
         transcript={speech.attempt.lastSnapshot} /> : null}
       {cameraMode ? <CameraComposer visible mode={cameraMode} onClose={() => setCameraMode(undefined)} options={cameraOptions} onSubmit={(files, mode, details) => {
         if (currentExtras.current.scopeKey !== scopeKey) return;

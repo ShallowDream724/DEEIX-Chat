@@ -1,5 +1,5 @@
 import { Pencil, X } from "lucide-react-native";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from "react-native-svg";
 import type { ComposerPalette } from "./composer-theme";
@@ -45,17 +45,25 @@ export function VoiceSurface({ label, color, disabled, held, handlesTouch, acces
 }) {
   const track = useRef<VoiceHold | null>(null);
   const timeout = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latest = useRef({ onStart, enabled: handlesTouch && !disabled });
-  latest.current = { onStart, enabled: handlesTouch && !disabled };
-  useEffect(() => () => { if (timeout.current) clearTimeout(timeout.current); }, []);
+  const enabled = handlesTouch && !disabled;
+  const latest = useRef({ onStart, onEnd, enabled });
+  latest.current = { onStart, onEnd, enabled };
 
   function clearTrack() {
-    if (timeout.current) clearTimeout(timeout.current);
+    if (timeout.current !== null) clearTimeout(timeout.current);
     timeout.current = null;
     const frame = track.current;
     track.current = null;
     return frame;
   }
+
+  useLayoutEffect(() => () => { clearTrack(); }, []);
+  useLayoutEffect(() => {
+    if (!enabled) {
+      clearTrack();
+      if (held) latest.current.onEnd("cancel");
+    } else if (!held && track.current?.began) clearTrack();
+  }, [enabled, held]);
 
   function finish(touch?: Touch) {
     const frame = clearTrack();
@@ -76,16 +84,19 @@ export function VoiceSurface({ label, color, disabled, held, handlesTouch, acces
       accessibilityActions={held ? recordingActions
         : [{ name: "activate" }, { name: "longpress", label: "开始录音" }]}
       onAccessibilityAction={({ nativeEvent: { actionName } }) => {
-        if (disabled) return;
+        if (!accessible || !enabled) return;
         if (held) {
           if (actionName === "activate" || actionName === "cancelRecording" || actionName === "editRecording") {
             clearTrack();
             onEnd(actionName === "activate" ? "send" : actionName === "cancelRecording" ? "cancel" : "edit");
           }
-        } else if (actionName === "activate" && onTap) onTap();
-        else if (actionName === "activate" || actionName === "longpress") onStart();
+        } else if (actionName === "activate" || actionName === "longpress") {
+          clearTrack();
+          if (actionName === "activate" && onTap) onTap();
+          else onStart();
+        }
       }}
-      pointerEvents={handlesTouch ? "auto" : "none"} onStartShouldSetResponder={() => !disabled}
+      pointerEvents={handlesTouch ? "auto" : "none"} onStartShouldSetResponder={() => enabled}
       onResponderGrant={({ nativeEvent: { pageX, pageY, timestamp, identifier, touches } }) => {
         if (!latest.current.enabled || held || touches.length !== 1) return;
         const frame: VoiceHold = { x: pageX, y: pageY, timestamp, identifier, began: false, tapEligible: true, action: "send" };

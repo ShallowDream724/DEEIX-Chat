@@ -22,6 +22,7 @@ const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 const audio = { data: new ArrayBuffer(32), sampleRate: 16000, channels: 1 };
 const storage = new Map();
 let fixture;
+let warmReleases = 0;
 
 const mocks = {
   react: {
@@ -100,12 +101,33 @@ const mocks = {
         dispose() { fixture.events.push('direct:dispose'); },
       };
     },
-    releaseWarmedDirect: () => fixture.events.push('direct:release-warmed'),
+    releaseWarmedDirect: () => { warmReleases++; },
   },
-  './system-recognition': {
-    async createSystemRecognition(duration) {
-      fixture.events.push('system:start');
-      return { duration, finish: async () => 'system transcript', dispose() {} };
+  'expo-speech-recognition': {
+    ExpoSpeechRecognitionModule: {
+      isRecognitionAvailable: () => true,
+      requestPermissionsAsync: async () => ({ granted: true }),
+      addListener(event, callback) {
+        const listeners = fixture.systemListeners;
+        listeners.set(event, callback);
+        return { remove: () => listeners.delete(event) };
+      },
+      start() {
+        fixture.events.push('system:start');
+        if (fixture.systemAtStart) fixture.systemAtStart(fixture.emitSystem);
+        else {
+          fixture.emitSystem('start');
+          fixture.emitSystem('result', { results: [{ transcript: 'system transcript' }], isFinal: true });
+        }
+      },
+      stop() {
+        fixture.systemStops++;
+        if (!fixture.deferSystemEnd) fixture.emitSystem('end');
+      },
+      abort() {
+        fixture.systemAborts++;
+        if (!fixture.deferAbortEnd) fixture.emitSystem('end');
+      },
     },
   },
 };
@@ -141,8 +163,13 @@ const { outputFiles: [bundle] } = await build({
 const { useVoiceComposer, clearSessionReads } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
 delete globalThis.__deeixVoiceTestMocks;
 
-function mount({ origin = 'https://speech.test', user = 'alice', policy = new Promise(() => {}), permission = { granted: true }, micReady } = {}) {
-  const current = { events: [], state: [], cleanups: [], permission: Promise.resolve(permission), micReady };
+function mount({ origin = 'https://speech.test', user = 'alice', policy = new Promise(() => {}), permission = { granted: true }, micReady, systemAtStart, enabled = true } = {}) {
+  const systemListeners = new Map();
+  const emitSystem = (event, data) => systemListeners.get(event)?.(data);
+  const current = {
+    events: [], state: [], cleanups: [], permission: Promise.resolve(permission), micReady,
+    systemAtStart, systemListeners, emitSystem, systemStops: 0, systemAborts: 0,
+  };
   fixture = current;
   const session = {
     origin, user: { publicID: user }, sessionID: 'session',
@@ -162,7 +189,7 @@ function mount({ origin = 'https://speech.test', user = 'alice', policy = new Pr
       return new Response(null, { status: 204 });
     },
   };
-  const voice = useVoiceComposer(session, true, session.sessionID, session);
+  const voice = useVoiceComposer(session, enabled, session.sessionID, session);
   return Object.assign(current, voice, { unmount: () => {
     current.cleanups.forEach((cleanup) => cleanup?.());
     clearSessionReads(session);
@@ -280,6 +307,125 @@ test('system policy can replace a network hint while microphone permission is pe
   } finally { current.unmount(); }
 });
 
+test('system recognition preserves final text when the native microphone naturally ends', async () => {
+  for (const event of ['end', 'no-speech', 'speech-timeout']) {
+    const voice = mount({ user: `system-${event}`, policy: system });
+    try {
+      await nextTurn();
+      voice.start();
+      await nextTurn();
+      assert.ok(voice.state.includes('recording'));
+      if (event !== 'end') voice.emitSystem('error', { error: event });
+      voice.emitSystem('end');
+      assert.ok(voice.state.includes('end'));
+      assert.equal(await voice.finish(), 'system transcript');
+      assert.equal(voice.systemStops, 0);
+      assert.equal(voice.systemAborts, 0);
+    } finally { voice.unmount(); }
+  }
+});
+
+test('system recognition handles start and natural end before capture has returned', async () => {
+  const voice = mount({ user: 'system-start-end', policy: system, systemAtStart(emit) {
+    emit('start');
+    emit('result', { results: [{ transcript: 'system transcript' }], isFinal: true });
+    emit('end');
+  } });
+  try {
+    await nextTurn();
+    voice.start();
+    await nextTurn();
+    assert.ok(voice.state.includes('end'));
+    assert.equal(await voice.finish(), 'system transcript');
+  } finally { voice.unmount(); }
+});
+
+test('system recognition ending before start returns to idle and permits another attempt', async () => {
+  for (const event of ['end', 'no-speech']) {
+    const voice = mount({ user: `system-unstarted-${event}`, policy: system, systemAtStart(emit) {
+      if (event !== 'end') emit('error', { error: event });
+      emit('end');
+    } });
+    try {
+      await nextTurn();
+      voice.start();
+      await nextTurn();
+      assert.equal(voice.state.includes('recording'), false);
+      assert.ok(voice.state.includes('idle'));
+      assert.ok(voice.state.includes('系统语音识别未能启动，请重试'));
+      assert.equal(voice.start(), true);
+    } finally { voice.unmount(); }
+  }
+});
+
+test('system recognition end does not preempt a requested finish or reach another attempt', async () => {
+  const voice = mount({ user: 'system-explicit-finish', policy: system });
+  try {
+    await nextTurn();
+    voice.start();
+    await nextTurn();
+    voice.deferSystemEnd = true;
+    const previousEnd = voice.systemListeners.get('end');
+    const transcript = voice.finish();
+    await nextTurn();
+    assert.equal(voice.systemStops, 1);
+    previousEnd();
+    assert.equal(await transcript, 'system transcript');
+    assert.equal(voice.start(), true);
+    await nextTurn();
+    previousEnd();
+    assert.equal(voice.state.includes('end'), false);
+  } finally { voice.unmount(); }
+});
+
+test('a cancelled system recording drains its native end before another recording starts', async () => {
+  const voice = mount({ user: 'system-cancel-tail', policy: system });
+  try {
+    await nextTurn();
+    voice.start();
+    await nextTurn();
+    voice.deferAbortEnd = true;
+    voice.cancel();
+    assert.equal(voice.start(), true);
+    await nextTurn();
+    assert.equal(voice.events.filter((event) => event === 'system:start').length, 1);
+    voice.emitSystem('end');
+    await nextTurn();
+    assert.equal(voice.events.filter((event) => event === 'system:start').length, 2);
+    assert.equal(voice.state.includes('end'), false);
+    assert.equal(await voice.finish(), 'system transcript');
+  } finally { voice.unmount(); }
+});
+
+test('a recording limit stops native input and retains its reason through native end', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const voice = mount({ user: 'system-duration', policy: system });
+  try {
+    await nextTurn();
+    voice.start();
+    await nextTurn();
+    t.mock.timers.tick(system.max_recording_duration_ms);
+    assert.equal(voice.systemStops, 1);
+    assert.ok(voice.state.includes('limit'));
+    assert.equal(voice.state.includes('end'), false);
+    assert.equal(await voice.finish(), 'system transcript');
+  } finally { voice.unmount(); }
+});
+
+test('stopping a tap during preparation quietly leaves the system microphone unopened', async () => {
+  const policy = Promise.withResolvers();
+  const voice = mount({ user: 'system-stop-preparing', policy: policy.promise });
+  try {
+    voice.start();
+    assert.equal(await voice.finish({ silentIfPreparing: true }), '');
+    policy.resolve(system);
+    await nextTurn();
+    assert.ok(voice.state.includes('idle'));
+    assert.equal(voice.state.some((value) => typeof value === 'string' && value.startsWith('录音尚未开始')), false);
+    assert.equal(voice.events.includes('system:start'), false);
+  } finally { voice.unmount(); }
+});
+
 test('a direct channel records locally without opening a DEEIX session', async () => {
   const current = mount({ user: 'direct', policy: network() });
   try {
@@ -312,6 +458,21 @@ test('a direct channel uses a fresh identifier per attempt and releases on compl
     await nextTurn();
     assert.notEqual(current.direct.sessionID, firstID);
   } finally { current.unmount(); }
+});
+
+test('foreground scope teardown releases the warm connection owned by a completed attempt', async () => {
+  const inactive = mount({ user: 'old-disabled', enabled: false });
+  const voice = mount({ user: 'direct-owner', policy: network() });
+  const before = warmReleases;
+  try {
+    await nextTurn();
+    voice.start();
+    await nextTurn();
+    assert.equal(await voice.finish(), 'direct transcript');
+    inactive.unmount();
+    assert.equal(warmReleases, before);
+  } finally { voice.unmount(); }
+  assert.equal(warmReleases, before + 1);
 });
 
 test('cancelling a direct attempt disposes the capture and drops the snapshot', async () => {

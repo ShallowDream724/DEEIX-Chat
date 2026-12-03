@@ -2,6 +2,25 @@ import { ExpoSpeechRecognitionModule as recognizer, type ExpoSpeechRecognitionEr
 import { Platform } from 'react-native';
 import type { VoiceCapture } from './speech-capture';
 
+let pendingNativeEnd: Promise<void> | undefined;
+
+function drainNativeEnd() {
+  // Expo uses a shared event stream and can deliver `end` after `abort` or `error`.
+  const pending = new Promise<void>((resolve) => {
+    const complete = () => {
+      clearTimeout(timer);
+      subscription.remove();
+      resolve();
+    };
+    const subscription = recognizer.addListener('end', complete);
+    const timer = setTimeout(complete, 1000);
+  });
+  pendingNativeEnd = pending;
+  void pending.then(() => {
+    if (pendingNativeEnd === pending) pendingNativeEnd = undefined;
+  });
+}
+
 function recognitionError(code: ExpoSpeechRecognitionErrorCode) {
   switch (code) {
     case 'not-allowed': return '请在系统设置中允许使用麦克风和语音识别';
@@ -20,9 +39,11 @@ export async function createSystemRecognition(
   fail: (error: Error) => void,
   onLevel: (level: number) => void,
   onSnapshot?: (text: string) => void,
+  onInputEnd?: () => void,
 ): Promise<VoiceCapture> {
   if (!recognizer.isRecognitionAvailable()) throw new Error('此设备没有可用的系统语音识别服务');
   const permission = await recognizer.requestPermissionsAsync();
+  if (!signal.aborted && pendingNativeEnd) await pendingNativeEnd;
   if (signal.aborted) throw new Error('录音已取消');
   if (!permission.granted) throw new Error('请在系统设置中允许使用麦克风和语音识别');
 
@@ -30,6 +51,7 @@ export async function createSystemRecognition(
   const separator = /^(zh|ja)(-|$)/i.test(language) ? '' : ' ';
   let stopped = false;
   let ended = false;
+  let nativeState: 'active' | 'ending' | 'ended' = 'active';
   let disposed = false;
   let ready = false;
   let partial = '';
@@ -52,11 +74,18 @@ export async function createSystemRecognition(
     clearTimeout(finalTimer);
     resolveReady('error' in result ? result.error : undefined);
     resolveFinal(result);
-    if (ready && !stopped && 'error' in result) fail(result.error);
+    if (!ready || stopped || disposed) return;
+    if ('error' in result) fail(result.error);
+    else onInputEnd?.();
+  }
+
+  function settleInput() {
+    settle(ready ? { text: text() } : { error: new Error('系统语音识别未能启动，请重试') });
   }
 
   const subscriptions = [
     recognizer.addListener('start', () => {
+      if (ended) return;
       ready = true;
       clearTimeout(readyTimer);
       resolveReady();
@@ -77,8 +106,9 @@ export async function createSystemRecognition(
       onSnapshot?.(text(true));
     }),
     recognizer.addListener('error', ({ error }) => {
+      nativeState = 'ending';
       if (error === 'no-speech' || error === 'speech-timeout') {
-        settle({ text: text() });
+        settleInput();
       } else if (error === 'client' && stopped && (segments.length || partial)) {
         // Some Android recognizers stop a segmented input with ERROR_CLIENT after delivering results.
         if (partial) segments.push(partial);
@@ -87,7 +117,10 @@ export async function createSystemRecognition(
         settle({ error: new Error(recognitionError(error)) });
       }
     }),
-    recognizer.addListener('end', () => settle({ text: text() })),
+    recognizer.addListener('end', () => {
+      nativeState = 'ended';
+      settleInput();
+    }),
   ];
 
   function dispose() {
@@ -96,15 +129,15 @@ export async function createSystemRecognition(
     signal.removeEventListener('abort', dispose);
     subscriptions.forEach((subscription) => subscription.remove());
     if (!ended) settle({ error: new Error('录音已取消') });
-    // An application timeout can settle before the native recognizer has ended.
-    recognizer.abort();
+    if (nativeState !== 'ended') drainNativeEnd();
+    if (nativeState === 'active') recognizer.abort();
   }
 
   function stop() {
     if (stopped || ended) return;
     stopped = true;
-    recognizer.stop();
     finalTimer = setTimeout(() => settle({ error: new Error('等待系统语音识别超时') }), 8000);
+    recognizer.stop();
   }
 
   signal.addEventListener('abort', dispose, { once: true });

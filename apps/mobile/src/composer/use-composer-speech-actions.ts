@@ -28,7 +28,6 @@ export function useComposerSpeechActions(options: Options) {
   const [action, setAction] = useState<VoiceHoldAction>("send");
   const { voice, scope, enabled } = options;
   const attempt = owner.current?.scope === scope ? owner.current : null;
-  if (attempt && voice.snapshot) attempt.lastSnapshot = voice.snapshot;
 
   function detach() {
     owner.current = null;
@@ -72,9 +71,12 @@ export function useComposerSpeechActions(options: Options) {
     if (owner.current || !current.enabled || !current.canStart() || current.voice.status !== "idle") return false;
     const target = current.insertion();
     if ((kind === "dictate") !== Boolean(target.base.length)) return false;
-    if (!current.voice.start()) return false;
-    owner.current = { ...target, ...current.keyboard(), id: ++sequence.current, scope: current.scope,
+    const turn: ComposerRecording = { ...target, ...current.keyboard(), id: ++sequence.current, scope: current.scope,
       mode: kind, released: false, lastSnapshot: "" };
+    // Recognition can retract text and fail in the same native event batch.
+    // Keep the segment's last result even when React never paints that update.
+    if (!current.voice.start((text) => { turn.lastSnapshot = text; })) return false;
+    owner.current = turn;
     setMode(kind);
     setAction("send");
     current.started(kind);
@@ -87,7 +89,7 @@ export function useComposerSpeechActions(options: Options) {
     turn.released = true;
     setAction(outcome);
     const current = () => owner.current === turn && latest.current.scope === turn.scope;
-    void latest.current.voice.finish().then(async (text) => {
+    void latest.current.voice.finish({ silentIfPreparing: turn.mode === "dictate" }).then(async (text) => {
       if (!current()) return;
       if (turn.mode === "dictate" || outcome === "edit") {
         save(turn, text || turn.lastSnapshot, turn.mode === "hold");
@@ -109,5 +111,8 @@ export function useComposerSpeechActions(options: Options) {
     finish("edit");
     return true;
   }
+  useLayoutEffect(() => {
+    if (voice.inputEnded && voice.status === "recording" && owner.current?.mode === "dictate") stopDictation();
+  }, [voice.inputEnded, voice.status]);
   return { attempt, owner, mode: attempt ? mode : null, action, setAction, begin, finish, cancel, stopDictation };
 }

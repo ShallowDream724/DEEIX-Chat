@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { TextInput, type TextInputProps } from "react-native";
 import type { ComposerRecording } from "./use-composer-speech-actions";
 import { useVoicePreview } from "./use-voice-preview";
@@ -8,7 +8,7 @@ type Props = TextInputProps & {
   field: RefObject<TextInput | null>;
   recording: ComposerRecording | null;
   tint: string;
-  takeOver: (visible: string) => void;
+  takeOver: (visible?: string) => void;
 };
 
 export function SpeechDraftInput({ field, recording, tint, takeOver, ...input }: Props) {
@@ -17,9 +17,13 @@ export function SpeechDraftInput({ field, recording, tint, takeOver, ...input }:
     snapshot: recording?.lastSnapshot ?? "", immediate: recording?.released,
   });
   const preview = recording && text ? insertVoiceText(recording, text) : undefined;
+  const selection = preview ? { start: preview.caret, end: preview.caret } : input.selection;
   const acquiredFocus = useRef(false);
+  const handedOffRecording = useRef<number | null>(null);
+  const [silentlyFocusedRecording, setSilentlyFocusedRecording] = useState<number>();
+  const needsSilentFocus = recording && !recording.fieldFocused && !recording.keyboardVisible;
   useLayoutEffect(() => {
-    if (!recording || recording.fieldFocused || recording.keyboardVisible) return;
+    if (!needsSilentFocus) return;
     acquiredFocus.current = true;
     // A focused native field supplies the caret, including when the soft keyboard started closed.
     field.current?.focus();
@@ -27,20 +31,38 @@ export function SpeechDraftInput({ field, recording, tint, takeOver, ...input }:
       if (acquiredFocus.current) field.current?.blur();
       acquiredFocus.current = false;
     };
-  }, [field, recording]);
+  }, [field, recording?.id, needsSilentFocus]);
+  function handOff(id: number, visible?: string) {
+    acquiredFocus.current = false;
+    handedOffRecording.current = id;
+    takeOver(visible);
+  }
   return <TextInput {...input} ref={field} value={preview?.text ?? input.value}
-    showSoftInputOnFocus={recording ? recording.keyboardVisible : undefined}
+    showSoftInputOnFocus={needsSilentFocus && silentlyFocusedRecording !== recording.id ? false : input.showSoftInputOnFocus}
     cursorColor={recording ? tint : input.cursorColor}
     selectionColor={recording ? tint : input.selectionColor}
     selectionHandleColor={recording ? tint : input.selectionHandleColor}
-    selection={preview ? { start: preview.caret, end: preview.caret } : input.selection}
+    selection={selection}
+    onFocus={(event) => {
+      // Once native focus arrives without the keyboard, a direct tap can open it.
+      if (needsSilentFocus) setSilentlyFocusedRecording(recording.id);
+      input.onFocus?.(event);
+    }}
     onPressIn={(event) => {
-      if (recording) { acquiredFocus.current = false; takeOver(preview?.text ?? recording.base); }
+      if (recording) handOff(recording.id, preview?.text);
       input.onPressIn?.(event);
     }}
     onChangeText={(next) => {
-      if (recording) { acquiredFocus.current = false; takeOver(next); }
+      if (recording) handOff(recording.id, next);
       else input.onChangeText?.(next);
     }}
-    onSelectionChange={recording ? undefined : input.onSelectionChange} />;
+    onSelectionChange={(event) => {
+      if (recording) {
+        // Android can deliver a tap's native caret change before React commits the handoff.
+        if (handedOffRecording.current !== recording.id) return;
+        const next = event.nativeEvent.selection;
+        if (selection && next.start === selection.start && next.end === selection.end) return;
+      }
+      input.onSelectionChange?.(event);
+    }} />;
 }

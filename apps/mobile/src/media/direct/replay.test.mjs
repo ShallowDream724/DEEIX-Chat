@@ -116,6 +116,86 @@ function fixture(script) {
 }
 
 const pcm = (...values) => ({ data: new Int16Array(values).buffer, channels: 1, sampleRate: 16_000 });
+
+test('PCM with no encoded audio fails locally and never requests a transcript', async (t) => {
+  const f = fixture([]);
+  let finalized = false;
+  f.options.userID = 'empty-encoder';
+  globalThis.__replay.next = () => transport(async () => { finalized = true; return 'invalid'; });
+  // Android returns null from encode/finish when the session owns no encoder.
+  t.mock.method(codec, 'encode', async () => null);
+  const capture = await createDirectCapture(f.options);
+  capture.push(pcm(1, 2));
+  await assert.rejects(capture.finish(), /音频编码/);
+  assert.equal(finalized, false);
+});
+
+test('a transcript cannot be made from a truncated recording or after partial text has already appeared', async () => {
+  for (const incomplete of [false, true]) {
+    const f = fixture([refuse, succeed]);
+    f.options.userID = incomplete ? 'oversize-draft' : 'already-previewed';
+    f.options.duration = 60_000;
+    const capture = await createDirectCapture(f.options);
+    const block = pcm(...new Int16Array(320).fill(100));
+    const count = incomplete ? 1501 : 1;
+    for (let n = 0; n < count; n++) {
+      capture.push(block);
+      if (n % 50 === 49) await new Promise(setImmediate);
+    }
+    if (!incomplete) f.made[0].onSnapshot('已经看见的文字');
+    await assert.rejects(capture.finish());
+    assert.equal(f.made.length, 1);
+    assert.deepEqual(f.snapshots, incomplete ? [] : ['已经看见的文字']);
+  }
+});
+
+test('a long recording has its full finalization allowance even when only its start fits in memory', async (t) => {
+  const delays = [];
+  const schedule = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, delay, ...args) => {
+    delays.push(delay);
+    return schedule(fn, delay, ...args);
+  });
+  const f = fixture([succeed]);
+  f.options.duration = 60_000;
+  const capture = await createDirectCapture(f.options);
+  const block = pcm(...new Int16Array(320).fill(100));
+  for (let n = 0; n < 2000; n++) {
+    capture.push(block);
+    if (n % 50 === 49) await new Promise(setImmediate);
+  }
+  assert.equal(await capture.finish(), 'final');
+  assert.ok(delays.includes(14_000), '40 seconds of audio are counted in the finalization deadline');
+});
+
+test('a failure on the final audio packet never submits a truncated recording', async (t) => {
+  const f = fixture([async () => assert.fail('incomplete audio must not be finalized')]);
+  let error;
+  f.options.fail = (cause) => { error = cause; };
+  const capture = await createDirectCapture(f.options);
+  capture.push(pcm(1, 2));
+  await new Promise(setImmediate);
+  t.mock.method(codec, 'finish', async () => Uint8Array.of(1, 0, 27).buffer);
+  f.made[0].push = () => { throw new Error('写入失败'); };
+  await assert.rejects(capture.finish(), /未能完整转写/);
+  assert.match(error.message, /未能完整转写/);
+  assert.equal(f.made[0].closed, true);
+});
+
+test('cancel wins over a late failure during finalization', async () => {
+  const pending = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const f = fixture([() => { entered.resolve(); return pending.promise; }, succeed]);
+  f.options.userID = 'already-cancelled';
+  const capture = await createDirectCapture(f.options);
+  capture.push(pcm(1, 2));
+  const result = capture.finish();
+  await entered.promise;
+  capture.dispose();
+  pending.reject(new Error('服务拒绝了本次识别'));
+  assert.equal(await result, '');
+  assert.equal(f.made.length, 1);
+});
 /** Little-endian byte view of a 16-bit sample, which is what the codec receives. */
 const bytes = (...values) => [...new Int16Array(values).buffer].slice(0, 2);
 
