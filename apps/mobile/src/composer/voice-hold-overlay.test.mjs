@@ -159,6 +159,6 @@ test('the directional cues and live transcript coexist, and the transcript persi
     action: 'edit', tint: '#00776a', label: '松手编辑', palette: { dark: false, ink: '#000', quiet: '#444', surface: '#fff' },
     live: true, hasLevel: false, transcript: '当前正在转写的内容',
   };
-  assert.deepEqual(visibleText(VoiceHoldOverlay({ ...props, holding: true })), ['左滑取消', '右滑编辑', '松手编辑', props.transcript]);
+  assert.deepEqual(visibleText(VoiceHoldOverlay({ ...props, holding: true })), [props.transcript, '左滑取消', '右滑编辑', '松手编辑']);
   assert.deepEqual(visibleText(VoiceHoldOverlay({ ...props, holding: false })), [props.transcript]);
 });

@@ -168,7 +168,7 @@ export function VoiceHoldOverlay({ action, tint, label, palette, holding, live, 
   return (
     <View pointerEvents="none" style={styles.overlay}>
       {holding ? (
-        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.glow}>
           <Svg width="100%" height="100%">
             <Defs>
               <RadialGradient id="voice-hold-arc" cx="50%" cy="104%" rx="59%" ry="98%">
@@ -187,17 +187,6 @@ export function VoiceHoldOverlay({ action, tint, label, palette, holding, live, 
             <Rect width="100%" height="100%" fill="url(#voice-hold-arc)" />
             <Rect width="100%" height="100%" fill="url(#voice-hold-center)" />
           </Svg>
-          <View style={styles.hints}>
-            {holdHints.map(({ action: side, label: hint, Icon }) => {
-              const selected = action === side;
-              const color = selected ? tint : palette.quiet;
-              return <View key={side} style={[styles.hint, side === "edit" && styles.rightHint]}>
-                <Icon size={14} color={color} strokeWidth={selected ? 2.3 : 1.8} />
-                <Text numberOfLines={1} maxFontSizeMultiplier={1.5} style={[styles.hintText, selected && styles.selectedHint, { color }]}>{hint}</Text>
-              </View>;
-            })}
-          </View>
-          <Text numberOfLines={1} maxFontSizeMultiplier={1.5} style={[styles.prompt, { color: palette.ink }]}>{label}</Text>
           <View style={styles.bars}>
             {barGroups.map((length, group) => {
               const start = barGroups.slice(0, group).reduce((sum, count) => sum + count, 0);
@@ -211,13 +200,28 @@ export function VoiceHoldOverlay({ action, tint, label, palette, holding, live, 
           </View>
         </View>
       ) : null}
-      {transcript ? (
-        <View style={[styles.previewRow, !holding && styles.processingPreview]}>
+      <View style={[styles.feedback, !holding && styles.processingFeedback]}>
+        {transcript ? (
           <View style={[styles.preview, { backgroundColor: palette.surface }]}>
             <Text ellipsizeMode="head" numberOfLines={1} style={[styles.transcript, { color: palette.ink }]}>{transcript}</Text>
           </View>
-        </View>
-      ) : null}
+        ) : null}
+        {holding ? (
+          <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.actions}>
+            <View style={styles.hints}>
+              {holdHints.map(({ action: side, label: hint, Icon }) => {
+                const selected = action === side;
+                const color = selected ? tint : palette.quiet;
+                return <View key={side} style={[styles.hint, side === "edit" && styles.rightHint]}>
+                  <Icon size={14} color={color} strokeWidth={selected ? 2.3 : 1.8} />
+                  <Text numberOfLines={1} maxFontSizeMultiplier={1.5} style={[styles.hintText, selected && styles.selectedHint, { color }]}>{hint}</Text>
+                </View>;
+              })}
+            </View>
+            <Text numberOfLines={1} maxFontSizeMultiplier={1.5} style={[styles.prompt, { color: palette.ink }]}>{label}</Text>
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -227,17 +231,19 @@ const styles = StyleSheet.create({
   centered: { justifyContent: "center" },
   label: { flexShrink: 1, fontSize: 15, includeFontPadding: false },
   bold: { fontWeight: "600", fontSize: 14 },
-  overlay: { position: "absolute", left: 0, right: 0, bottom: 0, height: 168, zIndex: 5 },
-  hints: { position: "absolute", left: 26, right: 26, bottom: 98, flexDirection: "row", direction: "ltr", gap: 12 },
+  overlay: { ...StyleSheet.absoluteFill, zIndex: 5 },
+  glow: { position: "absolute", left: 0, right: 0, bottom: 0, height: 168 },
+  feedback: { position: "absolute", left: 24, right: 24, bottom: "100%", paddingBottom: 6, alignItems: "center", gap: 10 },
+  processingFeedback: { bottom: 58, paddingBottom: 0 },
+  actions: { alignSelf: "stretch", gap: 8 },
+  hints: { flexDirection: "row", direction: "ltr", paddingHorizontal: 2, gap: 12 },
   hint: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 4 },
   rightHint: { justifyContent: "flex-end" },
   hintText: { flexShrink: 1, fontSize: 12, fontWeight: "500", includeFontPadding: false },
   selectedHint: { fontWeight: "700" },
-  previewRow: { position: "absolute", bottom: 131, left: 24, right: 24, alignItems: "center" },
-  processingPreview: { bottom: 58 },
   preview: { maxWidth: "100%", borderRadius: 7, paddingHorizontal: 9, paddingVertical: 5 },
   transcript: { fontSize: 15 },
-  prompt: { position: "absolute", bottom: 67, left: 24, right: 24, fontSize: 14, fontWeight: "600", textAlign: "center" },
+  prompt: { fontSize: 14, fontWeight: "600", textAlign: "center" },
   bars: { position: "absolute", bottom: 28, alignSelf: "center", width: "69%", height: 24, flexDirection: "row", alignItems: "center" },
   barGroup: { flexDirection: "row", alignItems: "center", justifyContent: "space-around", height: "100%" },
   bar: { width: 2, borderRadius: 1, backgroundColor: "#fff" },
