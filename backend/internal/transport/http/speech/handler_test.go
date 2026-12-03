@@ -37,6 +37,30 @@ func (ttsProvider) Synthesize(context.Context, domain.Synthesis) (io.ReadCloser,
 
 type slowProvider struct{ streamProvider }
 
+type temporarilyBlockedProvider struct {
+	streamProvider
+	resume <-chan struct{}
+}
+
+func (p temporarilyBlockedProvider) Stream(ctx context.Context, r domain.StreamRequest, audio <-chan []byte, _ func(domain.Event) error) (domain.Transcript, error) {
+	select {
+	case <-p.resume:
+	case <-ctx.Done():
+		return domain.Transcript{}, ctx.Err()
+	}
+	var packetID byte
+	for packet := range audio {
+		if packet[1] != packetID {
+			return domain.Transcript{}, errors.New("audio packets were reordered")
+		}
+		packetID++
+	}
+	if packetID != 60 {
+		return domain.Transcript{}, errors.New("incomplete input")
+	}
+	return domain.Transcript{Text: "complete audio"}, nil
+}
+
 type failingProvider struct{ streamProvider }
 
 func (failingProvider) Stream(context.Context, domain.StreamRequest, <-chan []byte, func(domain.Event) error) (domain.Transcript, error) {
@@ -246,6 +270,52 @@ func TestSlowUpstreamHasBoundedBufferAndExplicitBackpressure(t *testing.T) {
 	}
 	if e = websocket.JSON.Receive(ws, &event); e != nil || event.Type != "error" || event.Code != "speech.backpressure" {
 		t.Fatalf("unbounded or silent backpressure: %+v %v", event, e)
+	}
+}
+
+func TestStreamQueueRecoversFromTemporaryUpstreamStall(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	store, err := infra.NewFileStore(t.TempDir(), 1<<20, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume := make(chan struct{})
+	provider := temporarilyBlockedProvider{resume: resume}
+	service := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "test-relay"} }, map[string]domain.Provider{"test-relay": provider}, testBilling{}, testBilling{}, store)
+	defer service.Close()
+	router := gin.New()
+	NewModule(NewHandler(service)).RegisterRoutes(router.Group("/unused"), router.Group(app.APIBasePath))
+	server := httptest.NewServer(router)
+	defer server.Close()
+	session, err := service.CreateSession(context.Background(), 1, app.SessionInput{Provider: "test-relay", Format: "opus", SampleRate: 16000, DraftID: "draft"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := websocket.Dial("ws"+strings.TrimPrefix(server.URL, "http")+session.WSURL, "", server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	_ = ws.SetDeadline(time.Now().Add(3 * time.Second))
+	var event domain.Event
+	if err = websocket.JSON.Receive(ws, &event); err != nil || event.Type != "ready" {
+		t.Fatal(event, err)
+	}
+	for i := range 60 {
+		if err = websocket.Message.Send(ws, []byte{0x98, byte(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = websocket.JSON.Send(ws, map[string]string{"type": "finish"}); err != nil {
+		t.Fatal(err)
+	}
+	// Let the relay reach capacity before the controlled consumer starts.
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		close(resume)
+	}()
+	if err = websocket.JSON.Receive(ws, &event); err != nil || event.Type != "final" || event.Text != "complete audio" {
+		t.Fatalf("transient stall lost queued audio: %+v %v", event, err)
 	}
 }
 func TestReturnedTTSMediaURLUsesActualVersionedRouter(t *testing.T) {

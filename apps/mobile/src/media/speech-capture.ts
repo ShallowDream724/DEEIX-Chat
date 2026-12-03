@@ -16,6 +16,7 @@ export type VoiceCapture = {
 const SAMPLE_RATE = 16000;
 const WAV_HEADER_BYTES = 44;
 const MAX_PENDING_PCM_BYTES = SAMPLE_RATE * 2 * 30;
+const OPUS_PACKET_MS = 20;
 
 export function createWaveCapture(
   request: SpeechConnection['request'],
@@ -152,15 +153,22 @@ export async function createStreamingCapture(
     if (ready) fail(error);
   }
 
-  function sendPackets(packets: ArrayBuffer | null) {
-    if (!packets || !live || socket.readyState !== WebSocket.OPEN) return;
+  async function sendPackets(packets: ArrayBuffer | null) {
+    if (!packets) return;
     const frames = new DataView(packets);
     for (let offset = 0; offset < frames.byteLength;) {
+      if (!live || socket.readyState !== WebSocket.OPEN) return;
+      // The encoder can emit several 20 ms packets in one native callback.
+      // Pace individual packets, with at most one packet of catch-up after a late timer.
+      const delay = nextSendAt - performance.now();
+      if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      if (!live || socket.readyState !== WebSocket.OPEN) return;
       const length = frames.getUint16(offset, true);
       offset += 2;
       bytesSent += length;
       if (session.max_bytes > 0 && bytesSent > session.max_bytes) throw new Error('录音已超过语音服务的数据大小限制');
       socket.send(new Uint8Array(packets, offset, length));
+      nextSendAt = Math.max(nextSendAt, performance.now() - OPUS_PACKET_MS) + OPUS_PACKET_MS;
       offset += length;
     }
   }
@@ -230,7 +238,7 @@ export async function createStreamingCapture(
       const pcm = available.subarray(0, maxPCMBytes - pcmBytes);
       if (!pcm.byteLength) return;
       if (queuedBytes + pcm.byteLength > MAX_PENDING_PCM_BYTES) {
-        failConnection(new Error('设备或网络处理语音过慢，请重新录制'));
+        failConnection(new Error('待发送的录音积压过多，请重新录制'));
         return;
       }
       pcmBytes += pcm.byteLength;
@@ -238,16 +246,7 @@ export async function createStreamingCapture(
       pending = pending
         .then(async () => {
           if (!live) return;
-          const packets = await codec.encode(session.id, pcm);
-          // The server accepts a bounded number of frames while its provider
-          // connects. Send locally buffered audio at its recorded pace.
-          const delay = nextSendAt - performance.now();
-          if (live && delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
-          if (!live) return;
-          sendPackets(packets);
-          const now = performance.now();
-          const duration = pcm.byteLength * 1000 / (SAMPLE_RATE * 2);
-          nextSendAt = Math.max(nextSendAt, now - 20) + duration;
+          await sendPackets(await codec.encode(session.id, pcm));
         })
         .catch((error: Error) => failConnection(error))
         .finally(() => { queuedBytes -= pcm.byteLength; });
@@ -256,7 +255,7 @@ export async function createStreamingCapture(
       if (!pcmBytes) throw new Error('录音太短，请按住说话后再松开');
       await pending;
       if (live) {
-        sendPackets(await codec.finish(session.id));
+        await sendPackets(await codec.finish(session.id));
         if (live) socket.send(JSON.stringify({ type: 'finish' }));
       }
       const timer = setTimeout(() => failConnection(new Error('等待语音转写超时')), 25000);

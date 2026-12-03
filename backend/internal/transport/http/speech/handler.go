@@ -71,7 +71,7 @@ func describe(err error) response.Description {
 		public = apperr.New("speech.limited", "too many concurrent speech requests")
 	case errors.Is(err, domain.ErrBackpressure):
 		status = 429
-		public = apperr.New("speech.backpressure", "audio connection is too slow; recorded text is preserved")
+		public = apperr.New("speech.backpressure", "audio processing fell behind; please try again")
 	case errors.Is(err, domain.ErrUnavailable):
 		status = 503
 		public = apperr.New("speech.unavailable", "speech provider unavailable")
@@ -271,6 +271,8 @@ type wire struct {
 	kind byte
 }
 
+const streamFrameQueueWait = time.Second
+
 func (h *Handler) Stream(c *gin.Context) {
 	id := c.Param("id")
 	user, err := h.service.SessionUser(id, c.Query("ticket"))
@@ -347,8 +349,19 @@ func (h *Handler) Stream(c *gin.Context) {
 				case <-ctx.Done():
 					return
 				default:
-					readerErr <- domain.ErrBackpressure
-					return
+					// A brief stall may fill the queue even with paced input.
+					// Pause the socket reader while the same bounded queue drains.
+					timer := time.NewTimer(streamFrameQueueWait)
+					select {
+					case frames <- msg.data:
+						timer.Stop()
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+						readerErr <- domain.ErrBackpressure
+						return
+					}
 				}
 			}
 		}()

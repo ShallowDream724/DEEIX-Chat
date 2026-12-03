@@ -36,13 +36,13 @@ const mocks = {
   'expo-audio': {
     requestRecordingPermissionsAsync: async () => ({ granted: true }),
     useAudioStream({ onBuffer }) {
-      fixture.pushAudio = () => onBuffer({ data: new ArrayBuffer(32), sampleRate: 16000, channels: 1 });
+      fixture.pushAudio = (bytes = 32) => onBuffer({ data: new ArrayBuffer(bytes), sampleRate: 16000, channels: 1 });
       return { stream: { async start() {}, stop() {} } };
     },
   },
   'expo-speech-recognition': { ExpoSpeechRecognitionModule: recognizer },
   'expo': {
-    requireOptionalNativeModule: () => ({ async open() {}, async encode() {}, async finish() {}, async close() {} }),
+    requireOptionalNativeModule: () => fixture.codec ?? ({ async open() {}, async encode() {}, async finish() {}, async close() {} }),
   },
   'expo-file-system': { File: class {}, FileMode: {}, Paths: {} },
   './attachments': { deleteCapture() {} },
@@ -190,4 +190,42 @@ test('site streaming accepts ordered snapshots and finishes once without replayi
   assert.deepEqual(await Promise.all(finishing), ['final text', 'final text']);
   assert.equal(voice.updates.includes('final text'), false);
   assert.equal(await voice.finish(), '');
+});
+
+test('site streaming spaces buffered and flushed Opus packets after ready', async (t) => {
+  const originalWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = OfflineSocket;
+  t.after(() => { globalThis.WebSocket = originalWebSocket; });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const voice = mount(t, 'relay');
+  const packets = (...ids) => Uint8Array.from(ids.flatMap((id) => [2, 0, 0x98, id])).buffer;
+  voice.codec = {
+    async open() {},
+    async encode() { return packets(1, 2, 3); },
+    async finish() { return packets(4, 5); },
+    async close() {},
+  };
+  assert.equal(voice.start(), true);
+  await nextTurn();
+  const socket = voice.sockets[0];
+  voice.pushAudio(3 * 640);
+  const finishing = voice.finish();
+  await nextTurn();
+  assert.deepEqual(socket.sent, []);
+
+  socket.receive('ready', 1);
+  await nextTurn();
+  assert.deepEqual(socket.sent, [Uint8Array.of(0x98, 1)]);
+  for (let id = 2; id <= 5; id++) {
+    now += 20;
+    t.mock.timers.tick(20);
+    await nextTurn();
+    assert.deepEqual(socket.sent[id - 1], Uint8Array.of(0x98, id));
+    assert.equal(socket.sent.length, id === 5 ? 6 : id);
+  }
+  assert.equal(socket.sent[5], '{"type":"finish"}');
+  socket.receive('final', 2, 'complete');
+  assert.equal(await finishing, 'complete');
 });

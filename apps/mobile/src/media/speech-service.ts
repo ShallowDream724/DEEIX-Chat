@@ -23,7 +23,7 @@ export function speechError(code?: string, fallback = '语音服务暂不可用�
     case 'speech.duration_limit': return '录音已超过语音服务的时长限制';
     case 'speech.limited':
     case 'billing.concurrency_limit_exceeded': return '语音服务正在处理其他请求，请稍后重试';
-    case 'speech.backpressure': return '网络太慢，语音连接已中断';
+    case 'speech.backpressure': return '语音服务暂时跟不上录音，请重试';
     case 'billing.insufficient_funds':
     case 'billing.period_credit_exceeded': return '账户当前可用额度不足，无法转写语音';
     case 'speech.forbidden': return '当前账号无权使用此语音服务';
