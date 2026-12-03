@@ -125,13 +125,20 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     return value;
   }, (cause) => { throw mapHandshakeError(cause, options.signal); });
   let readyTimer: ReturnType<typeof setTimeout>;
-  const timeout = new Promise<never>((_, reject) => {
+  let codecTimer: ReturnType<typeof setTimeout>;
+  const handshakeTimeout = new Promise<never>((_, reject) => {
     readyTimer = setTimeout(() => reject(new Error('连接语音服务超时，请重试')), READY_TIMEOUT_MS);
+  });
+  const codecTimeout = new Promise<never>((_, reject) => {
+    codecTimer = setTimeout(() => reject(new Error('设备编码器启动超时，请重试')), READY_TIMEOUT_MS);
   });
   let transport: DirectTransport;
   try {
     if (options.signal.aborted) onAbort();
-    [transport] = await Promise.race([Promise.all([transportOpen, codecOpen]), timeout]);
+    [transport] = await Promise.all([
+      Promise.race([transportOpen, handshakeTimeout]).finally(() => clearTimeout(readyTimer)),
+      Promise.race([codecOpen, codecTimeout]).finally(() => clearTimeout(codecTimer)),
+    ]);
     if (options.signal.aborted) throw new Error('录音已取消');
   } catch (cause) {
     abandoned = true;
@@ -141,6 +148,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     throw cause;
   } finally {
     clearTimeout(readyTimer!);
+    clearTimeout(codecTimer!);
     if (abandoned) options.signal.removeEventListener('abort', onAbort);
   }
   ready = true;

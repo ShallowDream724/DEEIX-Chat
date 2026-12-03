@@ -35,6 +35,7 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
   const socket = await openSocket(deviceID, options.signal);
 
   let live = true;
+  let closed = false;
   let started = 0;
   let frameIndex = 0;
   let text = '';
@@ -131,7 +132,8 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
   const transport: DirectTransport = {
     ready: Promise.resolve(),
     push(packet) {
-      if (!live || !packet.byteLength) return;
+      if (!packet.byteLength || closed) return;
+      if (!live) throw new Error('这段录音未能完整转写，请重新录制');
       // The first frame must carry the sender flag so the gateway routes it.
       const kind = frameIndex === 0 ? 1 : 3;
       const meta = metaJSON(started + frameIndex++ * FRAME_MS);
@@ -173,7 +175,8 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
   return transport;
 
   function close() {
-    if (!live && !socket.isOpen) return;
+    if (closed) return;
+    closed = true;
     live = false;
     settled?.({ error: new Error('录音已取消') });
     socket.close();
@@ -185,7 +188,10 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
       if (inbound.binary) {
         const f = parseProto(inbound.bytes);
         const name = new TextDecoder().decode(fieldData(f, 4));
-        if (name === event) return;
+        if (name === event) {
+          if (fieldVarint(f, 5) !== OK) throw sessionError();
+          return;
+        }
         if (name.endsWith('Failed')) throw sessionError();
         continue;
       }

@@ -59,7 +59,7 @@ for (const [status, message] of [
   [403, '语音服务拒识了本机设备'],
   [429, '语音请求过于频繁，请稍后重试'],
   [503, '语音服务暂不可用，请稍后重试'],
-  [418, '语音服务拒识了本机设备'],
+  [418, '语音服务未能完成握手'],
   [undefined, '语音服务返回了不完整的响应'],
 ]) {
   test(`WeType exchange failure ${status ?? '(missing status)'} preserves the saved identity`, async () => {
@@ -95,6 +95,28 @@ test('Doubao handshake consumes expected and started events with one reader', { 
   const transport = await createDoubaoTransport(options);
   assert.equal(maxActive, 1);
   transport.close();
+});
+
+test('Doubao refuses audio after the upstream session ends early', async () => {
+  const payload = new TextEncoder().encode(JSON.stringify({ results: [{ text: '前半句' }] }));
+  const ended = new ProtoWriter().string(4, 'SessionFinished').varint(5, 20000000).bytes(7, payload).finish();
+  const events = [
+    { binary: false, event: { event: 'TaskStarted' } },
+    { binary: false, event: { event: 'SessionStarted' } },
+    { binary: true, bytes: ended },
+  ];
+  const { options } = fixture({ async receive() { return events.shift() ?? await new Promise(() => {}); } });
+  const transport = await createDoubaoTransport(options);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.throws(() => transport.push(Uint8Array.of(1)), /这段录音未能完整转写/);
+  transport.close();
+});
+
+test('Doubao rejects a successful event name with an unsuccessful binary status', async () => {
+  const bytes = new ProtoWriter().string(4, 'TaskStarted').varint(5, 500).finish();
+  const { options, socket } = fixture({ async receive() { return { binary: true, bytes }; } });
+  await assert.rejects(createDoubaoTransport(options), /语音服务拒识了本机设备/);
+  assert.equal(socket.isOpen, false);
 });
 
 for (const cause of [new Error('语音连接已中断'), new Error('录音已取消'), new Error('麦克风权限未获准')]) {

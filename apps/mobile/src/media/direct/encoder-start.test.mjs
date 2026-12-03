@@ -58,3 +58,22 @@ test('a stalled handshake times out and closes a late transport', async (t) => {
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(f.made[0].closed, true);
 });
+
+test('a stalled encoder reports an encoder timeout after the handshake succeeds', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const gate = Promise.withResolvers();
+  const original = codec.open;
+  codec.open = async function (id) { await gate.promise; await original.call(this, id); };
+  const f = fixture([async () => 'offline']);
+  try {
+    const opening = createDirectCapture(f.options);
+    const result = assert.rejects(opening, /设备编码器.*超时/);
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(15_000);
+    await result;
+    assert.equal(f.made[0].closed, true);
+    gate.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(codec.activeID, null);
+  } finally { codec.open = original; }
+});

@@ -97,22 +97,28 @@ export async function connect(options: SocketOptions) {
   };
 
   await new Promise<void>((resolve, reject) => {
+    const abortOpen = () => fail(new Error('录音已取消'));
     const settle = () => {
       settleOpen = undefined;
       failOpen = undefined;
       clearTimeout(openTimer);
+      signal?.removeEventListener('abort', abortOpen);
       resolve();
     };
     const fail = (error: Error) => {
       settleOpen = undefined;
       failOpen = undefined;
       clearTimeout(openTimer);
+      signal?.removeEventListener('abort', abortOpen);
+      closed = true;
+      try { socket.close(); } catch { /* The peer may already have closed. */ }
       reject(error);
     };
     if (socket.readyState === WebSocket.OPEN) return settle();
     settleOpen = settle;
     failOpen = fail;
-    signal?.addEventListener('abort', () => fail(new Error('录音已取消')), { once: true });
+    if (signal?.aborted) return abortOpen();
+    signal?.addEventListener('abort', abortOpen, { once: true });
   });
 
   return {

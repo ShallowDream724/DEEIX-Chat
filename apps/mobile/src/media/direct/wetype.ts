@@ -346,8 +346,7 @@ function assertResponseOK(status: number, fallback: string) {
 function assertHandshakeOK(status: number) {
   if (!status) throw new Error('语音服务返回了不完整的响应');
   if (status === 401 || status === 403) throw new Error(REJECTED);
-  if (status === 429 || (status >= 500 && status < 600)) throw providerStatusError(status, '语音服务未能完成握手');
-  if (status !== 200) throw new Error(REJECTED);
+  if (status !== 200) throw providerStatusError(status, '语音服务未能完成握手');
 }
 
 function compressed(headers: Map<string, string>) {
