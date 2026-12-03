@@ -92,6 +92,9 @@ type OpusModule = {
   close(id: string): Promise<void>;
 };
 
+let nextCodecID = 0;
+let openingOpus = Promise.resolve();
+
 export async function createStreamingCapture(
   origin: string,
   session: SpeechSession,
@@ -100,8 +103,8 @@ export async function createStreamingCapture(
   fail: (error: Error) => void,
   onSnapshot?: (text: string) => void,
 ): Promise<VoiceCapture> {
-  const codec = Platform.OS === 'android' ? requireOptionalNativeModule<OpusModule>('DeeixOpus') : null;
-  if (!codec) throw new Error('此设备无法使用站点配置的实时语音服务');
+  const nativeCodec = Platform.OS === 'android' ? requireOptionalNativeModule<OpusModule>('DeeixOpus') : null;
+  if (!nativeCodec) throw new Error('此设备无法使用站点配置的实时语音服务');
   if (!session.ws_url) throw new Error('语音服务没有返回实时连接');
   const target = new URL(session.ws_url, origin);
   const expectedPath = `/api/v1/speech/asr/sessions/${encodeURIComponent(session.id)}/stream`;
@@ -109,34 +112,26 @@ export async function createStreamingCapture(
     throw new Error('语音连接地址不属于当前服务');
   }
   target.protocol = target.protocol === 'https:' ? 'wss:' : 'ws:';
-  try {
-    await codec.open(session.id);
-  } catch {
-    throw new Error('此设备无法编码站点语音服务所需的音频格式');
-  }
-  if (signal.aborted) {
-    void codec.close(session.id).catch(() => {});
-    throw new Error('录音已取消');
-  }
+  if (signal.aborted) throw new Error('录音已取消');
 
-  let socket: WebSocket;
-  try {
-    // This native client has no browser document Origin. Authentication uses the one-use session ticket.
-    const NativeWebSocket = WebSocket as unknown as new (url: string, protocols: string[], options: { headers: Record<string, string> }) => WebSocket;
-    socket = new NativeWebSocket(target.href, [], { headers: { origin: '' } });
-  } catch (error) {
-    void codec.close(session.id).catch(() => {});
-    throw error;
-  }
+  // This native client has no browser document Origin. Authentication uses the one-use session ticket.
+  const NativeWebSocket = WebSocket as unknown as new (url: string, protocols: string[], options: { headers: Record<string, string> }) => WebSocket;
+  const socket = new NativeWebSocket(target.href, [], { headers: { origin: '' } });
+  const codec = nativeCodec;
+  const codecID = `site-speech-${++nextCodecID}`;
 
   let live = true;
   let ready = false;
+  let socketReady = false;
+  let encoderReady = false;
   let disposed = false;
   let markReady: (error?: Error) => void = () => {};
   let complete: (result: { text: string } | { error: Error }) => void = () => {};
   const whenReady = new Promise<Error | undefined>((resolve) => { markReady = resolve; });
   const final = new Promise<{ text: string } | { error: Error }>((resolve) => { complete = resolve; });
-  const readyTimer = setTimeout(() => failConnection(new Error('连接语音服务超时')), 15000);
+  const readyTimer = setTimeout(() => failConnection(new Error(
+    socketReady ? '初始化录音编码器超时' : '连接语音服务超时',
+  )), 15000);
   const pcmToMono16k = resampleToMono16k();
   let pending = Promise.resolve();
   let queuedBytes = 0;
@@ -146,11 +141,19 @@ export async function createStreamingCapture(
   let sequence = -1;
   const maxPCMBytes = Math.floor(duration * SAMPLE_RATE / 1000) * 2;
 
+  function markCaptureReady() {
+    if (!live || !socketReady || !encoderReady || ready) return;
+    ready = true;
+    clearTimeout(readyTimer);
+    markReady();
+  }
+
   function failConnection(error: Error) {
     if (!live) return;
     live = false;
     markReady(error);
     complete({ error });
+    dispose();
     if (ready) fail(error);
   }
 
@@ -174,6 +177,14 @@ export async function createStreamingCapture(
     }
   }
 
+  async function closeEncoder() {
+    try {
+      await codec.close(codecID);
+    } catch {
+      // Native cleanup can race with the Android module shutting down.
+    }
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -181,13 +192,22 @@ export async function createStreamingCapture(
     signal.removeEventListener('abort', abort);
     const cancelled = live;
     live = false;
+    if (encoderReady) void closeEncoder();
     if (cancelled) {
-      markReady(new Error('录音已取消'));
-      complete({ error: new Error('录音已取消') });
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'cancel' }));
+      const error = new Error('录音已取消');
+      markReady(error);
+      complete({ error });
     }
-    socket.close();
-    void codec?.close(session.id).catch(() => {});
+    try {
+      if (cancelled && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'cancel' }));
+    } catch {
+      // The socket may already have disconnected at the native layer.
+    }
+    try {
+      socket.close();
+    } catch {
+      // The socket is already unavailable.
+    }
   }
 
   function abort() {
@@ -211,12 +231,15 @@ export async function createStreamingCapture(
     if (typeof event.sequence !== 'number' || event.sequence <= sequence) return;
     sequence = event.sequence;
     if (event.type === 'ready') {
-      ready = true;
-      clearTimeout(readyTimer);
-      markReady();
+      socketReady = true;
+      markCaptureReady();
     } else if (event.type === 'transcript') {
       if (ready && typeof event.text === 'string' && event.text.trim()) onSnapshot?.(event.text);
     } else if (event.type === 'final') {
+      if (!ready) {
+        failConnection(new Error('语音服务在录音就绪前结束'));
+        return;
+      }
       live = false;
       complete({ text: event.text ?? '' });
     }
@@ -225,11 +248,24 @@ export async function createStreamingCapture(
   socket.onclose = () => failConnection(new Error('语音连接已中断'));
   socket.onopen = () => { if (disposed) socket.close(); };
   signal.addEventListener('abort', abort, { once: true });
+  // Android has one active encoder. An older bridge call must settle before another open replaces it.
+  openingOpus = openingOpus.then(async () => {
+    if (!live) return;
+    try {
+      await codec.open(codecID);
+    } catch {
+      failConnection(new Error('此设备无法编码站点语音服务所需的音频格式'));
+      return;
+    }
+    if (!live) {
+      void closeEncoder();
+      return;
+    }
+    encoderReady = true;
+    markCaptureReady();
+  });
   const initialError = await whenReady;
-  if (initialError) {
-    dispose();
-    throw initialError;
-  }
+  if (initialError) throw initialError;
 
   return {
     duration,
@@ -247,7 +283,7 @@ export async function createStreamingCapture(
       pending = pending
         .then(async () => {
           if (!live) return;
-          await sendPackets(await codec.encode(session.id, pcm));
+          await sendPackets(await codec.encode(codecID, pcm));
         })
         .catch((error: Error) => failConnection(error))
         .finally(() => { queuedBytes -= pcm.byteLength; });
@@ -256,7 +292,7 @@ export async function createStreamingCapture(
       if (!pcmBytes) throw new Error('录音太短，请按住说话后再松开');
       await pending;
       if (live) {
-        await sendPackets(await codec.finish(session.id));
+        await sendPackets(await codec.finish(codecID));
         if (live) socket.send(JSON.stringify({ type: 'finish' }));
       }
       const timer = setTimeout(() => failConnection(new Error('等待语音转写超时')), 25000);

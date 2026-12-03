@@ -6,6 +6,45 @@ import { build } from 'esbuild';
 const nextTurn = () => new Promise(setImmediate);
 let fixture;
 
+function mockOpus({ beforeOpen, beforeClose, encode, finish } = {}) {
+  return {
+    activeID: null,
+    opens: [],
+    closes: [],
+    encoded: [],
+    finished: [],
+    async open(id) {
+      this.opens.push(id);
+      try {
+        await beforeOpen?.(id);
+      } catch (error) {
+        this.activeID = null;
+        throw error;
+      }
+      this.activeID = id;
+    },
+    async encode(id, pcm) {
+      if (this.activeID !== id) return null;
+      this.encoded.push({ id, pcm: pcm.slice() });
+      return encode?.(pcm) ?? null;
+    },
+    async finish(id) {
+      if (this.activeID !== id) return null;
+      this.finished.push(id);
+      try {
+        return finish?.() ?? null;
+      } finally {
+        this.activeID = null;
+      }
+    },
+    async close(id) {
+      this.closes.push(id);
+      await beforeClose?.(id);
+      if (this.activeID === id) this.activeID = null;
+    },
+  };
+}
+
 const recognizer = {
   isRecognitionAvailable: () => true,
   requestPermissionsAsync: async () => ({ granted: true }),
@@ -36,13 +75,17 @@ const mocks = {
   'expo-audio': {
     requestRecordingPermissionsAsync: async () => ({ granted: true }),
     useAudioStream({ onBuffer }) {
-      fixture.pushAudio = (bytes = 32) => onBuffer({ data: new ArrayBuffer(bytes), sampleRate: 16000, channels: 1 });
+      fixture.pushAudio = (data = 32) => onBuffer({
+        data: typeof data === 'number' ? new ArrayBuffer(data) : data,
+        sampleRate: 16000,
+        channels: 1,
+      });
       return { stream: { async start() {}, stop() {} } };
     },
   },
   'expo-speech-recognition': { ExpoSpeechRecognitionModule: recognizer },
   'expo': {
-    requireOptionalNativeModule: () => fixture.codec ?? ({ async open() {}, async encode() {}, async finish() {}, async close() {} }),
+    requireOptionalNativeModule: () => fixture.codec,
   },
   'expo-file-system': { File: class {}, FileMode: {}, Paths: {} },
   './attachments': { deleteCapture() {} },
@@ -87,8 +130,14 @@ class OfflineSocket {
   }
 }
 
-function mount(t, provider) {
-  const current = { updates: [], cleanups: [], nativeListeners: new Map(), nativeStops: 0, sockets: [] };
+function mockSocket(t) {
+  const originalWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = OfflineSocket;
+  t.after(() => { globalThis.WebSocket = originalWebSocket; });
+}
+
+function mount(t, provider, codec = mockOpus()) {
+  const current = { updates: [], cleanups: [], nativeListeners: new Map(), nativeStops: 0, sockets: [], codec };
   fixture = current;
   const connection = {
     origin,
@@ -151,9 +200,7 @@ test('system recognition replaces its active segment, then finalizes once and re
 });
 
 test('site streaming accepts ordered snapshots and finishes once without replaying partials', async (t) => {
-  const originalWebSocket = globalThis.WebSocket;
-  globalThis.WebSocket = OfflineSocket;
-  t.after(() => { globalThis.WebSocket = originalWebSocket; });
+  mockSocket(t);
   const voice = mount(t, 'relay');
   assert.equal(voice.start(), true);
   await nextTurn();
@@ -192,31 +239,30 @@ test('site streaming accepts ordered snapshots and finishes once without replayi
   assert.equal(await voice.finish(), '');
 });
 
-test('site streaming spaces buffered and flushed Opus packets after ready', async (t) => {
-  const originalWebSocket = globalThis.WebSocket;
-  globalThis.WebSocket = OfflineSocket;
-  t.after(() => { globalThis.WebSocket = originalWebSocket; });
+test('site streaming waits for Opus and WebSocket, then sends early PCM and flush packets in order', async (t) => {
+  mockSocket(t);
   let now = 0;
   t.mock.method(performance, 'now', () => now);
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const voice = mount(t, 'relay');
   const packets = (...ids) => Uint8Array.from(ids.flatMap((id) => [2, 0, 0x98, id])).buffer;
-  voice.codec = {
-    async open() {},
-    async encode() { return packets(1, 2, 3); },
-    async finish() { return packets(4, 5); },
-    async close() {},
-  };
+  const opening = Promise.withResolvers();
+  const codec = mockOpus({ beforeOpen: () => opening.promise, encode: () => packets(1, 2, 3), finish: () => packets(4, 5) });
+  const voice = mount(t, 'relay', codec);
   assert.equal(voice.start(), true);
   await nextTurn();
+  assert.equal(codec.opens.length, 1);
   const socket = voice.sockets[0];
-  voice.pushAudio(3 * 640);
+  const samples = Int16Array.from({ length: 3 * 320 + 1 }, (_, i) => i - 500);
+  voice.pushAudio(samples.buffer);
   const finishing = voice.finish();
-  await nextTurn();
-  assert.deepEqual(socket.sent, []);
-
   socket.receive('ready', 1);
   await nextTurn();
+  assert.deepEqual(codec.encoded, []);
+  assert.deepEqual(socket.sent, []);
+
+  opening.resolve();
+  await nextTurn();
+  assert.deepEqual(codec.encoded, [{ id: codec.opens[0], pcm: new Uint8Array(samples.buffer) }]);
   assert.deepEqual(socket.sent, [Uint8Array.of(0x98, 1)]);
   for (let id = 2; id <= 5; id++) {
     now += 20;
@@ -226,6 +272,98 @@ test('site streaming spaces buffered and flushed Opus packets after ready', asyn
     assert.equal(socket.sent.length, id === 5 ? 6 : id);
   }
   assert.equal(socket.sent[5], '{"type":"finish"}');
+  assert.deepEqual(codec.finished, codec.opens);
+  assert.equal(codec.activeID, null);
   socket.receive('final', 2, 'complete');
   assert.equal(await finishing, 'complete');
+});
+
+test('site streaming reports a local audio error if Opus open fails after connection readiness', async (t) => {
+  mockSocket(t);
+  const opening = Promise.withResolvers();
+  const codec = mockOpus({ beforeOpen: () => opening.promise });
+  const voice = mount(t, 'relay', codec);
+  assert.equal(voice.start(), true);
+  await nextTurn();
+  const socket = voice.sockets[0];
+  socket.receive('ready', 1);
+  voice.pushAudio();
+  opening.reject(new Error('encoder unavailable'));
+  await nextTurn();
+
+  assert.ok(voice.updates.includes('此设备无法编码站点语音服务所需的音频格式'));
+  assert.equal(socket.readyState, 3);
+  assert.deepEqual(socket.sent, []);
+  assert.deepEqual(codec.encoded, []);
+  assert.deepEqual(codec.closes, []);
+  assert.equal(codec.activeID, null);
+});
+
+test('site streaming reports a connection failure and releases a late Opus open', async (t) => {
+  mockSocket(t);
+  const opening = Promise.withResolvers();
+  const codec = mockOpus({ beforeOpen: () => opening.promise });
+  const voice = mount(t, 'relay', codec);
+  assert.equal(voice.start(), true);
+  await nextTurn();
+  const socket = voice.sockets[0];
+  voice.pushAudio();
+  socket.onerror();
+  await nextTurn();
+
+  assert.ok(voice.updates.includes('无法连接语音服务'));
+  assert.equal(socket.readyState, 3);
+  assert.deepEqual(codec.closes, []);
+  assert.deepEqual(codec.encoded, []);
+
+  opening.resolve();
+  await nextTurn();
+  assert.deepEqual(codec.closes, codec.opens);
+  assert.equal(codec.activeID, null);
+  assert.deepEqual(socket.sent, []);
+});
+
+test('site streaming cancels a late Opus open and ignores its stale close during the next segment', async (t) => {
+  mockSocket(t);
+  const opening = Promise.withResolvers();
+  const closing = Promise.withResolvers();
+  const codec = mockOpus({
+    beforeOpen: () => codec.opens.length === 1 ? opening.promise : undefined,
+    beforeClose: (id) => id === codec.opens[0] ? closing.promise : undefined,
+  });
+  const voice = mount(t, 'relay', codec);
+  assert.equal(voice.start(), true);
+  await nextTurn();
+  const canceled = voice.sockets[0];
+  voice.pushAudio(128);
+  voice.cancel();
+  assert.equal(canceled.readyState, 3);
+  assert.deepEqual(canceled.sent, ['{"type":"cancel"}']);
+  assert.deepEqual(codec.closes, []);
+
+  assert.equal(voice.start(), true);
+  await nextTurn();
+  const next = voice.sockets[1];
+  next.receive('ready', 1);
+  assert.equal(codec.opens.length, 1);
+  opening.resolve();
+  await nextTurn();
+
+  const [oldID, newID] = codec.opens;
+  assert.notEqual(newID, oldID);
+  assert.deepEqual(codec.closes, [oldID]);
+  assert.equal(codec.activeID, newID);
+  closing.resolve();
+  await nextTurn();
+  assert.equal(codec.activeID, newID);
+
+  const audio = Int16Array.of(100, -200, 300);
+  voice.pushAudio(audio.buffer);
+  const finishing = voice.finish();
+  await nextTurn();
+  assert.deepEqual(codec.encoded, [{ id: newID, pcm: new Uint8Array(audio.buffer) }]);
+  assert.deepEqual(codec.finished, [newID]);
+  assert.deepEqual(next.sent, ['{"type":"finish"}']);
+  next.receive('final', 2, 'next segment');
+  assert.equal(await finishing, 'next segment');
 });
