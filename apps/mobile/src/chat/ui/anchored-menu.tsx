@@ -21,10 +21,13 @@ export function AnchoredMenu({ getAnchor, stage, dark, colors, onClose, onBack, 
         preferredSide,
         allowBeside: minTriggerWidth === undefined,
       });
+      // Sub-pixel rounding can leave a fitting menu a pixel short, which still shows Android's scrollbar.
+      const scrollable = measured && placement !== undefined && content.height > placement.maxHeight + 1;
       return placement && <View accessibilityViewIsModal accessibilityRole="menu" accessibilityElementsHidden={!measured}
         importantForAccessibility={measured ? 'auto' : 'no-hide-descendants'} pointerEvents={measured ? 'auto' : 'none'}
         style={[styles.anchored, { backgroundColor: colors.surface, borderColor: colors.border, opacity: measured ? 1 : 0 }, placement]}>
-        <ScrollView key={stage} bounces={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.menuContent}
+        <ScrollView key={stage} bounces={false} keyboardShouldPersistTaps="handled" style={styles.menuScroll}
+          showsVerticalScrollIndicator={scrollable} scrollEnabled={!measured || scrollable} contentContainerStyle={styles.menuContent}
           onContentSizeChange={(_, height) => setContent({ stage, height: height + 2 * StyleSheet.hairlineWidth })}>{children}</ScrollView>
       </View>;
     }}
@@ -33,5 +36,7 @@ export function AnchoredMenu({ getAnchor, stage, dark, colors, onClose, onBack, 
 
 const styles = StyleSheet.create({
   anchored: { position: 'absolute', borderWidth: StyleSheet.hairlineWidth, borderRadius: 13, elevation: 8, boxShadow: '0 4px 16px #1a161d24' },
+  // The scrollbar is drawn by the ScrollView itself, so it must clip to the menu's inner corner.
+  menuScroll: { borderRadius: 13 - StyleSheet.hairlineWidth, overflow: 'hidden' },
   menuContent: { padding: 4 },
 });
