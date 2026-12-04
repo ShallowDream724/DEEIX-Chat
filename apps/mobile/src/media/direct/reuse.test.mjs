@@ -129,7 +129,9 @@ function fakePeer() {
 }
 
 function respond(socket, message) {
-  const inner = parse(one(parse(message), 5));
+  const envelope = parse(message);
+  socket.firstTask ??= envelope.find(field => field.number === 3)?.value;
+  const inner = parse(one(envelope, 5));
   const path = text(one(inner, 3) ?? Buffer.alloc(0));
   const headers = new Map(all(inner, 5).map((bytes) => {
     const parsed = parse(bytes);
@@ -287,6 +289,8 @@ test('a warmed socket that died while idle is replaced before submitting audio',
   assert.equal(await second.finish(), '这一段的文字');
 
   assert.equal(peer.connections.length, 2, 'reconnected exactly once');
+  assert.equal(peer.connections[1].firstTask, peer.connections[0].firstTask,
+    'the replacement socket starts its own request sequence');
   assert.ok(peer.paths.includes('/oauth_pubkey_v2'), 'the new connection handshook');
   assert.equal(peer.batches.filter((length) => length > 0).length, 1);
 });

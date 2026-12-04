@@ -90,7 +90,7 @@ for (const [status, message] of [
   [403, '语音服务未授权本次请求'],
   [429, '语音请求过于频繁，请稍后重试'],
   [503, '语音服务暂不可用，请稍后重试'],
-  [418, '语音服务未能完成握手'],
+  [418, '微信语音建立连接失败（状态码 418）'],
   [undefined, '语音服务返回了不完整的响应'],
 ]) {
   test(`WeType exchange failure ${status ?? '(missing status)'} preserves the saved identity`, async () => {
@@ -103,6 +103,16 @@ for (const [status, message] of [
     assert.deepEqual(mutations, []);
   });
 }
+
+test('a rejected initial request stops the handshake and preserves the first status', async () => {
+  const { mutations, options, socket } = fixture({
+    async receiveBinary() { return weTypeResponse(this.sent === 1 ? 400 : 418); },
+  });
+  await assert.rejects(createWetypeTransport(options), { message: '微信语音连接检查失败（状态码 400）' });
+  assert.equal(socket.sent, 1);
+  assert.equal(socket.isOpen, false);
+  assert.deepEqual(mutations, []);
+});
 
 test('Doubao handshake consumes expected and started events with one reader', { timeout: 1500 }, async () => {
   const events = [

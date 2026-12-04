@@ -208,6 +208,7 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
           </Pressable>
           {dictation ? (
             <Pressable accessibilityRole="button" accessibilityLabel="点击说话"
+              hitSlop={{ top: 6, bottom: 6 }}
               accessibilityHint={dictation.finishing ? "正在补全听写，点击可开始下一段" : undefined}
               accessibilityState={{ disabled: dictation.disabled }} disabled={dictation.disabled} onPressIn={dictation.onPrepare}
               onPress={(event) => {
@@ -216,7 +217,7 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
                 if (panel) close();
                 dictation.onPress();
               }}
-              style={({ pressed }) => [styles.pill, styles.dictationPill, { width: 38 + Math.ceil(86 * fontScale) }, pillStyle,
+              style={({ pressed }) => [styles.pill, styles.dictationPill, pillStyle,
                 dictation.disabled && styles.disabled, pressed && styles.pressed]}>
               <Mic aria-hidden size={14} strokeWidth={1.8} color={palette.quiet} />
               <Text numberOfLines={1} accessibilityLiveRegion={dictation.finishing ? "polite" : undefined}
@@ -418,7 +419,7 @@ const styles = StyleSheet.create({
   leadingControls: { flexDirection: "row", gap: 5 },
   pill: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 9, height: 30, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5 },
   modelPill: { flexShrink: 1, maxWidth: 220 },
-  dictationPill: { flexShrink: 1 },
+  dictationPill: { flexShrink: 1, paddingHorizontal: 7, gap: 4 },
   dictationLabel: { flexShrink: 1 },
   modelLabel: { flexShrink: 1, minWidth: 0, justifyContent: "center" },
   chipText: { fontWeight: "600", fontSize: 12, includeFontPadding: false, textAlignVertical: "center" },

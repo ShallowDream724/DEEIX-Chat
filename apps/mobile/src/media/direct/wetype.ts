@@ -89,7 +89,7 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
   let keypair: Keypair | undefined;
   // Task ids keep ascending on a borrowed connection: the peer tracks them per
   // connection, not per session, so restarting at 1 could repeat a used id.
-  const counter = warmed?.counter ?? new FrameCounter();
+  let counter = warmed?.counter ?? new FrameCounter();
   let identity = await options.identity.load();
 
   /** Builds, sends and reads one request. Signature lives in the headers. */
@@ -176,7 +176,7 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
       return writer.string(7, '').string(8, MACHINE).string(9, '').finish();
     };
     const reply = await request({ path: '/oauth_pubkey_v2', body: () => encryptECB(BOOT_KEY, payload()), command: CMD_AUTH, compression: '1' });
-    assertHandshakeOK(reply.status);
+    assertResponseOK(reply.status, `微信语音建立连接失败（状态码 ${reply.status}）`);
     const plain = parseProto(decryptECB(BOOT_KEY, reply.body));
     const serverPublic = new TextDecoder().decode(fieldData(plain, 2));
     const token = new TextDecoder().decode(fieldData(plain, 4));
@@ -188,7 +188,8 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
 
   /** Full handshake. Runs on a cold connection and after a failed warm one. */
   const handshake = async () => {
-    await request({ path: '/timestamp', body: () => new Uint8Array(0), command: 0, compression: '1' });
+    const check = await request({ path: '/timestamp', body: () => new Uint8Array(0), command: 0, compression: '1' });
+    assertResponseOK(check.status, `微信语音连接检查失败（状态码 ${check.status}）`);
     if (!identity) identity = { deviceID: buildDevice(options.randomBytes), uin: '0' };
     const { token, serverPublic } = await exchange(identity.uin === '0');
     if (identity.uin === '0') {
@@ -196,7 +197,7 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
       const payload = (): Uint8Array => new ProtoWriter()
         .string(1, identity!.deviceID).string(2, serverPublic).string(4, token).finish();
       const reply = await request({ path: '/gen_uin_v2', body: () => encryptECB(shared!, payload()), command: CMD_GEN_UIN, compression: '1', token });
-      assertHandshakeOK(reply.status);
+      assertResponseOK(reply.status, `微信语音注册失败（状态码 ${reply.status}）`);
       const plain = parseProto(decryptECB(shared!, reply.body));
       const uin = fieldVarint(plain, 2);
       if (!uin) throw new Error('语音服务响应缺少设备编号');
@@ -204,14 +205,21 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
       await options.identity.save(identity);
     }
     const ready = await request({ path: '/api_v2', body: () => encryptECB(shared!, new Uint8Array(0)), command: CMD_READY, compression: '1' });
-    assertHandshakeOK(ready.status);
+    assertResponseOK(ready.status, `微信语音启动识别失败（状态码 ${ready.status}）`);
   };
 
   /** Replaces the socket and re-establishes everything that depends on it. */
   const reconnect = async () => {
     socket.close();
     socket = await openSocket(options.signal);
-    await handshake();
+    counter = new FrameCounter();
+    shared = undefined;
+    try {
+      await handshake();
+    } catch (error) {
+      socket.close();
+      throw error;
+    }
   };
 
   if (warmed) {
@@ -335,11 +343,6 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
 function assertResponseOK(status: number, fallback: string) {
   if (!status) throw new Error('语音服务返回了不完整的响应');
   if (status !== 200) throw providerStatusError(status, fallback);
-}
-
-function assertHandshakeOK(status: number) {
-  if (!status) throw new Error('语音服务返回了不完整的响应');
-  if (status !== 200) throw providerStatusError(status, '语音服务未能完成握手');
 }
 
 function compressed(headers: Map<string, string>) {
