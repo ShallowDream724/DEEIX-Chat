@@ -74,6 +74,9 @@ export interface ChatComposerProps {
   reuseModelOptions?: boolean;
   sendShortcut?: ChatSendShortcut;
   heightPreference?: string;
+  viewport?: { width: number; height: number };
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
   voiceEnabled?: boolean;
   onDictationChange?: (listening: boolean) => void;
   savedDraftFiles?: readonly ComposerSavedFile[];

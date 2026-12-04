@@ -179,6 +179,11 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
   const [options, setOptions] = useState<Record<string, Record<string, unknown>>>({});
   const [localError, setLocalError] = useState('');
   const [dictation, setDictation] = useState<{ scope: string; sessionID: string }>();
+  const [expandedDraft, setExpandedDraft] = useState<string | null>(null);
+  const [composerViewport, setComposerViewport] = useState<{ width: number; height: number }>();
+  const expanded = active && expandedDraft === scope;
+  const changeExpanded = useCallback((open: boolean) => setExpandedDraft(open ? scope : null), [scope]);
+  useEffect(() => { setExpandedDraft(null); }, [scope, active, session.sessionID]);
   const [stream] = useState(createStreamRegion);
   const list = useRef<FlatList<ChatMessage>>(null);
   const composerRef = useRef<ChatComposerHandle>(null);
@@ -556,8 +561,12 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
               {workspacePanel}
             </HistoryActionsContext.Provider>
           </View>}
-          <View style={active ? styles.root : styles.hiddenChat} accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}>
+          <View style={active ? styles.root : styles.hiddenChat} accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
+            onLayout={({ nativeEvent: { layout: { width, height } } }) => {
+              if (width && height) setComposerViewport(previous => previous?.width === width && previous.height === height ? previous : { width, height });
+            }}>
           <ModelPopoverHost>
+            <View style={expanded ? styles.hiddenChat : styles.root}>
             <ChatHeader key={`header-${scope}`} colors={colors} title={chatTitle} tablet={tablet} temporary={temporary}
               canToggleTemporary={showToggle} readAloud={audio.autoRead}
               rename={active && conversation && !temporary ? { id: conversation.publicID, title: conversation.title, save: runtime.renameConversation, refresh: runtime.refreshConversation } : undefined}
@@ -583,7 +592,8 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
                 onClear={() => setScreenshotSelection({ scope, selected: new Set() })} onExit={stopScreenshotSelection}
                 onCapture={() => setPopup({ kind: 'screenshot-preview', scope, messages: screenshotsToCapture })} />
             </View>}
-            <ComposerAnchorRegion style={[styles.composer, { backgroundColor: colors.background, paddingBottom: insets.bottom }, selectingScreenshots && styles.hiddenChat]}>
+            </View>
+            <ComposerAnchorRegion style={[styles.composer, expanded && styles.root, { backgroundColor: colors.background, paddingBottom: insets.bottom }, selectingScreenshots && styles.hiddenChat]}>
               <StableComposer ref={composerRef} value={draft} onChangeText={changeDraft} onSend={send} disabled={runtime.loading || !draftsReady} busy={busy} onStop={runtime.stop}
                 modelId={runtime.selectedModel} models={runtime.models} onModelChange={runtime.setSelectedModel} params={options[modelOptionsKey] ?? noParams} onParamsChange={changeOptions}
                 origin={session.origin} fetcher={fetcher} temporary={temporary} session={session} sessionID={session.sessionID} conversationKey={scope} accountKey={`${session.origin}/${session.user.publicID}`}
@@ -592,11 +602,12 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
                 restoreDraftOnFailure={settings['chat.restore_draft_on_failure'] !== 'false'}
                 sendShortcut={resolveChatSendShortcut(settings['chat.send_on_enter'])}
                 heightPreference={settings['chat.input_height']}
+                expanded={expanded} onExpandedChange={changeExpanded} viewport={composerViewport}
                 voiceEnabled={active && !selectingScreenshots}
                 onDictationChange={updateDictation}
                 savedDraftFiles={!temporary && draftsReady && preserveDrafts ? storedDraft?.files ?? emptySavedFiles : undefined}
                 onSavedDraftFilesChange={changeSavedFiles} />
-              {temporary && <Pressable accessibilityRole="button" accessibilityHint="查看临时对话说明"
+              {temporary && !expanded && <Pressable accessibilityRole="button" accessibilityHint="查看临时对话说明"
                 onPress={() => Alert.alert('临时对话', temporaryNotice, [{ text: '知道了' }])}
                 style={({ pressed }) => [styles.temporaryNotice, { backgroundColor: pressed ? colors.bubble : 'transparent' }]}>
                 <HatGlasses size={14} color={colors.muted} />

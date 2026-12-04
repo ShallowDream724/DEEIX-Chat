@@ -8,7 +8,8 @@ import {
   Image, Platform, Pressable, ScrollView, StyleSheet,
   Text, TextInput, useWindowDimensions, View,
 } from "react-native";
-import { SvgUri } from "react-native-svg";
+import Svg, { Circle, Path, SvgUri } from "react-native-svg";
+import { ComposerAttachmentButton } from "./composer-attachment-button";
 import { EffortSlider, effortTint } from "./effort-slider";
 import { orderEffortOptions } from "./effort-levels";
 import { ModelPopover } from "./model-popover";
@@ -39,12 +40,17 @@ interface Props {
   session?: MobileSession;
   billingEnabled: boolean;
   dictation?: ModelDictation;
+  showDraftTools: boolean;
+  draftToolsDisabled: boolean;
+  attachmentTrayExpanded: boolean;
   onPanel: (panel: ModelPanel) => void;
   onSelect: (id: string) => void;
   onControl: (id: string, value: ControlValue | null) => void;
   onTool: (tool: ComposerTool) => void;
   onPin: (id: string, placement: "toolbar" | "menu") => void;
   onOptions: (params: Record<string, unknown>) => void;
+  onPhotoQuestion: () => void;
+  onOpenAttachments: () => void;
 }
 
 const builtinControlIcons = {
@@ -80,7 +86,11 @@ interface Parameter {
   tool?: ComposerTool;
 }
 
-export function ModelControls({ model, models, recent, pins, selections, tools, options, panel, palette, origin, session, billingEnabled, dictation, onPanel, onSelect, onControl, onTool, onPin, onOptions }: Props) {
+export function ModelControls({
+  model, models, recent, pins, selections, tools, options, panel, palette, origin, session, billingEnabled, dictation,
+  showDraftTools, draftToolsDisabled, attachmentTrayExpanded,
+  onPanel, onSelect, onControl, onTool, onPin, onOptions, onPhotoQuestion, onOpenAttachments,
+}: Props) {
   const { width, fontScale } = useWindowDimensions();
   const shortNames = useMemo(() => {
     const labels = compactModelLabels(models.map((entry) => ({ id: entry.platformModelName, name: modelDisplayName(entry) })));
@@ -179,70 +189,84 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
 
   return (
     <View style={styles.container}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always"
-        pointerEvents={dictating ? "none" : "auto"} scrollEnabled={!dictating} accessibilityElementsHidden={dictating}
-        importantForAccessibility={dictating ? "no-hide-descendants" : "auto"} style={dictating && styles.hiddenStrip}
-        onScrollBeginDrag={() => { setTooltip(false); if (panel) close(); }} contentContainerStyle={styles.strip}>
-        <View style={[styles.leadingControls, { maxWidth: width - 32 }]}>
-          <Pressable ref={modelButton} collapsable={false} accessibilityRole="button" accessibilityLabel={effort !== null && reasoning ? `${title}，推理强度${controlValueLabel(reasoning, effort)}` : title}
-            accessibilityState={{ expanded: panel !== null }}
-            onPress={() => {
-              if (tooltip) { setTooltip(false); return; }
-              anchorRef.current = modelButton.current;
-              onPanel(panel ? null : { kind: model ? "overview" : "models" });
-            }}
-            onLongPress={canShowTooltip ? () => {
-              setTooltip(true);
-              if (tooltipTimeout.current) clearTimeout(tooltipTimeout.current);
-              tooltipTimeout.current = setTimeout(() => setTooltip(false), 3200);
-            } : undefined}
-            style={({ pressed }) => [styles.pill, pillStyle, styles.modelPill, { backgroundColor: palette.chip }, pressed && styles.pressed]}>
-            <ModelMark icon={mark} origin={origin} color={palette.ink} />
-            <View style={styles.modelLabel} onLayout={(event) => setLabelWidth(event.nativeEvent.layout.width)}>
-              <Text numberOfLines={1} style={[styles.chipText, { color: palette.ink }]}>{shortName}</Text>
-              <View key={`${shortName}:${fontScale}`} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.measure}>
-                <Text style={styles.chipText} onTextLayout={(event) => setRequiredWidth(event.nativeEvent.lines[0]?.width ?? 0)}>{shortName}</Text>
-              </View>
-            </View>
-            {effort !== null && reasoning ? <Text style={[styles.chipText, { color: effortAccent }]}>{controlValueLabel(reasoning, effort)}</Text> : null}
-          </Pressable>
-          {dictation ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="点击说话"
-              hitSlop={{ top: 6, bottom: 6 }}
-              accessibilityHint={dictation.finishing ? "正在补全听写，点击可开始下一段" : undefined}
-              accessibilityState={{ disabled: dictation.disabled }} disabled={dictation.disabled} onPressIn={dictation.onPrepare}
-              onPress={(event) => {
-                event.stopPropagation();
-                setTooltip(false);
-                if (panel) close();
-                dictation.onPress();
+      <View pointerEvents={dictating ? "none" : "auto"} accessibilityElementsHidden={dictating}
+        importantForAccessibility={dictating ? "no-hide-descendants" : "auto"}
+        style={[showDraftTools && styles.draftToolbar, dictating && styles.hiddenStrip]}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always"
+          scrollEnabled={!dictating} style={showDraftTools && styles.draftViewport}
+          onScrollBeginDrag={() => { setTooltip(false); if (panel) close(); }} contentContainerStyle={[styles.strip, showDraftTools && styles.draftStrip]}>
+          <View style={[styles.leadingControls, !showDraftTools && { maxWidth: width - 32 }]}>
+            <Pressable ref={modelButton} collapsable={false} accessibilityRole="button" accessibilityLabel={effort !== null && reasoning ? `${title}，推理强度${controlValueLabel(reasoning, effort)}` : title}
+              accessibilityState={{ expanded: panel !== null }}
+              onPress={() => {
+                if (tooltip) { setTooltip(false); return; }
+                anchorRef.current = modelButton.current;
+                onPanel(panel ? null : { kind: model ? "overview" : "models" });
               }}
-              style={({ pressed }) => [styles.pill, styles.dictationPill, pillStyle,
-                dictation.disabled && styles.disabled, pressed && styles.pressed]}>
-              <Mic aria-hidden size={14} strokeWidth={1.8} color={palette.quiet} />
-              <Text numberOfLines={1} accessibilityLiveRegion={dictation.finishing ? "polite" : undefined}
-                style={[styles.chipText, styles.dictationLabel, { color: palette.quiet }]}>
-                {dictation.finishing ? "正在补全听写…" : "点击说话"}
-              </Text>
+              onLongPress={canShowTooltip ? () => {
+                setTooltip(true);
+                if (tooltipTimeout.current) clearTimeout(tooltipTimeout.current);
+                tooltipTimeout.current = setTimeout(() => setTooltip(false), 3200);
+              } : undefined}
+              style={({ pressed }) => [styles.pill, pillStyle, !showDraftTools && styles.modelPill, { backgroundColor: palette.chip }, pressed && styles.pressed]}>
+              <ModelMark icon={mark} origin={origin} color={palette.ink} />
+              <View style={styles.modelLabel} onLayout={(event) => setLabelWidth(event.nativeEvent.layout.width)}>
+                <Text numberOfLines={1} style={[styles.chipText, { color: palette.ink }]}>{shortName}</Text>
+                <View key={`${shortName}:${fontScale}`} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.measure}>
+                  <Text style={styles.chipText} onTextLayout={(event) => setRequiredWidth(event.nativeEvent.lines[0]?.width ?? 0)}>{shortName}</Text>
+                </View>
+              </View>
+              {effort !== null && reasoning ? <Text style={[styles.chipText, { color: effortAccent }]}>{controlValueLabel(reasoning, effort)}</Text> : null}
+            </Pressable>
+            {dictation ? (
+              <Pressable accessibilityRole="button" accessibilityLabel="点击说话"
+                hitSlop={{ top: 6, bottom: 6 }}
+                accessibilityHint={dictation.finishing ? "正在补全听写，点击可开始下一段" : undefined}
+                accessibilityState={{ disabled: dictation.disabled }} disabled={dictation.disabled} onPressIn={dictation.onPrepare}
+                onPress={(event) => {
+                  event.stopPropagation();
+                  setTooltip(false);
+                  if (panel) close();
+                  dictation.onPress();
+                }}
+                style={({ pressed }) => [styles.pill, styles.toolPill, pillStyle, !showDraftTools && styles.compressiblePill,
+                  dictation.disabled && styles.disabled, pressed && styles.pressed]}>
+                <Mic aria-hidden size={14} strokeWidth={1.8} color={palette.quiet} />
+                <Text numberOfLines={1} accessibilityLiveRegion={dictation.finishing ? "polite" : undefined}
+                  style={[styles.chipText, styles.dictationLabel, { color: palette.quiet }]}>
+                  {dictation.finishing ? "正在补全听写…" : "点击说话"}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+          {showDraftTools ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="拍照答疑"
+              accessibilityState={{ disabled: draftToolsDisabled }} disabled={draftToolsDisabled} onPress={onPhotoQuestion}
+              hitSlop={{ top: 6, bottom: 6 }} style={({ pressed }) => [styles.pill, styles.toolPill, pillStyle,
+                draftToolsDisabled && styles.disabled, pressed && styles.pressed]}>
+              <PhotoQuestionIcon color={palette.quiet} />
+              <Text numberOfLines={1} style={[styles.chipText, { color: palette.quiet }]}>拍照答疑</Text>
             </Pressable>
           ) : null}
-        </View>
-        {pinned.map((parameter) => {
-          const active = usedParams(parameter);
-          const tint = active ? palette.active : palette.quiet;
-          const state = parameter.tool || parameter.control?.type === "toggle" ? { checked: active, disabled: parameter.control?.locked } : undefined;
-          return (
-            <Pressable key={parameter.id} ref={(node) => { if (node) pinButtons.current.set(parameter.id, node); else pinButtons.current.delete(parameter.id); }}
-              collapsable={false} accessibilityLabel={parameter.label}
-              accessibilityRole={state ? "switch" : "button"} accessibilityState={state}
-              disabled={parameter.control?.locked} onPress={() => { anchorRef.current = pinButtons.current.get(parameter.id) ?? modelButton.current; operate(parameter); }}
-              style={({ pressed }) => [styles.pill, pillStyle, active && { backgroundColor: palette.activeFill }, pressed && styles.pressed]}>
-              <ControlIcon name={parameter.icon} color={tint} />
-              <Text numberOfLines={1} style={[styles.pinText, { color: tint, maxWidth: Math.min(width * 0.6, 208) }]}>{parameter.label}</Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+          {pinned.map((parameter) => {
+            const active = usedParams(parameter);
+            const tint = active ? palette.active : palette.quiet;
+            const state = parameter.tool || parameter.control?.type === "toggle" ? { checked: active, disabled: parameter.control?.locked } : undefined;
+            return (
+              <Pressable key={parameter.id} ref={(node) => { if (node) pinButtons.current.set(parameter.id, node); else pinButtons.current.delete(parameter.id); }}
+                collapsable={false} accessibilityLabel={parameter.label}
+                accessibilityRole={state ? "switch" : "button"} accessibilityState={state}
+                disabled={parameter.control?.locked} onPress={() => { anchorRef.current = pinButtons.current.get(parameter.id) ?? modelButton.current; operate(parameter); }}
+                style={({ pressed }) => [styles.pill, pillStyle, active && { backgroundColor: palette.activeFill }, pressed && styles.pressed]}>
+                <ControlIcon name={parameter.icon} color={tint} />
+                <Text numberOfLines={1} style={[styles.pinText, { color: tint }, !showDraftTools && { maxWidth: Math.min(width * 0.6, 208) }]}>{parameter.label}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+        {showDraftTools ? <ComposerAttachmentButton color={palette.ink} expanded={attachmentTrayExpanded}
+          disabled={draftToolsDisabled} onPress={onOpenAttachments} /> : null}
+      </View>
       {dictation?.active ? <DictationBar dictation={dictation} palette={palette} /> : null}
       {!dictating && tooltip ? (
         <View style={[styles.tooltip, { backgroundColor: palette.ink }]} pointerEvents="none">
@@ -392,6 +416,18 @@ function ParameterValues({ control, selections, palette, onChange, onDone }: {
   ));
 }
 
+function PhotoQuestionIcon({ color }: { color: string }) {
+  return (
+    <Svg aria-hidden width={16} height={16} viewBox="0 0 20 20" fill="none"
+      stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M14.8 8.2V4.8a2.6 2.6 0 0 0-2.6-2.6H5.7a2.6 2.6 0 0 0-2.6 2.6V15a2.6 2.6 0 0 0 2.6 2.6H9.1" />
+      <Path d="M6.4 6.3h5.1M6.4 9.7h2.2" />
+      <Circle cx={13.5} cy={13.6} r={3.15} />
+      <Path d="m15.8 15.9 2.2 2.2" />
+    </Svg>
+  );
+}
+
 function AdvancedOptions({ options, palette, onSave }: { options: Record<string, unknown>; palette: Palette; onSave: (params: Record<string, unknown>) => void }) {
   const [input, setInput] = useState(() => JSON.stringify(options, null, 2));
   const [error, setError] = useState(false);
@@ -415,11 +451,15 @@ function AdvancedOptions({ options, palette, onSave }: { options: Record<string,
 const styles = StyleSheet.create({
   container: { zIndex: 4 },
   strip: { minHeight: 36, alignItems: "center", gap: 5, paddingHorizontal: 2, paddingBottom: 4 },
+  draftToolbar: { flexDirection: "row", alignItems: "center", gap: 4, paddingRight: 4 },
+  draftViewport: { flex: 1, minWidth: 0 },
+  draftStrip: { minHeight: 44, paddingBottom: 0 },
   hiddenStrip: { opacity: 0 },
   leadingControls: { flexDirection: "row", gap: 5 },
   pill: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 9, height: 30, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5 },
   modelPill: { flexShrink: 1, maxWidth: 220 },
-  dictationPill: { flexShrink: 1, paddingHorizontal: 7, gap: 4 },
+  toolPill: { paddingHorizontal: 7, gap: 4 },
+  compressiblePill: { flexShrink: 1 },
   dictationLabel: { flexShrink: 1 },
   modelLabel: { flexShrink: 1, minWidth: 0, justifyContent: "center" },
   chipText: { fontWeight: "600", fontSize: 12, includeFontPadding: false, textAlignVertical: "center" },

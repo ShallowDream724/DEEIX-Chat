@@ -1,12 +1,12 @@
 import type { ChatFilePolicyResponse, FileObjectResponse, NativeToolDefinitionResponse } from "@deeix/api-contract";
 import * as SecureStore from "expo-secure-store";
 import {
-  ArrowUp, BookOpen, CirclePlus, FileText, Images,
+  ArrowUp, BookOpen, FileText, Images, Maximize2, Minimize2,
   Paperclip, Square, Sparkles, Wrench, X,
 } from "lucide-react-native";
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ActivityIndicator, BackHandler, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, BackHandler, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
 } from "react-native";
 import { CameraComposer, pickFileAttachments, pickImageAttachments, useVoiceComposer } from "../media";
 import { deleteCapture } from "../media/attachments";
@@ -16,6 +16,8 @@ import { solveCameraQuestions } from "../question-answers/solve-questions";
 import type { CameraFollowUpInput, CameraSubmitDetails, CameraVisionOptions } from "../vision/camera-vision-api";
 import { CommandMenu } from "./command-menu";
 import { InputGlyph } from "./input-glyph";
+import { ComposerAttachmentButton } from "./composer-attachment-button";
+import { draftLayout } from "./draft-layout";
 import { composerAttachmentScope, composerRequest, prepareComposerAttachment, uploadComposerAttachment, type AttachmentPreparation } from "./composer-api";
 import { useComposerCommands, type CommandTab, type ComposerCommand } from "./composer-commands";
 import type { ChatComposerProps, ComposerAttachment, ComposerGenerationSettings, ComposerModel, ComposerPictureFollowUp, ComposerSavedFile, ComposerSendInput, ControlSelections, ControlValue } from "./composer-contract";
@@ -181,16 +183,21 @@ export function ChatComposer({
   ref, value, onChangeText, onSend, disabled = false, busy = false, onStop, models = emptyModels, modelId, onModelChange,
   params, onParamsChange, origin, fetcher, temporary = false, conversationKey = "", accountKey = "", sessionID = "", session,
   preserveDrafts = true, restoreDraftOnFailure = true, reuseModelOptions = true, sendShortcut = "enter", heightPreference, billingEnabled = true,
-  savedDraftFiles, onSavedDraftFilesChange, voiceEnabled = true, onDictationChange,
+  savedDraftFiles, onSavedDraftFilesChange, voiceEnabled = true, onDictationChange, viewport, expanded = false, onExpandedChange,
 }: ChatComposerProps) {
   const palette = useComposerPalette();
   const request = useMemo<typeof fetch>(() => fetcher ?? ((url, init) => fetch(new URL(String(url), origin).href, init)), [fetcher, origin]);
   const input = useRef<TextInput>(null);
   const [editing, setEditing] = useState(false);
   const [voiceSelected, setVoiceMode] = useState(false);
-  const voiceMode = voiceEnabled && voiceSelected && !value.length;
+  const voiceMode = !expanded && voiceEnabled && voiceSelected && !value.length;
+  const dimensions = useWindowDimensions();
+  const [contentHeight, setContentHeight] = useState(0);
+  const { maximum, expandAfter } = draftLayout(viewport?.width ?? dimensions.width,
+    viewport?.height ?? dimensions.height, dimensions.fontScale, heightPreference);
   const minimumHeight = heightPreference === "loose" ? 48 : Platform.OS === "android" ? inputTapHeight : 24;
-  const maximumHeight = heightPreference === "compact" ? 62 : heightPreference === "loose" ? 156 : 103;
+  const draftTools = value.length > 0 || expanded;
+  const showExpand = !!onExpandedChange && (expanded || (value.length > 0 && contentHeight > expandAfter + 0.5));
   const [selection, setSelection] = useState<DraftSelection>(() => ({ start: value.length, end: value.length }));
   const [forcedSelection, setForcedSelection] = useState<DraftSelection>();
   const forcedSelectionRef = useRef<DraftSelection>(undefined);
@@ -441,10 +448,11 @@ export function ChatComposer({
       if (modelPanel) { setModelPanel(null); return true; }
       if (attachmentTray) { setAttachmentTray(false); return true; }
       if (commandKind) { closeCommands(); return true; }
+      if (expanded) { onExpandedChange?.(false); return true; }
       return false;
     });
     return () => subscription.remove();
-  }, [modelPanel, attachmentTray, commandKind, triggerKey]);
+  }, [modelPanel, attachmentTray, commandKind, triggerKey, expanded, onExpandedChange]);
 
   const focusPending = useRef(false);
   const releaseSelectionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -726,6 +734,7 @@ export function ChatComposer({
       return false;
     }
     if (!voiceCurrent && !pictureCurrent) speech.cancelFinishingDictation();
+    const originalDraft = valueRef.current;
     const controller = new AbortController();
     const generation = lifecycle.current;
     const included = new Set(outgoing.map((item) => item.key));
@@ -771,7 +780,10 @@ export function ChatComposer({
       const accepted = await onSend(input);
       if (!isCurrent() || voiceCurrent || pictureCurrent) return accepted !== false;
       if (accepted === false && restoreDraftOnFailure) return false;
-      if (valueRef.current.trim() === draft) setDraft("", 0, false);
+      if (!valueRef.current || (valueRef.current === originalDraft && originalDraft.trim() === draft.trim())) {
+        setDraft("", 0, false);
+        onExpandedChange?.(false);
+      }
       for (const key of included) completedUploads.current.delete(key);
       updateAttachments((current) => current.filter((entry) => !included.has(entry.key)));
       setCommandTab("all");
@@ -792,6 +804,13 @@ export function ChatComposer({
     setModelPanel(null);
     setAttachmentTray(false);
     setCameraMode(mode);
+  }
+
+  function toggleAttachments() {
+    closeCommands();
+    setModelPanel(null);
+    setAttachmentTray(!attachmentTray);
+    Keyboard.dismiss();
   }
 
   function continueCameraQuestion(input: CameraFollowUpInput) {
@@ -828,7 +847,7 @@ export function ChatComposer({
   if (activeID) selectKeys.add(`model:${activeID}`);
   const blockingTranscription = voice.status === "transcribing" && !speech.finishingDictation;
   const voiceDisabled = !voiceEnabled || disabled || submitting || busy || blockingTranscription;
-  const showVoiceSurface = !dictating && (speech.mode === "hold" || voiceMode || (!value && !voiceDisabled));
+  const showVoiceSurface = !expanded && !dictating && (speech.mode === "hold" || voiceMode || (!value && !voiceDisabled));
   const showVoiceLabel = showVoiceSurface && (speech.mode === "hold" || voiceMode || !editing);
   const voiceTint = voiceHoldTint(dictating ? "send" : speech.action, palette);
   const releaseLabel = speech.action === "cancel" ? "松手取消" : speech.action === "edit" ? "松手编辑文字" : "松手发送";
@@ -838,14 +857,32 @@ export function ChatComposer({
     : voiceHeld ? "正在启动录音" : voiceMode ? "按住说话" : voiceDisabled ? "发消息" : placeholder;
   const showVoiceHold = voice.status === "recording" && voiceHeld;
   const showHoldPreview = speech.mode === "hold" && (showVoiceHold || voice.status === "transcribing");
+  const ExpandIcon = expanded ? Minimize2 : Maximize2;
+  let inputAction: ReactNode;
+  if (busy && onStop) {
+    inputAction = <ComposerIcon label="停止生成" onPress={onStop} primary={palette}><Square size={14} fill={palette.inverse} color={palette.inverse} /></ComposerIcon>;
+  } else if (submitting || blockingTranscription) {
+    inputAction = <View accessibilityLabel={submitting ? "正在发送" : "正在转写"} style={styles.icon}><ActivityIndicator color={palette.active} /></View>;
+  } else if (draftTools || (canSend && !voiceMode)) {
+    inputAction = <ComposerIcon label="发送" disabled={!canSend || disabled || busy || voiceActive} onPress={() => void send()} primary={palette} pill>
+      <ArrowUp size={20} strokeWidth={2.25} color={palette.inverse} />
+    </ComposerIcon>;
+  } else {
+    inputAction = <ComposerIcon label={voiceMode ? "切换到键盘" : "切换到按住说话"} disabled={!voiceEnabled || disabled || voiceActive} onPress={switchVoiceMode}>
+      <InputGlyph kind={voiceMode ? "keyboard" : "voice"} color={palette.ink} />
+    </ComposerIcon>;
+  }
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, expanded && styles.expandedWrap, expanded && { backgroundColor: palette.surface }]}>
       {commandKind ? <CommandMenu origin={origin} palette={palette} kind={commandKind} temporary={temporary} knowledgeEnabled={knowledgeEnabled}
         results={results} tab={activeCommandTab} selected={selectKeys} onTab={(tab) => { setCommandTab(tab); setCommandPage(1); }}
         onSelect={chooseCommand} onClose={closeCommands} onMore={() => setCommandPage((page) => page + 1)} /> : null}
       {!notice && voice.error ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{voice.error}</Text> : null}
+      <View style={expanded && styles.expandedBody}>
       <ModelControls model={model} models={models} recent={preferences.recent} pins={preferences.pins} selections={selections}
+        showDraftTools={draftTools} onPhotoQuestion={() => openCamera("problem")} onOpenAttachments={toggleAttachments}
+        draftToolsDisabled={disabled || submitting || voiceActive} attachmentTrayExpanded={attachmentTray}
         dictation={voiceEnabled && (value.length > 0 || dictating) ? {
           active: dictating, listening: voice.status === "recording", level: voice.level,
           finishing: speech.finishingDictation && voice.status === "transcribing",
@@ -858,9 +895,9 @@ export function ChatComposer({
         onSelect={chooseModel} onControl={chooseControl} onTool={(tool: ComposerTool) => chooseOptions(toggleTool(options, tool, activeTools))}
         onPin={choosePin}
         onOptions={chooseOptions} />
-      <View style={[styles.card, showVoiceHold && styles.cardBehindVoice, { borderColor: voiceActive ? voiceTint : palette.edge, backgroundColor: palette.surface, shadowColor: palette.ink }]}>
+      <View style={[styles.card, showVoiceHold && styles.cardBehindVoice, expanded && styles.expandedCard, { borderColor: voiceActive ? voiceTint : palette.edge, backgroundColor: palette.surface, shadowColor: palette.ink }]}>
         {attachments.length || selectionChips.length ? (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={styles.chips}>
+          <ScrollView horizontal style={styles.chipScroll} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={styles.chips}>
             {attachments.map((attachment) => (
               <View key={attachment.key} style={[styles.attachment, { backgroundColor: palette.chip }]}>
                 {attachment.local && attachment.mimeType?.startsWith("image/") ?
@@ -888,15 +925,19 @@ export function ChatComposer({
             })}
           </ScrollView>
         ) : null}
-        <View style={styles.inputRow}>
-          <ComposerIcon label="相机" disabled={disabled || submitting || voiceActive} onPress={() => openCamera("camera")}>
+        <View style={[styles.inputRow, draftTools && styles.draftRow,
+          draftTools && !expanded && contentHeight > minimumHeight && styles.multilineRow, expanded && styles.expandedRow]}>
+          {!draftTools && <ComposerIcon label="相机" disabled={disabled || submitting || voiceActive} onPress={() => openCamera("camera")}>
             <InputGlyph kind="camera" color={palette.ink} />
-          </ComposerIcon>
-          <ComposerKeyboardScope key={scopeKey} style={styles.draftField} submitWithEnter={submitWithEnter}
+          </ComposerIcon>}
+          <ComposerKeyboardScope key={scopeKey} style={styles.draftField} expanded={expanded} submitWithEnter={submitWithEnter}
             onKeyboardSubmit={({ nativeEvent }) => submitFromKeyboard(nativeEvent.text)}>
             {!voiceMode ? (
               <SpeechDraftInput field={input} editable={!disabled} multiline value={value}
                 recording={dictating ? speech.attempt : null} tint={voiceTint}
+                placeholder={expanded ? "发消息" : undefined} placeholderTextColor={palette.muted}
+                disableFullscreenUI
+                onContentSizeChange={(event) => setContentHeight(event.nativeEvent.contentSize.height)}
                 takeOver={speech.takeOverDictation}
                 accessibilityLabel="发消息" accessibilityElementsHidden={showVoiceLabel}
                 importantForAccessibility={showVoiceLabel ? "no" : "auto"} autoCapitalize="none" underlineColorAndroid="transparent"
@@ -914,32 +955,28 @@ export function ChatComposer({
                   selectionRef.current = next;
                   setSelection(next);
                 }}
-                style={[styles.textInput, { color: palette.ink, minHeight: minimumHeight, maxHeight: maximumHeight }]} />
+                style={[styles.textInput, { color: palette.ink }, expanded ? styles.expandedInput : { minHeight: minimumHeight, maxHeight: maximum }]} />
             ) : null}
             <VoiceSurface label={voiceLabel} held={voiceHeld} handlesTouch={showVoiceSurface} accessible={showVoiceLabel}
-              showLabel={showVoiceLabel || (!dictating && !value)}
+              showLabel={showVoiceLabel || (!expanded && !dictating && !value)}
               centerInset={voiceMode ? inputIconWidth + inputRowGap : undefined} disabled={voiceDisabled}
               color={voiceActive ? voice.status === "recording" ? "transparent" : voiceTint : voiceMode ? palette.ink : palette.muted}
               onTap={voiceMode ? undefined : focusInput} onPrepare={voice.prepare} onStart={() => speech.begin("hold")} onEnd={speech.finish} onActionChange={speech.setAction} />
           </ComposerKeyboardScope>
-          {busy && onStop ? (
-            <ComposerIcon label="停止生成" onPress={onStop} primary={palette}><Square size={14} fill={palette.inverse} color={palette.inverse} /></ComposerIcon>
-          ) : submitting || blockingTranscription ? (
-            <View accessibilityLabel={submitting ? "正在发送" : "正在转写"} style={styles.icon}><ActivityIndicator color={palette.active} /></View>
-          ) : canSend && (!voiceActive || dictating) && !voiceMode ? (
-            <ComposerIcon label="发送" disabled={disabled || busy || dictating} onPress={() => void send()} primary={palette}>
-              <ArrowUp size={20} strokeWidth={2.25} color={palette.inverse} />
-            </ComposerIcon>
-          ) : (
-            <ComposerIcon label={voiceMode ? "切换到键盘" : "切换到按住说话"} disabled={!voiceEnabled || disabled || voiceActive} onPress={switchVoiceMode}>
-              <InputGlyph kind={voiceMode ? "keyboard" : "voice"} color={palette.ink} />
-            </ComposerIcon>
-          )}
-          <ComposerIcon label={attachmentTray ? "关闭附件面板" : "添加附件"} expanded={attachmentTray} disabled={disabled || submitting || voiceActive}
-            onPress={() => { closeCommands(); setModelPanel(null); setAttachmentTray(!attachmentTray); Keyboard.dismiss(); }}>
-            <CirclePlus size={28} strokeWidth={2.05} color={palette.ink} style={attachmentTray ? styles.rotated : undefined} />
-          </ComposerIcon>
+          {draftTools ? <View style={styles.draftActions}>
+            <View style={styles.actionColumn}>
+              {showExpand && <Pressable accessibilityRole="button" accessibilityLabel={expanded ? "收起输入框" : "展开输入框"}
+                accessibilityState={{ expanded }} onPress={() => { closeCommands(); setModelPanel(null); setAttachmentTray(false); onExpandedChange?.(!expanded); }}
+                style={({ pressed }) => [styles.expandButton, pressed && styles.pressed]}>
+                <ExpandIcon size={17} strokeWidth={1.9} color={palette.quiet} />
+              </Pressable>}
+              {inputAction}
+            </View>
+          </View> : inputAction}
+          {!draftTools && <ComposerAttachmentButton expanded={attachmentTray} disabled={disabled || submitting || voiceActive}
+            color={palette.ink} onPress={toggleAttachments} />}
         </View>
+      </View>
       </View>
       {attachmentTray ? (
         <View style={[styles.tray, { borderColor: palette.line }]}>
@@ -973,13 +1010,13 @@ function HoldFeedback({ segment, transcript, ...overlay }: Parameters<typeof Voi
   return <VoiceHoldOverlay {...overlay} transcript={preview} />;
 }
 
-function ComposerIcon({ label, onPress, children, disabled, expanded, primary }: {
-  label: string; onPress: () => void; children: ReactNode; disabled?: boolean; expanded?: boolean; primary?: Palette;
+function ComposerIcon({ label, onPress, children, disabled, pill, primary }: {
+  label: string; onPress: () => void; children: ReactNode; disabled?: boolean; pill?: boolean; primary?: Palette;
 }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, expanded }} disabled={disabled}
-      onPress={onPress} style={({ pressed }) => [styles.icon, disabled && styles.disabled, pressed && styles.pressed]}>
-      {primary ? <View style={[styles.primaryIcon, { backgroundColor: primary.ink }]}>{children}</View> : children}
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled}
+      onPress={onPress} style={({ pressed }) => [styles.icon, pill && styles.sendTarget, disabled && styles.disabled, pressed && styles.pressed]}>
+      {primary ? <View style={[styles.primaryIcon, pill && styles.sendPill, { backgroundColor: primary.ink }]}>{children}</View> : children}
     </Pressable>
   );
 }
@@ -994,16 +1031,28 @@ function TrayItem({ icon, label, palette, onPress }: { icon: ReactNode; label: s
 
 const styles = StyleSheet.create({
   wrap: { width: "100%", maxWidth: 720, alignSelf: "center", paddingHorizontal: 12, paddingBottom: 7, zIndex: 4 },
+  expandedWrap: { flex: 1, maxWidth: "100%", paddingHorizontal: 12, paddingTop: 8 },
+  expandedBody: { flex: 1, minHeight: 0, flexDirection: "column-reverse" },
   card: { borderWidth: 1, borderRadius: 15, shadowOpacity: 0.08, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 2 },
   cardBehindVoice: { elevation: 0, shadowOpacity: 0 },
+  expandedCard: { flex: 1, minHeight: 0, borderWidth: 0, shadowOpacity: 0, elevation: 0 },
   inputRow: { flexDirection: "row", alignItems: "center", minHeight: 47, gap: inputRowGap, paddingHorizontal: 3 },
+  draftRow: { paddingLeft: 11, paddingRight: 5 },
+  multilineRow: { paddingVertical: 4 },
+  expandedRow: { flex: 1, minHeight: 0, paddingHorizontal: 3 },
+  draftActions: { width: 46, flexShrink: 0, alignSelf: "stretch" },
+  actionColumn: { ...StyleSheet.absoluteFill, alignItems: "flex-end", justifyContent: "flex-end" },
+  expandButton: { width: 44, height: 40, flexShrink: 1, marginBottom: "auto", alignItems: "center", justifyContent: "center" },
   icon: { width: inputIconWidth, height: inputTapHeight, alignItems: "center", justifyContent: "center", flexShrink: 0 },
   primaryIcon: { width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center" },
-  rotated: { transform: [{ rotate: "45deg" }] },
+  sendTarget: { width: 46, flexShrink: 1 },
+  sendPill: { width: 40, height: 28 },
   disabled: { opacity: 0.4 },
   pressed: { opacity: 0.62 },
   draftField: { alignSelf: "stretch", flex: 1, flexBasis: 0, minWidth: 0, justifyContent: "center" },
   textInput: { paddingHorizontal: 2, paddingVertical: 0, fontSize: 15, lineHeight: 22, includeFontPadding: false, textAlignVertical: "center" },
+  expandedInput: { flex: 1, textAlignVertical: "top", paddingTop: 4 },
+  chipScroll: { flexGrow: 0 },
   chips: { paddingTop: 7, paddingHorizontal: 6, gap: 5, alignItems: "center" },
   attachment: { borderRadius: 7, minHeight: 30, minWidth: 56, paddingLeft: 5, flexDirection: "row", gap: 4, alignItems: "center" },
   thumbnail: { width: 24, height: 24, borderRadius: 4 },

@@ -106,7 +106,7 @@ class AnimatedValue {
   interpolate() { return 0.5; }
 }
 
-const icons = 'ArrowUp BookOpen CirclePlus FileText Images Paperclip Square Sparkles Wrench X Brain Check ChevronLeft ChevronRight CircleDollarSign Cpu FileSearch Globe ImageIcon Link2 TicketSlash List Mic Minus Pin Plus Search SlidersHorizontal Terminal Video Volume2 Pencil Clapperboard GitFork HatGlasses PanelLeft Repeat2 Trash2 WandSparkles'.split(' ');
+const icons = 'ArrowUp BookOpen CirclePlus FileText Images Maximize2 Minimize2 Paperclip Square Sparkles Wrench X Brain Check ChevronLeft ChevronRight CircleDollarSign Cpu FileSearch Globe ImageIcon Link2 TicketSlash List Mic Minus Pin Plus Search SlidersHorizontal Terminal Video Volume2 Pencil Clapperboard GitFork HatGlasses PanelLeft Repeat2 Trash2 WandSparkles'.split(' ');
 const mocks = {
   'expo-crypto': { randomUUID: () => '00000000-0000-4000-8000-000000000001' },
   react: React,
@@ -279,7 +279,7 @@ function contact(x = 0, touches = 1) {
   return { nativeEvent: { pageX: 140 + x, pageY: 620, identifier: 1, touches: Array.from({ length: touches }) } };
 }
 
-async function mount(t, { draft = '', dark = false, direct = false, relayProvider, messages } = {}) {
+async function mount(t, { draft = '', dark = false, direct = false, relayProvider, messages, models = [model], viewport } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const document = makeDocument();
   t.mock.method(globalThis, 'fetch', () => assert.fail('The test must stay offline'));
@@ -291,19 +291,20 @@ async function mount(t, { draft = '', dark = false, direct = false, relayProvide
     keyboardVisible: false, keyboardListeners: new Set(), backListeners: new Set(), accountKey: 'account-a', sessionID: 'session-a',
     conversationKey: 'chat-a', handle: createRef(), initialDraft: draft, scrollContent: {} };
   const session = { origin, request: fetcher, sessionID: state.sessionID, user: { publicID: state.accountKey } };
-  state.chatRuntime = { messages, models: [model], selectedModel: model.platformModelName,
+  state.chatRuntime = { messages, models, selectedModel: models[0].platformModelName,
     send: async ({ content }) => { state.sends.push(content); return true; } };
   fixture = state;
   let setDraft;
   function Parent() {
     const [value, update] = useState(draft);
+    const [expanded, onExpandedChange] = useState(false);
     const speechSession = React.useMemo(() => direct
       ? { ...session, sessionID: state.sessionID, user: { publicID: state.accountKey } }
       : undefined, [state.accountKey, state.sessionID]);
     setDraft = update;
     return createElement(ChatComposer, { value, onChangeText: (next) => { state.writes.push(next); update(next); },
       onSend: async (input) => { state.sends.push(input.text); return true; }, origin, fetcher,
-      models: [model], accountKey: state.accountKey, sessionID: state.sessionID,
+      models, expanded, onExpandedChange, viewport, accountKey: state.accountKey, sessionID: state.sessionID,
       conversationKey: state.conversationKey, session: speechSession, ref: state.handle });
   }
   const render = () => root.render(messages ? createElement(ChatScreen, { session, onWorkspace: noop, onLogout: noop }) : createElement(Parent));
@@ -378,6 +379,73 @@ test('an existing draft stays a native editor during a normal long press', async
   assert.ok(chat.label('本地测试模型'));
   assert.ok(chat.label('点击说话'));
 });
+
+test('a typed draft moves the attachment button out of the input and keeps the draft tools in order', async (t) => {
+  const pinnedLabel = '联网搜索';
+  const chat = await mount(t, { models: [{ ...model, controls: [{
+    id: 'web_search', label: pinnedLabel, type: 'toggle', placement: 'toolbar', icon: 'globe', default: 'off', options: [],
+  }] }] });
+  const inputRow = chat.label('添加附件').node.parentNode;
+  assert.ok(chat.find(({ name }) => name === 'TextInput', inputRow));
+  assert.equal(chat.label('相机').node.parentNode, inputRow);
+  assert.equal(chat.label('拍照答疑'), undefined);
+
+  await chat.scope({}, '已有正文');
+  const strip = chat.find(({ name, horizontal }) => name === 'ScrollView' && horizontal).node;
+  const attachment = chat.label('添加附件').node;
+  function toolLabels(node) {
+    const props = hostProps.get(node);
+    return props?.name === 'Pressable' ? [props.accessibilityLabel] : node.childNodes.flatMap(toolLabels);
+  }
+  assert.deepEqual(toolLabels(strip), [model.platformModelName, '点击说话', '拍照答疑', pinnedLabel]);
+  assert.equal(strip.parentNode, attachment.parentNode);
+  assert.equal(chat.find(({ name }) => name === 'CirclePlus', inputRow), undefined);
+
+  await chat.press('添加附件');
+  assert.equal(chat.label('关闭附件面板').props.accessibilityState.expanded, true);
+  assert.ok(chat.text('相册'));
+  assert.ok(chat.text('文件'));
+  await chat.press('关闭附件面板');
+  await chat.press('拍照答疑');
+  const camera = chat.find(({ name }) => name === 'CameraComposer');
+  assert.equal(camera.props.mode, 'problem');
+  await act(async () => camera.props.onClose());
+
+  await chat.press('点击说话');
+  const hiddenTools = hostProps.get(strip.parentNode);
+  assert.equal(hiddenTools.pointerEvents, 'none');
+  assert.equal(hiddenTools.importantForAccessibility, 'no-hide-descendants');
+  assert.ok(chat.label('正在倾听，点此结束'));
+});
+
+for (const [name, viewport, lastCompact, firstExpanded] of [
+  ['phone', { width: 360, height: 712 }, 66, 88],
+  ['portrait tablet', { width: 800, height: 1024 }, 154, 176],
+  ['landscape with keyboard', { width: 800, height: 175 }, 66, 88],
+]) {
+  test(`the ${name} offers expansion at its measured threshold and keeps the same focused editor`, async (t) => {
+    const chat = await mount(t, { draft: '这段文字会随宽度自然折行。', viewport });
+    const measure = height => act(async () => chat.input().props.onContentSizeChange({ nativeEvent: { contentSize: { width: 200, height } } }));
+    await chat.nativeFocus();
+    await chat.selection(2, 4);
+    const field = chat.input().node;
+    await measure(lastCompact);
+    assert.equal(chat.label('展开输入框'), undefined);
+    await measure(firstExpanded);
+    await chat.press('展开输入框');
+    assert.ok(chat.label('收起输入框'));
+    assert.equal(chat.input().node, field);
+    assert.equal(chat.focused, field);
+    await chat.press('收起输入框');
+    assert.equal(chat.focused, field);
+    assert.equal(chat.keyboardVisible, true);
+    assert.deepEqual(chat.writes, []);
+    await chat.press('展开输入框');
+    await chat.press('发送');
+    assert.deepEqual(chat.sends, ['这段文字会随宽度自然折行。']);
+    assert.equal(chat.label('收起输入框'), undefined);
+  });
+}
 
 test('a stale native change cannot clear an existing draft as dictation starts', async (t) => {
   const chat = await mount(t, { draft: '保留原稿' });

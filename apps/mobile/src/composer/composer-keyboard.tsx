@@ -2,6 +2,7 @@ import { requireNativeView, requireOptionalNativeModule } from "expo";
 import { findNodeHandle, Platform, View, type NativeSyntheticEvent, type TextInput, type ViewProps } from "react-native";
 
 type KeyboardScopeProps = ViewProps & {
+  expanded?: boolean;
   submitWithEnter: boolean;
   onKeyboardSubmit: (event: NativeSyntheticEvent<{ text: string }>) => void;
 };
@@ -19,8 +20,8 @@ export function setNativeDictationEditorMode(input: TextInput, recordingID: numb
   if (inputTag !== null) void nativeKeyboard?.setDictationEditorMode?.(inputTag, recordingID, mode).catch(() => {});
 }
 
-export function ComposerKeyboardScope({ submitWithEnter, onKeyboardSubmit, ...viewProps }: KeyboardScopeProps) {
+export function ComposerKeyboardScope({ expanded = false, submitWithEnter, onKeyboardSubmit, ...viewProps }: KeyboardScopeProps) {
   return NativeKeyboardScope
-    ? <NativeKeyboardScope {...viewProps} submitWithEnter={submitWithEnter} onKeyboardSubmit={onKeyboardSubmit} />
+    ? <NativeKeyboardScope {...viewProps} expanded={expanded} submitWithEnter={submitWithEnter} onKeyboardSubmit={onKeyboardSubmit} />
     : <View {...viewProps} />;
 }

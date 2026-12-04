@@ -1,7 +1,9 @@
 package com.deeix.chat.composer
 
 import android.content.Context
+import android.graphics.Canvas
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -30,6 +32,9 @@ class ComposerKeyboardModule : Module() {
       Prop("submitWithEnter") { view: ComposerKeyboardView, submit: Boolean ->
         view.submitWithEnter = submit
       }
+      Prop("expanded") { view: ComposerKeyboardView, expanded: Boolean ->
+        view.setExpanded(expanded)
+      }
     }
   }
 }
@@ -47,6 +52,14 @@ class ComposerKeyboardView(context: Context, appContext: AppContext) : ExpoView(
   private var composingEnterDownTime: Long? = null
   private var submittedEnterDownTime: Long? = null
   private var dictationEditor: DictationEditor? = null
+  private var expanded = false
+  private var editorViewport: ComposerEditorViewport? = null
+
+  fun setExpanded(value: Boolean) {
+    if (expanded == value) return
+    expanded = value
+    editorViewport?.resize(value)
+  }
 
   fun setDictationEditorMode(input: EditText, recordingID: Int, mode: String) {
     val current = dictationEditor
@@ -93,6 +106,8 @@ class ComposerKeyboardView(context: Context, appContext: AppContext) : ExpoView(
   override fun onViewAdded(child: View) {
     super.onViewAdded(child)
     if (child is EditText) {
+      editorViewport?.dispose()
+      editorViewport = ComposerEditorViewport(child, this, expanded)
       // The React Native editor action also runs on bare hardware Enter. The wrapper
       // handles hardware keys after the IME and reserves this listener for soft Send.
       child.setOnEditorActionListener { _, action, event ->
@@ -115,8 +130,34 @@ class ComposerKeyboardView(context: Context, appContext: AppContext) : ExpoView(
   }
 
   override fun onViewRemoved(child: View) {
+    editorViewport?.takeIf { it.input === child }?.let {
+      it.dispose()
+      editorViewport = null
+    }
     dictationEditor?.takeIf { it.input === child }?.let { finishDictationEditor(it, false) }
     super.onViewRemoved(child)
+  }
+
+  override fun dispatchDraw(canvas: Canvas) {
+    editorViewport?.restoreAfterLayout()
+    super.dispatchDraw(canvas)
+    editorViewport?.drawLegacyScrollbar(canvas)
+  }
+
+  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    val viewport = editorViewport ?: return super.dispatchTouchEvent(event)
+    val scrollY = viewport.input.scrollY
+    val handled = super.dispatchTouchEvent(event)
+    viewport.recordEditorInteraction(scrollY, event.actionMasked)
+    return handled
+  }
+
+  override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+    val viewport = editorViewport ?: return super.dispatchGenericMotionEvent(event)
+    val scrollY = viewport.input.scrollY
+    val handled = super.dispatchGenericMotionEvent(event)
+    viewport.recordEditorInteraction(scrollY, event.actionMasked)
+    return handled
   }
 
   override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {
@@ -129,7 +170,11 @@ class ComposerKeyboardView(context: Context, appContext: AppContext) : ExpoView(
   }
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-    if (!event.isHardwareEnter()) return super.dispatchKeyEvent(event)
+    if (!event.isHardwareEnter()) {
+      val handled = super.dispatchKeyEvent(event)
+      editorViewport?.recordCaretChange()
+      return handled
+    }
 
     if (submittedEnterDownTime == event.downTime) {
       if (event.action == KeyEvent.ACTION_UP) submittedEnterDownTime = null
