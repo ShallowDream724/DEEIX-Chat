@@ -189,7 +189,6 @@ export function ChatComposer({
   const [editing, setEditing] = useState(false);
   const [voiceSelected, setVoiceMode] = useState(false);
   const voiceMode = voiceEnabled && voiceSelected && !value.length;
-  const [inputHeight, setInputHeight] = useState(24);
   const minimumHeight = heightPreference === "loose" ? 48 : Platform.OS === "android" ? inputTapHeight : 24;
   const maximumHeight = heightPreference === "compact" ? 62 : heightPreference === "loose" ? 156 : 103;
   const [selection, setSelection] = useState<DraftSelection>(() => ({ start: value.length, end: value.length }));
@@ -270,7 +269,6 @@ export function ChatComposer({
   const voiceAttempt = speech.owner;
   const voiceHeld = speech.mode === "hold" && !speech.attempt?.released;
   const dictating = speech.mode === "dictate";
-  const displayedHeight = Math.min(maximumHeight, Math.max(minimumHeight, value || dictating ? inputHeight : minimumHeight));
   useLayoutEffect(() => {
     if (!dictating) return;
     onDictationChange?.(true);
@@ -916,8 +914,7 @@ export function ChatComposer({
                   selectionRef.current = next;
                   setSelection(next);
                 }}
-                onContentSizeChange={(event) => setInputHeight(Math.ceil(event.nativeEvent.contentSize.height))}
-                style={[styles.textInput, { color: palette.ink, height: displayedHeight }]} />
+                style={[styles.textInput, { color: palette.ink, minHeight: minimumHeight, maxHeight: maximumHeight }]} />
             ) : null}
             <VoiceSurface label={voiceLabel} held={voiceHeld} handlesTouch={showVoiceSurface} accessible={showVoiceLabel}
               showLabel={showVoiceLabel || (!dictating && !value)}
