@@ -90,11 +90,12 @@ export function GeneralSettings({ session }: { session: SessionHost }) {
   const t = useSettingsText();
   const messages = useSettingsMessages();
   const { profile, notifications: notificationText, toast: profileText } = messages.generalPage;
-  const { colors, updatePreferences } = useMobileTheme();
+  const { colors, presetSaving, savePreset } = useMobileTheme();
   const { width } = useWindowDimensions();
   const [draft, setDraft] = useState(() => fromUser(session.user));
   const [avatar, setAvatar] = useState(false);
   const profileAction = useSettingAction();
+  const presetAction = useSettingAction();
   const appearanceAction = useSettingAction();
   const notifications = useNativeCompletionNotifications(session);
   const notificationAction = useSettingAction();
@@ -187,11 +188,10 @@ export function GeneralSettings({ session }: { session: SessionHost }) {
       </View>}
     </SettingsSection>
     <SettingsSeparator />
-    <GeneralAppearance fontSize={typeof appearance.fontSize === 'string' ? appearance.fontSize : 'standard'} toastPosition={toast.position} busy={appearanceAction.busy}
-      onPreset={(preset) => void appearanceAction.run(async () => {
-        await patchAppearance(session, { preset });
-        updatePreferences({ preset });
-      })}
+    <GeneralAppearance fontSize={typeof appearance.fontSize === 'string' ? appearance.fontSize : 'standard'} toastPosition={toast.position}
+      busy={presetSaving || presetAction.busy || appearanceAction.busy}
+      onPreset={(preset) => void presetAction.run(() => savePreset(preset, () => patchAppearance(session, { preset })))}
+      presetError={presetAction.error ? <SettingNote error>{presetAction.error}</SettingNote> : null}
       onFontSize={(fontSize) => void appearanceAction.run(async () => {
         await patchAppearance(session, { fontSize });
       })}

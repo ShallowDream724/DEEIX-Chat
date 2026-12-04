@@ -62,13 +62,14 @@ function SystemModePreview({ label, light, dark }: {
   );
 }
 
-export function GeneralAppearance({ fontSize, toastPosition, busy, onPreset, onFontSize, onToastPosition, state }: {
+export function GeneralAppearance({ fontSize, toastPosition, busy, onPreset, onFontSize, onToastPosition, presetError, state }: {
   fontSize: string;
   toastPosition: typeof toastPositions[number];
   busy: boolean;
   onPreset: (preset: Preset) => void;
   onFontSize: (value: string) => void;
   onToastPosition: (value: typeof toastPositions[number]) => void;
+  presetError: React.ReactNode;
   state: React.ReactNode;
 }) {
   const { colors, dark, preferences, updatePreferences } = useMobileTheme();
@@ -110,6 +111,7 @@ export function GeneralAppearance({ fontSize, toastPosition, busy, onPreset, onF
               );
             })}
           </SettingsPreviewGrid>
+          {presetError}
         </SettingsField>
         <SettingsField label={text.colorMode}>
           <SettingsPreviewGrid>

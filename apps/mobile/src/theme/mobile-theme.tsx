@@ -86,9 +86,13 @@ function keyFor(session: MobileSession | null) {
 type ThemeConfiguration = {
   preferences: Preferences;
   updatePreferences: (report: ThemeReport) => void;
+  presetSaving: boolean;
+  savePreset: (preset: ThemePreset, save: () => Promise<unknown>) => Promise<void>;
 };
 const defaults: Preferences = { mode: "system", preset: "default" };
-const ThemeContext = createContext<ThemeConfiguration>({ preferences: defaults, updatePreferences: () => {} });
+const ThemeContext = createContext<ThemeConfiguration>({
+  preferences: defaults, updatePreferences: () => {}, presetSaving: false, savePreset: async () => {},
+});
 
 export function MobileThemeProvider({ session, children }: { session: MobileSession | null; children: ReactNode }) {
   const accountPreset = parsePreferences(session?.user.appearancePreferences).preset;
@@ -97,6 +101,8 @@ export function MobileThemeProvider({ session, children }: { session: MobileSess
   const current = useRef<Connection>({ key, state: initial, hydrated: false, reported: {} });
   const pendingWrites = useRef(Promise.resolve());
   const [snapshot, setSnapshot] = useState({ key, preferences: initial });
+  const [preview, setPreview] = useState<{ key: string; preset: ThemePreset }>();
+  const pendingPreset = useRef<typeof preview>(undefined);
   const store = useCallback((key: string, preferences: Preferences) => {
     pendingWrites.current = pendingWrites.current
       .catch(() => {})
@@ -106,8 +112,14 @@ export function MobileThemeProvider({ session, children }: { session: MobileSess
 
   useEffect(() => {
     const previous = current.current;
-    const opening = previous.key === key ? { ...initial, mode: previous.state.mode } : initial;
-    const connection: Connection = { key, state: opening, hydrated: false, reported: {} };
+    const sameAccount = previous.key === key;
+    if (!sameAccount && pendingPreset.current) {
+      pendingPreset.current = undefined;
+      setPreview(undefined);
+    }
+    const reported = sameAccount ? previous.reported : {};
+    const opening = sameAccount ? { ...initial, mode: previous.state.mode, ...reported } : initial;
+    const connection: Connection = { key, state: opening, hydrated: false, reported };
     current.current = connection;
     setSnapshot({ key, preferences: opening });
     if (!key) return;
@@ -137,15 +149,35 @@ export function MobileThemeProvider({ session, children }: { session: MobileSess
     setSnapshot({ key, preferences });
     if (connection.hydrated) store(key, preferences);
   }, [key, store]);
-  const preferences = snapshot.key === key ? snapshot.preferences : initial;
-  const value = useMemo(() => ({ preferences, updatePreferences }), [preferences, updatePreferences]);
+  const savePreset = useCallback(async (preset: ThemePreset, save: () => Promise<unknown>) => {
+    if (!key || current.current.key !== key || pendingPreset.current) return;
+    const selection = { key, preset };
+    pendingPreset.current = selection;
+    setPreview(selection);
+    try {
+      await save();
+      if (pendingPreset.current === selection) updatePreferences({ preset });
+    } finally {
+      if (pendingPreset.current === selection) {
+        pendingPreset.current = undefined;
+        setPreview(undefined);
+      }
+    }
+  }, [key, updatePreferences]);
+  const presetPreview = preview?.key === key ? preview.preset : undefined;
+  const base = snapshot.key === key ? snapshot.preferences : initial;
+  const value = useMemo(() => ({
+    preferences: presetPreview ? { ...base, preset: presetPreview } : base,
+    updatePreferences, presetSaving: Boolean(presetPreview), savePreset,
+  }), [base, presetPreview, savePreset, updatePreferences]);
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 
 export function useMobileTheme() {
-  const { preferences, updatePreferences } = useContext(ThemeContext);
+  const config = useContext(ThemeContext);
+  const { preferences } = config;
   const system = useColorScheme();
   const dark = preferences.mode === "dark" || (preferences.mode === "system" && system === "dark");
   const palette = useMemo(() => resolvePalette(preferences.preset, dark), [preferences.preset, dark]);
-  return { ...palette, dark, preferences, updatePreferences };
+  return { ...palette, dark, ...config };
 }
