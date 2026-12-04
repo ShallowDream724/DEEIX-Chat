@@ -274,8 +274,8 @@ export function EffortSlider({ control, value, color, onChange }: {
       <View pointerEvents="none" style={[styles.rail, { backgroundColor: color.chip }]}>
         {width > 0 && strength > 0 && <>
           <EffortSky width={Math.ceil(width)} strength={strength} dark={color.dark} reduceMotion={reduceMotion} />
-          <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: color.chip,
-            opacity: 0.7, transform: [{ translateX: shadeX }] }]} />
+          {/* The unselected part of the rail stays plain; the sky only shows up to the thumb. */}
+          <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: color.chip, transform: [{ translateX: shadeX }] }]} />
         </>}
         <View style={[styles.outline, { borderColor: color.line }]} />
       </View>
