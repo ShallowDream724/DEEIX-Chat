@@ -45,7 +45,7 @@ export function AnchoredOverlay({ getAnchor, dark, onClose, onBack = onClose, an
   useEffect(() => {
     const task = requestAnimationFrame(measure);
     return () => cancelAnimationFrame(task);
-  }, [height, width, insets.left, insets.right, insets.top, insets.bottom, measure, viewport]);
+  }, [height, width, insets.left, insets.right, insets.top, insets.bottom, keyboardInset, measure, viewport]);
   useEffect(() => {
     const show = Keyboard.addListener('keyboardDidShow', measure);
     const hide = Keyboard.addListener('keyboardDidHide', measure);
