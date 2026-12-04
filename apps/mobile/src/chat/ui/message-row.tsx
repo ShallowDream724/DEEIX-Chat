@@ -108,6 +108,11 @@ export const MessageRow = memo(function MessageRow({ message, actions, colors, s
         {message.errorRequestID ? <Text selectable style={{ color: colors.muted, fontSize: 12 }}>错误 ID · {message.errorRequestID}</Text> : null}
         {debug && <View style={styles.trace}><TextButton colors={colors} label="查看上游请求详情" onPress={() => actions.debug(debug, message.errorRequestID)} /></View>}
       </>}
+      {message.streaming && !user && !mediaReply && Boolean(message.content) && (
+        <View style={styles.actions}>
+          <IconButton colors={colors} icon={speaking ? Square : Volume2} label={speaking ? '停止朗读' : '朗读回复'} size={36} iconSize={17} onPress={() => actions.read(message)} />
+        </View>
+      )}
       {!message.streaming && <View style={[styles.actions, user && styles.userActions]}>
         {!user && hasDetails && (
           <View ref={detailAnchor} collapsable={false}>

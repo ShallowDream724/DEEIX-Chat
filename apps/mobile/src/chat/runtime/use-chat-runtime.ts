@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatApiError, createChatApi, currentEditValue } from "./chat-api";
 import { reconcileConversationTitle } from "./conversation-title";
 import { type ActiveGeneration, followGeneration } from "./generation";
+import { registerReplySpeechStream } from "../../../../web/features/chat/lib/reply-speech-stream";
 import { mediaRequest, submissionTask } from "./media";
 import { type GenerationTarget, savedPayload, temporaryPayload } from "./request";
 import {
@@ -327,6 +328,8 @@ export function useChatRuntime(client: ChatClient, preferredModel = "", visible 
     try {
       const terminal = await followGeneration(api, run, start, publish);
       if (!attached()) return false;
+      const reply = terminal.result?.assistantMessage;
+      run.speech?.settle(reply?.status === "success" && !terminal.error ? reply.content : undefined, run.stopRequested);
       if (terminal.result) {
         commitExchange(scope, terminal.result, options && {
           ...options,
@@ -336,7 +339,8 @@ export function useChatRuntime(client: ChatClient, preferredModel = "", visible 
         const id = scope.view.conversation?.publicID;
         if (id) void refreshMetadata(scope, id, terminal.result.metadataRefreshHint === "pending");
       }
-      if (terminal.error && !run.stopRequested) {
+      // A failed reply already shows its error and request ID in the message itself.
+      if (terminal.error && !run.stopRequested && !terminal.result?.assistantMessage.errorMessage) {
         reportError(terminal.error, { requestID: terminal.requestID, debug: terminal.debug });
       }
       if (terminal.result) return true;
@@ -346,6 +350,7 @@ export function useChatRuntime(client: ChatClient, preferredModel = "", visible 
       if (!attached()) return false;
       if (run.saved) {
         const assistant = run.launched ? await recoverSavedMessages(scope, run) : undefined;
+        if (attached() && assistant?.status === "success") run.speech?.settle(assistant.content);
         if (attached() && !run.stopRequested && assistant?.status !== "success") reportError(cause);
         return Boolean(assistant);
       }
@@ -364,6 +369,7 @@ export function useChatRuntime(client: ChatClient, preferredModel = "", visible 
       if (!run.stopRequested) reportError(cause);
       return false;
     } finally {
+      run.speech?.settle(undefined, attached() && run.stopRequested);
       if (timer !== undefined) clearTimeout(timer);
       if (attached()) {
         active.current = null;
@@ -473,6 +479,7 @@ export function useChatRuntime(client: ChatClient, preferredModel = "", visible 
       modelVendor: selected?.vendor || "",
     });
     const run = createRun(assistant, !scope.view.temporary);
+    if (task === "chat") run.speech = registerReplySpeechStream(runID);
     active.current = run;
     setBusy(true);
     setStreamingMessage(run.snapshot);

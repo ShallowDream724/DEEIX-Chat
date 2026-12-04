@@ -1,46 +1,22 @@
 import type { Capability, SpeechCapabilities, TTSInput, TTSResult } from '@deeix/api-contract';
-import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
+import { createAudioPlayer, createAudioPlaylist, setAudioModeAsync, type AudioSource } from 'expo-audio';
 import { randomUUID } from 'expo-crypto';
 import * as Speech from 'expo-speech';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { normalizeSpeechContent } from '../../../../web/features/chat/lib/speech-text';
+import { Platform } from 'react-native';
+import { createReplySpeechStream, createSpeechSegmentQueue, findReplySpeechStream } from '../../../../web/features/chat/lib/reply-speech-stream';
 import type { MobileSession } from '../../session/types';
+import { readData, ServiceError } from '../../session/host';
 import { useNativeUserSettings } from '../../settings/api';
 import type { ChatMessage } from '../runtime/types';
 import { cacheResponse, clearCacheFile } from './cache-file';
 import { requestData, resolveHttpURL } from './chat-web-api';
+import { isReplyAudioTruncated, replyAudioResumeStart } from './reply-audio-resume';
 
 type Preferences = Record<string, string | undefined>;
 type Run = { id: string; controller: AbortController };
-
-function splitText(text: string, limits?: Capability) {
-  const maxWeight = Math.min(limits?.max_weighted_characters || 1800, 1800);
-  const maxBytes = Math.min(limits?.max_text_bytes || 65536, 65536);
-  const parts: string[] = [];
-  let start = 0;
-  let index = 0;
-  let weight = 0;
-  let bytes = 0;
-  const flush = () => {
-    if (index > start) parts.push(text.slice(start, index));
-    start = index;
-    weight = 0;
-    bytes = 0;
-  };
-  for (const character of text) {
-    const point = character.codePointAt(0) || 0;
-    const nextWeight = /\p{Script=Han}/u.test(character) ? 2 : 1;
-    const nextBytes = point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
-    if (nextWeight > maxWeight || nextBytes > maxBytes || parts.length > 100) throw new Error('回复过长，无法朗读');
-    if (weight + nextWeight > maxWeight || bytes + nextBytes > maxBytes) flush();
-    index += character.length;
-    weight += nextWeight;
-    bytes += nextBytes;
-    if (/[。！？.!?]/u.test(character) && (weight > maxWeight * 0.65 || bytes > maxBytes * 0.65)) flush();
-  }
-  flush();
-  return parts;
-}
+type Attempt = { requestID: string; retry: boolean; result?: TTSResult; terminalStatus?: 'uncertain' | 'expired' };
+type AudioFile = Awaited<ReturnType<typeof cacheResponse>>;
 
 function playSystem(text: string, locale: string | undefined, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -53,30 +29,86 @@ function playSystem(text: string, locale: string | undefined, signal: AbortSigna
   });
 }
 
-async function playFile(uri: string, signal: AbortSignal) {
+async function playRemote(source: AudioSource, signal: AbortSignal, onProgress: (time: number) => void, startAt = 0) {
   if (signal.aborted) return;
-  const player = createAudioPlayer(uri, { updateInterval: 180 });
+  const player = createAudioPlayer(source, { updateInterval: 150, preferredForwardBufferDuration: 1 });
   try {
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise<number | undefined>((resolve, reject) => {
       let loadTimeout: ReturnType<typeof setTimeout> | undefined;
+      let finished = false;
       const subscription = player.addListener('playbackStatusUpdate', (status) => {
+        onProgress(status.currentTime);
+        if (status.error) { finish(new Error('无法播放语音')); return; }
         if (status.isLoaded) { clearTimeout(loadTimeout); loadTimeout = undefined; }
-        if (status.didJustFinish) finish();
+        // Expo takes a fresh Media3 position snapshot when STATE_ENDED fires.
+        if (status.didJustFinish) finish(undefined, status.currentTime);
       });
-      const finish = (failure?: Error) => {
+      const finish = (failure?: Error, position?: number) => {
+        if (finished) return;
+        finished = true;
         clearTimeout(loadTimeout);
         signal.removeEventListener('abort', abort);
         subscription.remove();
-        if (failure) reject(failure); else resolve();
+        if (failure) reject(failure); else resolve(position);
       };
       const abort = () => finish();
       signal.addEventListener('abort', abort, { once: true });
       loadTimeout = setTimeout(() => finish(new Error('无法载入语音')), 15_000);
-      try { player.play(); } catch { finish(new Error('无法播放语音')); }
+      void (async () => {
+        if (startAt > 0) await player.seekTo(startAt);
+        if (!finished) player.play();
+      })().catch(() => finish(new Error('无法播放语音')));
     });
   } finally {
     player.remove();
   }
+}
+
+function createReplyPlaylist() {
+  const playlist = createAudioPlaylist({ updateInterval: 150 });
+  const tracks = new Map<number, { file: AudioFile; finish: () => void }>();
+  let drained = true;
+  let rejectPlayback!: (error: Error) => void;
+  const failure = new Promise<never>((_, reject) => { rejectPlayback = reject; });
+  const finish = (index: number) => {
+    const track = tracks.get(index);
+    if (!track) return;
+    clearCacheFile(track.file);
+    track.finish();
+    tracks.delete(index);
+  };
+  const changed = playlist.addListener('trackChanged', ({ previousIndex, currentIndex }) => {
+    if (currentIndex > previousIndex) finish(previousIndex);
+  });
+  const status = playlist.addListener('playlistStatusUpdate', (state) => {
+    if ('error' in state) rejectPlayback(new Error('无法播放语音'));
+    if (state.didJustFinish) {
+      drained = true;
+      finish(state.currentIndex);
+    }
+  });
+  return {
+    failure,
+    add(file: AudioFile, startImmediately = true) {
+      const index = playlist.trackCount;
+      const played = new Promise<void>((resolve) => tracks.set(index, { file, finish: resolve }));
+      playlist.add(file.uri);
+      const start = () => {
+        if (!drained || !tracks.has(index)) return;
+        drained = false;
+        if (index) playlist.skipTo(index);
+        playlist.play();
+      };
+      if (startImmediately) start();
+      return { played, start };
+    },
+    dispose() {
+      changed.remove();
+      status.remove();
+      playlist.release();
+      for (const index of tracks.keys()) finish(index);
+    },
+  };
 }
 
 function providerOptions(capability: Capability, settings: Preferences): Pick<TTSInput, 'provider' | 'configuration_version' | 'voice' | 'speed' | 'style'> {
@@ -96,10 +128,11 @@ export function useReplyAudio(session: MobileSession, scope: string, onError: (v
   const [speakingID, setSpeakingID] = useState<string>();
   const [capabilities, setCapabilities] = useState<SpeechCapabilities>();
   const active = useRef<Run | null>(null);
-  const cache = useRef(new Map<string, TTSResult>());
+  const cache = useRef(new Map<string, Attempt>());
+  const automatic = useRef(new WeakSet<object>());
   const { settings, update } = useNativeUserSettings(session);
-  const autoRead = settings['chat.auto_read_replies'] === 'true' ||
-    settings['chat.auto_read_replies'] !== 'false' && Boolean(capabilities?.auto_read_replies_default);
+  const autoRead = Boolean(capabilities && (settings['chat.auto_read_replies'] === 'true' ||
+    settings['chat.auto_read_replies'] !== 'false' && capabilities.auto_read_replies_default));
   const { request, origin } = session;
   useEffect(() => {
     const controller = new AbortController();
@@ -119,14 +152,20 @@ export function useReplyAudio(session: MobileSession, scope: string, onError: (v
   useEffect(() => {
     const entries = cache.current;
     return () => { stop(); entries.clear(); };
-  }, [scope, stop]);
+  }, [scope, session.sessionID, stop]);
 
-  const read = useCallback((message: ChatMessage) => {
-    if (active.current?.id === message.publicID) { stop(); return; }
+  const read = useCallback((message: ChatMessage, auto = false) => {
+    const id = message.runID || message.publicID;
+    const live = findReplySpeechStream(id);
+    if (auto && message.streaming && !live) return;
+    if (auto && live && automatic.current.has(live)) return;
+    if (active.current?.id === id) { if (!auto) stop(); return; }
+    if (!message.content && !live?.snapshot.markdown) return;
+    if (live) automatic.current.add(live);
     stop();
-    const text = normalizeSpeechContent(message.content);
-    if (!text) return;
-    const run = { id: message.publicID, controller: new AbortController() };
+    const source = live && (auto || message.streaming || live.matchesText(message.content)) ? live : createReplySpeechStream(id);
+    if (source !== live) source.finish(message.content);
+    const run = { id, controller: new AbortController() };
     active.current = run;
     setSpeakingID(run.id);
     const { signal } = run.controller;
@@ -134,43 +173,132 @@ export function useReplyAudio(session: MobileSession, scope: string, onError: (v
       const capability = capabilities?.selected_tts_provider
         ? capabilities.tts.find((item) => item.id === capabilities.selected_tts_provider)
         : capabilities?.tts[0];
-      const parts = splitText(text, capability);
+      const queue = createSpeechSegmentQueue(source, { maxWeightedCharacters: capability?.max_weighted_characters, maxTextBytes: capability?.max_text_bytes }, signal, stop);
       if (!capability || capability.id === 'system' || capability.id === 'browser') {
-        const locale = /\p{Script=Han}/u.test(text) ? 'zh-CN' : session.user.locale || undefined;
-        for (const part of parts) { if (signal.aborted) return; await playSystem(part, locale, signal); }
+        for (let part = await queue.next(); part !== undefined; part = await queue.next()) {
+          const locale = /\p{Script=Han}/u.test(part) ? 'zh-CN' : session.user.locale || undefined;
+          await playSystem(part, locale, signal);
+        }
         return;
       }
       await setAudioModeAsync({ playsInSilentMode: true, interruptionMode: 'duckOthers' });
       const controls = providerOptions(capability, settings);
-      for (const part of parts) {
-        if (signal.aborted) return;
+      const terminal = new Set(['failed', 'cancelled', 'uncertain', 'expired']);
+      const synthesize = async (part: string, regenerate = false, streaming = false) => {
         const key = JSON.stringify([controls, part]);
-        const generate = (retry = false) => requestData<TTSResult>(request, '/api/v1/speech/tts', {
-          method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...controls, retry, request_id: randomUUID(), text: part, format: 'wav' } satisfies TTSInput),
-        });
-        let result = cache.current.get(key) ?? await generate();
-        const readAudio = () => {
-          const uri = resolveHttpURL(origin, result.media_url);
-          const parsed = uri ? new URL(uri) : undefined;
-          if (!parsed || parsed.origin !== new URL(origin).origin || !parsed.pathname.startsWith('/api/v1/speech/')) throw new Error('语音地址无效');
-          return request(`${parsed.pathname}${parsed.search}`, { signal });
+        let attempt = cache.current.get(key);
+        const status = attempt?.result?.status || attempt?.terminalStatus || '';
+        if (auto && terminal.has(status)) throw new Error('语音结果未完整生成');
+        if (!attempt || regenerate || !auto && terminal.has(status)) {
+          attempt = { requestID: randomUUID(), retry: terminal.has(status) && status !== 'expired' };
+          cache.current.set(key, attempt);
+          if (cache.current.size > 30) cache.current.delete(cache.current.keys().next().value!);
+        }
+        let audio: Response | undefined;
+        if (!attempt.result) {
+          const response = await request('/api/v1/speech/tts', {
+            method: 'POST', signal, headers: { 'Content-Type': 'application/json', ...(streaming ? { Accept: 'audio/wav' } : {}) },
+            body: JSON.stringify({ ...controls, retry: attempt.retry, request_id: attempt.requestID, text: part, format: 'wav' } satisfies TTSInput),
+          });
+          if (response.ok && response.headers.get('content-type')?.startsWith('audio/wav')) {
+            const id = response.headers.get('x-speech-synthesis-id');
+            if (!id) { void response.body?.cancel().catch(() => undefined); throw new Error('语音地址无效'); }
+            attempt.result = { id, status: 'pending', media_url: `/api/v1/speech/tts/${encodeURIComponent(id)}/audio`, cache_hit: false };
+            audio = response;
+          } else {
+            try { attempt.result = await readData<TTSResult>(response); }
+            catch (error) {
+              if (error instanceof ServiceError && error.errorCode === 'speech.uncertain') attempt.terminalStatus = 'uncertain';
+              if (error instanceof ServiceError && error.status === 410) attempt.terminalStatus = 'expired';
+              throw error;
+            }
+          }
+        }
+        const result = attempt.result;
+        if (terminal.has(result.status)) throw new Error('语音结果未完整生成');
+        const uri = resolveHttpURL(origin, result.media_url);
+        const url = uri ? new URL(uri) : undefined;
+        if (!url || url.origin !== new URL(origin).origin || !url.pathname.startsWith('/api/v1/speech/')) throw new Error('语音地址无效');
+        const settle = async () => {
+          const settled = await requestData<TTSResult>(request, `/api/v1/speech/tts/${encodeURIComponent(result.id)}`, { signal });
+          attempt.result = settled;
+          return settled;
         };
-        let response = await readAudio();
-        if (response.status === 410) { result = await generate(true); response = await readAudio(); }
+        return { result, attempt, url, settle, audio };
+      };
+      const download = async (part: string, original?: Awaited<ReturnType<typeof synthesize>>) => {
+        let job = original ?? await synthesize(part, false, true);
+        const fetchAudio = () => job.audio ?? request(`${job.url.pathname}${job.url.search}`, { signal });
+        let response = await fetchAudio();
+        if (response.status === 410) {
+          job.attempt.result = { ...job.result, status: 'expired' };
+          void response.body?.cancel().catch(() => undefined);
+          if (!auto && !original) { job = await synthesize(part, true, true); response = await fetchAudio(); }
+        }
         const file = await cacheResponse(response, 'speech.wav', signal);
         try {
-          const settled = await requestData<TTSResult>(request, `/api/v1/speech/tts/${encodeURIComponent(result.id)}`, { signal });
+          const settled = original?.attempt.result?.status === 'complete' ? original.attempt.result : await job.settle();
           if (settled.status !== 'complete' || settled.audio_bytes && settled.audio_bytes !== file.size) throw new Error('语音结果未完整生成');
-          cache.current.set(key, settled);
-          if (cache.current.size > 30) cache.current.delete(cache.current.keys().next().value ?? '');
-          await playFile(file.uri, signal);
-        } finally { clearCacheFile(file); }
-      }
+          return file;
+        } catch (error) { clearCacheFile(file); throw error; }
+      };
+      const playFirst = async (part: string) => {
+        const job = await synthesize(part);
+        const resume = async (position: number, useOriginal: boolean) => {
+          const file = await download(part, useOriginal ? job : undefined);
+          try { await playRemote(file.uri, signal, () => {}, replyAudioResumeStart(position)); }
+          finally { clearCacheFile(file); }
+        };
+        let position = 0;
+        let endPosition: number | undefined;
+        try {
+          endPosition = await playRemote({ uri: job.url.href, headers: { Authorization: `Bearer ${session.accessToken}` } }, signal,
+            (time) => { if (Number.isFinite(time)) position = Math.max(position, time); });
+        } catch {
+          if (signal.aborted) return;
+          // The native extractor reports playback errors without the HTTP status. The authenticated
+          // download reconciles expiry or a refreshed token before the first sample, and after it
+          // resumes a dropped stream from where it stopped once the server has the whole segment.
+          await resume(position, position > 0);
+          return;
+        }
+        if (signal.aborted) return;
+        const settled = await job.settle();
+        if (signal.aborted) return;
+        if (settled.status !== 'complete' && settled.status !== 'pending') throw new Error('语音结果未完整生成');
+        const end = endPosition !== undefined && Number.isFinite(endPosition) && endPosition >= 0 ? endPosition : position;
+        if (settled.status === 'pending' || isReplyAudioTruncated(settled.duration_ms, end)) await resume(end, true);
+      };
+      const first = await queue.next();
+      if (!first || signal.aborted) return;
+      const playlist = createReplyPlaylist();
+      let rejectFirst!: (error: unknown) => void;
+      const firstFailure = new Promise<never>((_, reject) => { rejectFirst = reject; });
+      let finishAbort!: () => void;
+      const aborted = new Promise<void>((resolve) => { finishAbort = resolve; });
+      signal.addEventListener('abort', finishAbort, { once: true });
+      const play = async () => {
+        let played = Platform.OS === 'android' ? playFirst(first) : playlist.add(await download(first)).played;
+        void played.catch(rejectFirst);
+        let progressive = Platform.OS === 'android';
+        for (let part = await queue.next(); part !== undefined; part = await queue.next()) {
+          const file = await download(part);
+          if (signal.aborted) { clearCacheFile(file); return; }
+          const next = playlist.add(file, !progressive);
+          await played;
+          if (signal.aborted) return;
+          if (progressive) next.start();
+          progressive = false;
+          played = next.played;
+        }
+        await played;
+      };
+      try { await Promise.race([play(), playlist.failure, firstFailure, aborted]); }
+      finally { signal.removeEventListener('abort', finishAbort); playlist.dispose(); }
     })().catch((error) => {
-      if (!signal.aborted) onError(error instanceof Error ? error.message : '无法朗读回复');
+      if (!signal.aborted) onError(error instanceof Error ? error.message === 'tooLong' ? '回复过长，无法朗读' : error.message : '无法朗读回复');
     }).finally(() => { if (active.current === run) stop(); });
-  }, [capabilities, onError, origin, request, session.user.locale, settings, stop]);
+  }, [capabilities, onError, origin, request, session.accessToken, session.user.locale, settings, stop]);
 
   const toggleAutoRead = useCallback(() => {
     const value = !autoRead;
