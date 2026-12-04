@@ -1,7 +1,7 @@
 import type { Voice } from '@deeix/api-contract';
 import { Check, ChevronsUpDown, Search } from 'lucide-react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, type LayoutRectangle } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { FISH_VOICE_PRESETS } from '../../../web/shared/lib/fish-voice-presets';
 import type { SessionHost } from '../session/host';
 import { useMobileTheme } from '../theme/mobile-theme';
@@ -47,14 +47,13 @@ export function ChatSpeechVoicePicker({ session, provider, defaultVoice, voices 
   const { colors, input, dark, controlAccent } = useMobileTheme();
   const trigger = useRef<View>(null);
   const saving = useRef(false);
-  const [anchor, setAnchor] = useState<LayoutRectangle>();
+  const [open, setOpen] = useState(false);
   const [inputValue, setInputValue] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<VoiceDirectory>();
   const [selecting, setSelecting] = useState(false);
   const query = inputValue.trim();
   const pastedVoice = normalizeVoiceID(query);
-  const open = anchor !== undefined;
   const locale = session.user.locale === 'en-US' ? 'en-US' : 'zh-CN';
   const languageNames = useMemo(() => typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(locale, { type: 'language' }) : undefined, [locale]);
   const languageList = useMemo(() => typeof Intl.ListFormat === 'function' ? new Intl.ListFormat(locale, { style: 'narrow', type: 'conjunction' }) : undefined, [locale]);
@@ -97,7 +96,7 @@ export function ChatSpeechVoicePicker({ session, provider, defaultVoice, voices 
     query && options.length === 0 ? text.voiceSearchEmpty : '';
   const selectionError = selecting ? error : undefined;
 
-  const close = () => { setAnchor(undefined); setInputValue(''); setSelecting(false); };
+  const close = () => { setOpen(false); setInputValue(''); setSelecting(false); };
   const choose = async (voice: Voice) => {
     if (saving.current || disabled) return;
     const name = normalizeVoiceID(voice.id) && normalizeVoiceID(voice.name) !== voice.id ? normalizeVoiceName(voice.name) : undefined;
@@ -121,14 +120,14 @@ export function ChatSpeechVoicePicker({ session, provider, defaultVoice, voices 
   return <View ref={trigger} collapsable={false} style={styles.triggerContainer}>
     <Pressable accessibilityRole="combobox" accessibilityLabel={text.voiceTitle} accessibilityValue={{ text: selected.name }}
       accessibilityState={{ disabled, expanded: open }} disabled={disabled}
-      onPress={() => trigger.current?.measureInWindow((x, y, width, height) => setAnchor({ x, y, width, height }))}
+      onPress={() => setOpen(true)}
       style={[styles.trigger, {
         backgroundColor: dark ? colorOpacity(input, .3) : 'transparent', borderColor: colorOpacity(input, .4), opacity: disabled ? .5 : 1,
       }]}>
       <Text numberOfLines={1} style={[styles.triggerLabel, { color: colors.foreground }]}>{selected.name}</Text>
       <ChevronsUpDown size={14} color={colors.muted} />
     </Pressable>
-    {anchor && <SettingsPopover anchor={anchor} minWidth={352} preferredHeight={356} align="end" style={styles.popover}
+    {open && <SettingsPopover anchor={trigger} minWidth={352} preferredHeight={356} align="end" style={styles.popover}
       onClose={() => { if (!saving.current) close(); }}>
       <View style={[styles.search, { borderColor: colors.border }]}>
         <Search size={16} color={colors.muted} />

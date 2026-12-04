@@ -2,7 +2,7 @@ import { Check, ChevronDown, Minus, X } from 'lucide-react-native';
 import { createContext, useContext, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import {
   KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
-  useWindowDimensions, type LayoutRectangle, type TextInputProps,
+  useWindowDimensions, type TextInputProps,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -143,7 +143,7 @@ export function AdminConfigSelect({ label, value, options, disabled, search, onC
   const { colors, input, dark, focusRing, mutedSurface } = useMobileTheme();
   const width = useConfigWidth();
   const trigger = useRef<View>(null);
-  const [anchor, setAnchor] = useState<LayoutRectangle>();
+  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(60);
   const selected = options.find((option) => option.value === value);
@@ -151,15 +151,12 @@ export function AdminConfigSelect({ label, value, options, disabled, search, onC
   const matching = query.trim() ? options.filter((option) => `${option.label} ${option.value}`.toLowerCase().includes(query.trim().toLowerCase())) : options;
   return <View style={styles.fullControl}>
     <Pressable ref={trigger} collapsable={false} accessibilityRole="combobox" accessibilityLabel={label} accessibilityValue={{ text: optionLabel }}
-      accessibilityState={{ disabled, expanded: Boolean(anchor) }} disabled={disabled} onPress={() => {
-        trigger.current?.measureInWindow((x, y, width, height) => {
-          if (width <= 0 || height <= 0) return;
-          setQuery('');
-          setLimit(60);
-          setAnchor({ x, y, width, height });
-        });
+      accessibilityState={{ disabled, expanded: open }} disabled={disabled} onPress={() => {
+        setQuery('');
+        setLimit(60);
+        setOpen(true);
       }} style={({ pressed }) => [styles.select, {
-        borderColor: anchor ? focusRing : colorOpacity(input, .6),
+        borderColor: open ? focusRing : colorOpacity(input, .6),
         backgroundColor: pressed ? mutedSurface : dark ? colorOpacity(input, .3) : 'transparent', opacity: disabled ? .5 : 1,
       }]}>
       <Text numberOfLines={1} style={[styles.selectText, { color: selected || value ? colors.foreground : colors.muted,
@@ -167,12 +164,12 @@ export function AdminConfigSelect({ label, value, options, disabled, search, onC
       <ChevronDown size={14} strokeWidth={1.5} color={colors.muted} accessible={false} />
     </Pressable>
     {loadState && <ResourceState {...loadState} />}
-    {anchor && <SettingsPopover anchor={anchor} minWidth={search ? 296 : undefined} onClose={() => setAnchor(undefined)}>
+    {open && <SettingsPopover anchor={trigger} minWidth={search ? 296 : undefined} onClose={() => setOpen(false)}>
       {search && <AdminConfigInput label={t('搜索', 'Search')} placeholder={t('搜索', 'Search')} value={query} onChangeText={(next) => { setQuery(next); setLimit(60); }} autoCapitalize="none" />}
       <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.optionList}>
         {matching.slice(0, limit).map((option) => <Pressable key={option.value} accessibilityRole="menuitem"
           accessibilityState={{ selected: option.value === value }} style={({ pressed }) => [styles.option, (pressed || option.value === value) && { backgroundColor: colors.bubble }]}
-          onPress={() => { setAnchor(undefined); if (value !== option.value) onChange(option.value); }}>
+          onPress={() => { setOpen(false); if (value !== option.value) onChange(option.value); }}>
           <Text numberOfLines={2} style={[styles.selectText, { color: colors.foreground }]}>{option.label}</Text>
           {option.value === value && <Check size={14} color={colors.foreground} />}
         </Pressable>)}

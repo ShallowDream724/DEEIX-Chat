@@ -1,11 +1,11 @@
 import { Check, ChevronDown, type LucideIcon } from "lucide-react-native";
-import { Children, Fragment, useRef, useState, type ReactNode } from "react";
+import { Children, Fragment, useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
-  Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
-  type LayoutRectangle, type StyleProp, type TextInputProps, type ViewStyle,
+  Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
+  type StyleProp, type TextInputProps, type ViewStyle,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AndroidSystemBars } from "../system/android-system-bars";
+import { placeAnchor } from "../system/anchor-placement";
+import { AnchoredOverlay } from "../system/anchored-overlay";
 import { useMobileTheme } from "../theme/mobile-theme";
 import { MobileSwitch } from "../theme/mobile-switch";
 import { type SettingOption, useSettingsText } from "./controls";
@@ -134,34 +134,25 @@ export function SettingsButton({ label, icon: Icon, onPress, disabled, variant =
   );
 }
 
-export function SettingsPopover({ anchor, minWidth, preferredHeight, align = "start", style, onClose, children }: {
-  anchor: LayoutRectangle; minWidth?: number; preferredHeight?: number; align?: "start" | "end";
+export function SettingsPopover({ anchor, minWidth = 128, matchTriggerWidth = true, preferredHeight, align = "start", style, onClose, children }: {
+  anchor: RefObject<View | null>; minWidth?: number; matchTriggerWidth?: boolean; preferredHeight?: number; align?: "start" | "end";
   style?: StyleProp<ViewStyle>; onClose: () => void; children: ReactNode;
 }) {
   const { colors, dark } = useMobileTheme();
-  const { width, height } = useWindowDimensions();
-  const { top, bottom } = useSafeAreaInsets();
-  const menuWidth = Math.min(width - 16, Math.max(anchor.width, minWidth ?? 128));
-  const below = height - bottom - anchor.y - anchor.height - 12;
-  const above = anchor.y - top - 8;
-  const openBelow = below >= Math.min(above, preferredHeight ?? 220);
-  const maxHeight = Math.min(preferredHeight ?? 320, Math.max(64, openBelow ? below : above));
-  const left = align === "end" ? anchor.x + anchor.width - menuWidth : anchor.x;
-  return (
-    <Modal transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
-      <View style={styles.popoverLayer}>
-        <AndroidSystemBars dark={dark} />
-        <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={onClose} />
-        <View accessibilityViewIsModal style={[styles.popover, {
-          left: Math.max(8, Math.min(left, width - menuWidth - 8)),
-          ...(openBelow ? { top: anchor.y + anchor.height + 4 } : { bottom: height - anchor.y + 4 }),
-          maxHeight, width: menuWidth, backgroundColor: dark ? colors.surface : colors.background, borderColor: colors.border,
-        }, style]}>
-          {children}
-        </View>
-      </View>
-    </Modal>
-  );
+  const getAnchor = useCallback(() => anchor.current, [anchor]);
+  return <AnchoredOverlay getAnchor={getAnchor} dark={dark} animationType="fade" onClose={onClose}>
+    {(frame, insets) => {
+      const placement = placeAnchor(frame, insets, {
+        width: matchTriggerWidth ? Math.max(frame.width, minWidth) : minWidth,
+        preferredHeight: preferredHeight ?? 220,
+        maxHeight: preferredHeight ?? 320,
+        align,
+      });
+      return placement && <View accessibilityViewIsModal style={[styles.popover, {
+        backgroundColor: dark ? colors.surface : colors.background, borderColor: colors.border,
+      }, style, placement]}>{children}</View>;
+    }}
+  </AnchoredOverlay>;
 }
 
 export function SettingsDropdown({ label, icon, iconOnly, options, disabled, variant }: {
@@ -170,16 +161,16 @@ export function SettingsDropdown({ label, icon, iconOnly, options, disabled, var
 }) {
   const { colors } = useMobileTheme();
   const ref = useRef<View>(null);
-  const [anchor, setAnchor] = useState<LayoutRectangle>();
+  const [open, setOpen] = useState(false);
   return (
     <View ref={ref} collapsable={false}>
       <SettingsButton label={label} icon={icon} iconOnly={iconOnly} variant={variant ?? (iconOnly ? "ghost" : "outline")} disabled={disabled}
-        onPress={() => ref.current?.measureInWindow((x, y, width, height) => setAnchor({ x, y, width, height }))} />
-      {anchor && <SettingsPopover anchor={anchor} align="end" minWidth={160} onClose={() => setAnchor(undefined)}>
+        onPress={() => setOpen(true)} />
+      {open && <SettingsPopover anchor={ref} align="end" minWidth={160} onClose={() => setOpen(false)}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.popoverOptions}>
           {options.map(({ label, action, danger, disabled, icon: Icon, leading, separatorBefore }, index) => (<Fragment key={label}>
             {separatorBefore && index > 0 && <MenuSeparator />}
-            <Pressable accessibilityRole="menuitem" disabled={disabled} onPress={() => { setAnchor(undefined); action(); }}
+            <Pressable accessibilityRole="menuitem" disabled={disabled} onPress={() => { setOpen(false); action(); }}
               style={({ pressed }) => [styles.option, pressed && { backgroundColor: colors.bubble }, disabled && styles.disabled]}>
               {leading ?? (Icon && <Icon size={14} strokeWidth={1.5} color={danger ? colors.danger : colors.muted} />)}
               <Text style={[styles.optionLabel, { color: danger ? colors.danger : colors.foreground }]}>{label}</Text>
@@ -212,21 +203,21 @@ export function SettingsSelect<T extends string>({ label, value, options, onChan
   const { colors, input, dark } = useMobileTheme();
   const { width: viewport } = useWindowDimensions();
   const ref = useRef<View>(null);
-  const [anchor, setAnchor] = useState<LayoutRectangle>();
+  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(60);
   const current = options.find((option) => option.value === value);
   const filter = query.trim().toLowerCase();
   const visible = filter ? options.filter((option) => (option.label + option.value).toLowerCase().includes(filter)) : options;
-  const close = () => { setAnchor(undefined); onSearch?.(undefined); };
+  const close = () => { setOpen(false); onSearch?.(undefined); };
   return (
     <View ref={ref} collapsable={false} style={styles.selectContainer}>
       <Pressable accessibilityRole="combobox" accessibilityLabel={label} accessibilityValue={{ text: current?.label ?? value }}
-        accessibilityState={{ expanded: !!anchor, disabled }} disabled={disabled} onPress={() => {
+        accessibilityState={{ expanded: open, disabled }} disabled={disabled} onPress={() => {
           setQuery("");
           setLimit(60);
           onSearch?.("");
-          ref.current?.measureInWindow((x, y, width, height) => setAnchor({ x, y, width, height }));
+          setOpen(true);
         }}
         style={[styles.select, { borderColor: colorOpacity(input, .4), backgroundColor: dark ? colorOpacity(input, .3) : "transparent" }, disabled && styles.disabled]}>
         <View style={[styles.selectedValue, valueAlign === "responsive-end" && viewport >= 768 && { justifyContent: "flex-end" }]}>
@@ -237,7 +228,7 @@ export function SettingsSelect<T extends string>({ label, value, options, onChan
         </View>
         <ChevronDown color={colors.muted} size={12} opacity={.5} />
       </Pressable>
-      {anchor && <SettingsPopover anchor={anchor} align={popoverAlign} minWidth={minMenuWidth ?? (search ? 320 : undefined)} onClose={close}>
+      {open && <SettingsPopover anchor={ref} align={popoverAlign} minWidth={minMenuWidth ?? (search ? 320 : undefined)} onClose={close}>
         {search && <SettingsTextInput accessibilityLabel={searchPlaceholder ?? t("搜索", "Search")} placeholder={searchPlaceholder ?? t("搜索", "Search")} value={query}
           onChangeText={(next) => { setQuery(next); setLimit(60); onSearch?.(next); }} autoCapitalize="none" autoCorrect={false} />}
         <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.popoverOptions}>
@@ -320,7 +311,6 @@ const styles = StyleSheet.create({
   selectedValue: { minWidth: 0, flex: 1, flexDirection: "row", gap: 8, alignItems: "center" },
   selectedLabel: { flexShrink: 1, fontSize: 12, lineHeight: 18 },
   select: { flexDirection: "row", alignItems: "center", gap: 8, height: 32, paddingHorizontal: 12, borderWidth: 1, borderRadius: 6 },
-  popoverLayer: { flex: 1 },
   popover: { position: "absolute", borderWidth: StyleSheet.hairlineWidth, borderRadius: 6, padding: 4, elevation: 4 },
   popoverOptions: { paddingVertical: 2 },
   option: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 32, paddingHorizontal: 8, borderRadius: 4 },

@@ -1,6 +1,6 @@
 import { AudioLines, ArrowRight, Check, ChevronDown, FileText, Files, Image, Paperclip, RefreshCw, Type, Video, type LucideIcon } from 'lucide-react-native';
 import { useRef, useState, type ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, type LayoutRectangle } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { SessionHost } from '../session/host';
 import { useSettingsText } from '../settings/controls';
 import { colorOpacity, MenuSeparator, SettingsButton, SettingsPopover } from '../settings/settings-layout';
@@ -234,25 +234,21 @@ function CapabilityRow({ label, description, summaryLabel, summary, mode, disabl
 }) {
   const { colors, mutedSurface } = useMobileTheme();
   const trigger = useRef<View>(null);
-  const [anchor, setAnchor] = useState<LayoutRectangle>();
+  const [open, setOpen] = useState(false);
   const borderColor = colorOpacity(colors.border, .65);
   return <View style={[styles.row, { backgroundColor: mutedSurface }]}>
     <Text numberOfLines={1} style={[styles.rowLabel, { color: colors.foreground }]}>{label}</Text>
     <Pressable ref={trigger} collapsable={false} accessibilityRole="button" accessibilityLabel={label} accessibilityHint={description}
-      accessibilityValue={{ text: `${summaryLabel} · ${mode}` }} accessibilityState={{ disabled, expanded: Boolean(anchor) }} disabled={disabled}
+      accessibilityValue={{ text: `${summaryLabel} · ${mode}` }} accessibilityState={{ disabled, expanded: open }} disabled={disabled}
       style={({ pressed }) => [styles.trigger, { opacity: disabled ? .55 : pressed ? .75 : 1 }]}
-      onPress={() => trigger.current?.measureInWindow((x, y, width, height) => {
-        if (!width || !height) return;
-        onOpen?.();
-        setAnchor({ x: x + width - 32, y, width: 32, height });
-      })}>
+      onPress={() => { onOpen?.(); setOpen(true); }}>
       <View style={styles.summary}>{summary}</View>
       <View style={[styles.mode, { borderColor }]}><Text numberOfLines={1} style={[styles.text, { color: colors.muted }]}>{mode}</Text></View>
       <View style={[styles.chevron, { borderColor }]}><ChevronDown size={13} strokeWidth={1.6} color={colors.muted} /></View>
     </Pressable>
-    {anchor && <SettingsPopover anchor={anchor} minWidth={220} align="end" onClose={() => setAnchor(undefined)}>
+    {open && <SettingsPopover anchor={trigger} minWidth={220} matchTriggerWidth={false} align="end" onClose={() => setOpen(false)}>
       <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-        {children(() => setAnchor(undefined))}
+        {children(() => setOpen(false))}
       </ScrollView>
     </SettingsPopover>}
   </View>;

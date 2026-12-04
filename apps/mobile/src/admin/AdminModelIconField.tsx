@@ -2,7 +2,7 @@ import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { Image, ImagePlus, ImageUp, Search } from 'lucide-react-native';
 import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, View, type LayoutRectangle } from 'react-native';
+import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { LOBEHUB_ICON_SLUGS } from '../../../web/shared/generated/lobehub-icons';
 import { clearCacheFile } from '../chat/ui/cache-file';
 import { appendMultipartFile } from '../pictures/native-multipart';
@@ -30,13 +30,13 @@ export function AdminModelIconField({ session, value, vendor, maxLength, disable
   const t = useSettingsText();
   const toast = useSettingsToast();
   const trigger = useRef<View>(null);
-  const [anchor, setAnchor] = useState<LayoutRectangle>();
+  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
   const action = useSettingAction();
   const load = useCallback((signal: AbortSignal) =>
     settingRequest<unknown>(session, iconAssets + '?page=1&page_size=100', 'GET', undefined, signal), [session]);
-  const assets = useSettingsResource(load, Boolean(anchor));
+  const assets = useSettingsResource(load, open);
   const filter = query.trim().toLowerCase();
   const library = responseRows(assets.value).flatMap(({ publicID, ref }) =>
     typeof publicID === 'string' && typeof ref === 'string' && publicID.toLowerCase().includes(filter)
@@ -48,7 +48,7 @@ export function AdminModelIconField({ session, value, vendor, maxLength, disable
   );
   const chooseLabel = t('选择或上传图标', 'Choose or upload an icon');
   const searchLabel = t('搜索图标', 'Search icons');
-  const close = () => { if (!action.busy) setAnchor(undefined); };
+  const close = () => { if (!action.busy) setOpen(false); };
 
   function upload() {
     void action.run(async () => {
@@ -72,7 +72,7 @@ export function AdminModelIconField({ session, value, vendor, maxLength, disable
             .then(readData<{ ref?: string; reused?: boolean }>);
           if (!ref) throw new Error(t('无法读取已上传的图标。', 'The uploaded icon is unavailable.'));
           onChange(ref);
-          setAnchor(undefined);
+          setOpen(false);
           toast.show(reused ? t('已复用相同图标', 'Reused the existing icon') : t('图标已上传', 'Icon uploaded'));
         } finally {
           if (cached) clearCacheFile(cached);
@@ -105,7 +105,7 @@ export function AdminModelIconField({ session, value, vendor, maxLength, disable
         <Pressable accessibilityRole="button" accessibilityLabel={chooseLabel} accessibilityState={{ disabled: disabledInput }}
           disabled={disabledInput} hitSlop={4} onPress={() => {
             setQuery('');
-            trigger.current?.measureInWindow((x, y, width, height) => setAnchor({ x, y, width, height }));
+            setOpen(true);
           }} style={({ pressed }) => [styles.iconButton, { backgroundColor: pressed ? controlAccent : mutedSurface }]}>
           {action.busy ? <ActivityIndicator size={14} color={colors.muted} />
             : <ImagePlus size={14} strokeWidth={1.5} color={colors.muted} />}
@@ -116,7 +116,7 @@ export function AdminModelIconField({ session, value, vendor, maxLength, disable
       `未填写时将优先按模型名自动匹配模型 icon；当前归类为 ${vendor}。`,
       `When empty, the icon is inferred from the model name first. Current vendor category: ${vendor}.`,
     )}</SettingNote>}
-    {anchor && <SettingsPopover anchor={anchor} minWidth={320} preferredHeight={394} align="end"
+    {open && <SettingsPopover anchor={trigger} minWidth={320} preferredHeight={394} align="end"
       onClose={close} style={styles.popover}>
       <View style={styles.tools}>
         <View style={styles.search}>

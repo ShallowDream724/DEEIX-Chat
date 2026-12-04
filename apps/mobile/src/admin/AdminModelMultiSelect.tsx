@@ -1,6 +1,6 @@
 import { Check, ChevronDown } from 'lucide-react-native';
 import { useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, type LayoutRectangle } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { colorOpacity, SettingsPopover } from '../settings/settings-layout';
 import { useMobileTheme } from '../theme/mobile-theme';
 
@@ -11,21 +11,20 @@ export function AdminModelMultiSelect<T extends number | string>({ label, option
 }) {
   const { colors, dark, input, mutedSurface } = useMobileTheme();
   const trigger = useRef<View>(null);
-  const [anchor, setAnchor] = useState<LayoutRectangle>();
+  const [open, setOpen] = useState(false);
   const summary = selected.map((value) => options.find((option) => option.value === value)?.label)
     .filter(Boolean).join(', ');
   return <View ref={trigger} collapsable={false}>
     <Pressable accessibilityRole="combobox" accessibilityLabel={label} accessibilityValue={{ text: summary || placeholder }}
-      accessibilityState={{ disabled, expanded: Boolean(anchor) }} disabled={disabled} onPress={() => {
-        trigger.current?.measureInWindow((x, y, width, height) => setAnchor({ x, y, width, height }));
-      }} style={[styles.select, { borderColor: colorOpacity(input, .4), backgroundColor: dark ? colorOpacity(input, .3) : 'transparent' },
+      accessibilityState={{ disabled, expanded: open }} disabled={disabled} onPress={() => setOpen(true)}
+      style={[styles.select, { borderColor: colorOpacity(input, .4), backgroundColor: dark ? colorOpacity(input, .3) : 'transparent' },
         disabled && styles.disabled]}>
       <Text numberOfLines={1} style={[styles.optionLabel, { color: summary ? colors.foreground : colors.muted }]}>
         {summary || placeholder}
       </Text>
       <ChevronDown size={12} color={colors.muted} opacity={.5} />
     </Pressable>
-    {anchor && <SettingsPopover anchor={{ ...anchor, width: menuWidth }} minWidth={menuWidth} preferredHeight={256} onClose={() => setAnchor(undefined)}>
+    {open && <SettingsPopover anchor={trigger} minWidth={menuWidth} matchTriggerWidth={false} preferredHeight={256} onClose={() => setOpen(false)}>
       <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         {options.map(({ value, label, badge }) => {
           const checked = selected.includes(value);

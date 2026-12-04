@@ -13,7 +13,7 @@ import { buildBillingServiceItemEntries, type BillingServiceItemEntry } from '@d
 import { isRecord, parseJSON, readFiniteNumber } from '@deeix/core/type-guards';
 import { ArrowDownUp, Check, ChevronLeft, ChevronRight, Funnel, RefreshCw, Search } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type LayoutRectangle } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import type { SessionHost } from '../session/host';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { settingRequest, useSettingsResource } from './api';
@@ -172,7 +172,7 @@ export function UsageLog({ session, display }: { session: SessionHost; display: 
   const { colors, mutedSurface } = useMobileTheme();
   const { width } = useWindowDimensions();
   const searchTrigger = useRef<View>(null);
-  const [searchAnchor, setSearchAnchor] = useState<LayoutRectangle>();
+  const [searchOpen, setSearchOpen] = useState(false);
   const [tableWidth, setTableWidth] = useState(tableMinimum);
   const [query, setQuery] = useState('');
   const [term, setTerm] = useState('');
@@ -224,7 +224,7 @@ export function UsageLog({ session, display }: { session: SessionHost; display: 
   const searchInput = (autoFocus: boolean) => <View>
     <SettingsTextInput value={query} onChangeText={setQuery} accessibilityLabel={messages.searchModel} placeholder={messages.searchModel}
       returnKeyType="search" autoFocus={autoFocus} autoCapitalize="none" autoCorrect={false} style={styles.searchInput}
-      onSubmitEditing={() => { submitSearch(); setSearchAnchor(undefined); }} />
+      onSubmitEditing={() => { submitSearch(); setSearchOpen(false); }} />
     <View pointerEvents="none" accessible={false} style={styles.searchIcon}>
       <Search size={14} color={colors.muted} strokeWidth={1.5} />
     </View>
@@ -240,8 +240,7 @@ export function UsageLog({ session, display }: { session: SessionHost; display: 
       {inlineSearch ? <View style={styles.wideSearch}>{searchInput(false)}</View> : (
         <View ref={searchTrigger} collapsable={false}>
           <SettingsButton icon={Search} label={searchLabel} variant="ghost" iconOnly={toolbarIconsOnly}
-            style={!toolbarIconsOnly && styles.searchButton} onPress={() =>
-            searchTrigger.current?.measureInWindow((x, y, width, height) => setSearchAnchor({ x, y, width, height }))} />
+            style={!toolbarIconsOnly && styles.searchButton} onPress={() => setSearchOpen(true)} />
         </View>
       )}
       <SettingsDropdown icon={Funnel} label={t('筛选', 'Filter')} iconOnly={toolbarIconsOnly} variant="ghost" disabled={loading}
@@ -252,7 +251,7 @@ export function UsageLog({ session, display }: { session: SessionHost; display: 
         <SettingsButton icon={RefreshCw} label={t('刷新', 'Refresh')} variant="ghost" iconOnly disabled={loading} onPress={list.retry} />
       </View>
     </View>
-    {searchAnchor && !inlineSearch && <SettingsPopover anchor={searchAnchor} minWidth={Math.min(320, width - 32)} onClose={() => setSearchAnchor(undefined)} style={styles.searchPopover}>
+    {searchOpen && !inlineSearch && <SettingsPopover anchor={searchTrigger} minWidth={Math.min(320, width - 32)} onClose={() => setSearchOpen(false)} style={styles.searchPopover}>
       <BillingText muted>{searchLabel}</BillingText>
       {searchInput(true)}
       {!!query.trim() && <View style={[styles.clearSearch, { borderColor: colorOpacity(colors.border, .6) }]}>

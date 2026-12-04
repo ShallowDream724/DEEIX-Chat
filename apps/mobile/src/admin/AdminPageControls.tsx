@@ -1,6 +1,6 @@
 import { Check, Search, X, type LucideIcon } from 'lucide-react-native';
 import { useRef, useState, type ReactNode } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type LayoutRectangle } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSettingsText } from '../settings/controls';
 import { colorOpacity, SettingsPopover } from '../settings/settings-layout';
 import { useMobileTheme } from '../theme/mobile-theme';
@@ -43,12 +43,12 @@ export function AdminPopoverAction({ minWidth, children, ...trigger }: Omit<Admi
   minWidth?: number; children: (close: () => void) => ReactNode;
 }) {
   const ref = useRef<View>(null);
-  const [anchor, setAnchor] = useState<LayoutRectangle>();
-  const close = () => setAnchor(undefined);
+  const [open, setOpen] = useState(false);
+  const close = () => setOpen(false);
   return <View ref={ref} collapsable={false} style={trigger.variant === 'toolbar' && styles.toolbarItem}>
-    <AdminAction {...trigger} active={trigger.active || Boolean(anchor)} expanded={Boolean(anchor)}
-      onPress={() => ref.current?.measureInWindow((x, y, width, height) => setAnchor({ x, y, width, height }))} />
-    {anchor && <SettingsPopover anchor={anchor} minWidth={minWidth} onClose={close}>
+    <AdminAction {...trigger} active={trigger.active || open} expanded={open}
+      onPress={() => setOpen(true)} />
+    {open && <SettingsPopover anchor={ref} minWidth={minWidth} onClose={close}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.menu}>
         {children(close)}
       </ScrollView>

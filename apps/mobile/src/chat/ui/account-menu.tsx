@@ -71,7 +71,8 @@ export function AccountMenu({ session, capabilities, anchor, colors, dark, onClo
   };
   if (stage === 'announcements' && capabilities.announcements) return <AccountAnnouncements session={session} locale={locale} colors={colors} dark={dark} onClose={onClose} />;
 
-  return <AnchoredMenu stage={stage} getAnchor={getAnchor} colors={colors} dark={dark} onClose={dismiss} onBack={back}>
+  return <AnchoredMenu stage={stage} getAnchor={getAnchor} colors={colors} dark={dark} onClose={dismiss} onBack={back}
+    minTriggerWidth={224} preferredSide="above">
     {stage === 'language' ? <>
       <MenuRow icon={ArrowLeft} label={t.language} colors={colors} disabled={saving} onPress={back} />
       {languages.map(({ value, label }) => <MenuRow label={label} key={value} colors={colors} disabled={saving}

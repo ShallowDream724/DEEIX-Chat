@@ -1,6 +1,6 @@
 import { ChevronDown } from 'lucide-react-native';
 import { useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View, type LayoutRectangle } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { FISH_VOICE_PRESETS } from '../../../web/shared/lib/fish-voice-presets';
 import { useSettingsText } from '../settings/controls';
 import { SettingsPopover } from '../settings/settings-layout';
@@ -44,19 +44,17 @@ export function AdminFishModelField({ label, dirty, disabled, value, onChange }:
   const t = useSettingsText();
   const { colors } = useMobileTheme();
   const trigger = useRef<View>(null);
-  const [anchor, setAnchor] = useState<LayoutRectangle>();
+  const [open, setOpen] = useState(false);
   return <AdminConfigField label={label} dirty={dirty} control={<View style={styles.field}>
     <View style={styles.input}><AdminConfigInput label={label} value={value} placeholder={fishModels[0]} editable={!disabled}
       autoCapitalize="none" autoCorrect={false} onChangeText={onChange} /></View>
     <View ref={trigger} collapsable={false}>
       <AdminConfigButton label={t('选择模型', 'Select model')} icon={ChevronDown} iconOnly ghost disabled={disabled}
-        onPress={() => trigger.current?.measureInWindow((x, y, width, height) => {
-          if (width > 0 && height > 0) setAnchor({ x, y, width, height });
-        })} />
+        onPress={() => setOpen(true)} />
     </View>
-    {anchor && <SettingsPopover anchor={anchor} minWidth={166} onClose={() => setAnchor(undefined)}>
+    {open && <SettingsPopover anchor={trigger} minWidth={166} onClose={() => setOpen(false)}>
       {fishModels.map((model) => <Pressable accessibilityRole="menuitem" accessibilityState={{ selected: model === value }}
-        key={model} onPress={() => { setAnchor(undefined); onChange(model); }} style={styles.option}>
+        key={model} onPress={() => { setOpen(false); onChange(model); }} style={styles.option}>
         <Text style={[styles.optionText, { color: colors.foreground }]}>{model}</Text>
       </Pressable>)}
     </SettingsPopover>}

@@ -3,7 +3,7 @@ import { parseModelOptionRuleMap } from '@deeix/core/model-controls/option-polic
 import { setStringAsync } from 'expo-clipboard';
 import { ArrowRight, CircleHelp, Copy, Link2, Save } from 'lucide-react-native';
 import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
-import { StyleSheet, View, type LayoutRectangle } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { readData, type SessionHost } from '../session/host';
 import { useMobileCapabilities } from '../session/use-mobile-capabilities';
@@ -144,7 +144,7 @@ function ConfigEditor({ session, section, slots, onNavigate, hasImageAttachmentT
   const [limitsInvalid, setLimitsInvalid] = useState(false);
   const [serviceRevision, setServiceRevision] = useState(0);
   const [importLinkOpen, setImportLinkOpen] = useState(false);
-  const [securityPopover, setSecurityPopover] = useState<LayoutRectangle>();
+  const [securityPopover, setSecurityPopover] = useState(false);
   const securityTrigger = useRef<View>(null);
   const loadAttachmentTools = useCallback((signal: AbortSignal) => loadImageAttachmentTools(session, signal), [session]);
   const saving = useSettingAction();
@@ -313,9 +313,7 @@ function ConfigEditor({ session, section, slots, onNavigate, hasImageAttachmentT
       accessory={id === 'vision-main' ? <AdminConfigBadge filled={visionStatus === t('已启用', 'Enabled')}>{visionStatus}</AdminConfigBadge>
         : id === 'byok' ? <View ref={securityTrigger} collapsable={false}>
           <AdminConfigButton label={t('安全说明', 'Security information')} ghost iconOnly icon={CircleHelp}
-            onPress={() => securityTrigger.current?.measureInWindow((x, y, width, height) => {
-              if (width > 0 && height > 0) setSecurityPopover({ x, y, width, height });
-            })} />
+            onPress={() => setSecurityPopover(true)} />
         </View> : undefined}
       actions={(id === 'byok' || visibleChanges.length > 0) && <View style={styles.actions}>
         {id === 'byok' && <AdminConfigButton label={t('导入链接', 'Import link')} ghost icon={Link2} onPress={() => setImportLinkOpen(true)} />}
@@ -382,7 +380,7 @@ function ConfigEditor({ session, section, slots, onNavigate, hasImageAttachmentT
     {node}
   </Fragment>)}
     {importLinkOpen && <AdminByokImportLink origin={session.origin} onClose={() => setImportLinkOpen(false)} />}
-    {securityPopover && <SettingsPopover anchor={securityPopover} minWidth={236} onClose={() => setSecurityPopover(undefined)}>
+    {securityPopover && <SettingsPopover anchor={securityTrigger} minWidth={236} onClose={() => setSecurityPopover(false)}>
       <View style={styles.securityCopy}><AdminConfigHint>{t(
         '仅允许 HTTPS 公网地址，始终拒绝内网、本机及云元数据地址，且不跟随重定向。API Key 加密存储，管理员不可见。',
         'Only public HTTPS addresses are allowed. Private, localhost, and cloud metadata addresses are blocked. Redirects are ignored. API keys are encrypted and hidden from administrators.',

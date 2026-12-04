@@ -1,6 +1,6 @@
 import { ImagePlus, Search, WandSparkles } from "lucide-react-native";
 import { useMemo, useRef, useState } from "react";
-import { FlatList, Pressable, StyleSheet, Text, View, type LayoutRectangle } from "react-native";
+import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { LOBEHUB_ICON_SLUGS } from "../../../web/shared/generated/lobehub-icons";
 import { useMobileTheme } from "../theme/mobile-theme";
 import { useSettingsMessages } from "./messages";
@@ -29,7 +29,7 @@ export function ProviderNameField({ label, name, placeholder, icon, automaticIco
   const text = useSettingsMessages().modelsPage.iconPicker;
   const { colors, mutedSurface, dark, input, focusRing } = useMobileTheme();
   const button = useRef<View>(null);
-  const [anchor, setAnchor] = useState<LayoutRectangle>();
+  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [focused, setFocused] = useState(false);
   const preview = icon || automaticIcon;
@@ -41,7 +41,7 @@ export function ProviderNameField({ label, name, placeholder, icon, automaticIco
     const padding = Array.from({ length: (columns - choices.length % columns) % columns }, (_, index) => ({ id: "#" + index, label: "" }));
     return { grid: [...choices, ...padding], hasMore: matching.length >= maxResults };
   }, [filtered, text.auto]);
-  const close = () => setAnchor(undefined);
+  const close = () => setOpen(false);
   function pick(value: string) {
     onIconChange(value);
     close();
@@ -63,16 +63,16 @@ export function ProviderNameField({ label, name, placeholder, icon, automaticIco
           style={styles.nameInput} onChangeText={onNameChange} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} />
       </View>
       <View ref={button} collapsable={false}>
-        <Pressable accessibilityRole="button" accessibilityLabel={text.choose} accessibilityState={{ expanded: !!anchor, disabled }}
+        <Pressable accessibilityRole="button" accessibilityLabel={text.choose} accessibilityState={{ expanded: open, disabled }}
           disabled={disabled} hitSlop={8} style={({ pressed }) => [styles.trigger, { backgroundColor: colorOpacity(mutedSurface, pressed ? 1 : .6) }]}
-          onPress={() => button.current?.measureInWindow((x, y, width, height) => {
+          onPress={() => {
             setQuery("");
-            setAnchor({ x, y, width, height });
-          })}>
+            setOpen(true);
+          }}>
           <ImagePlus size={14} strokeWidth={1.5} color={colors.muted} />
         </Pressable>
       </View>
-      {anchor && <SettingsPopover anchor={anchor} minWidth={320} preferredHeight={344} align="end" style={styles.popover} onClose={close}>
+      {open && <SettingsPopover anchor={button} minWidth={320} preferredHeight={344} align="end" style={styles.popover} onClose={close}>
         <View style={styles.search}>
           <SettingsTextInput accessibilityLabel={text.search} placeholder={text.search} value={query}
             onChangeText={setQuery} style={styles.searchInput} autoCapitalize="none" autoCorrect={false} />

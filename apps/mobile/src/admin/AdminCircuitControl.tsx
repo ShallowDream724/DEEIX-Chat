@@ -1,6 +1,6 @@
 import { ChevronDown, ShieldCheck, ShieldOff } from 'lucide-react-native';
 import { useCallback, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View, type LayoutRectangle } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { SessionHost } from '../session/host';
 import { parseObject, settingRequest, useSettingsResource } from '../settings/api';
 import { useSettingAction, useSettingsText, useSettingsToast } from '../settings/controls';
@@ -45,7 +45,7 @@ export function AdminCircuitControl({ setting, onSaved }: { setting: ReturnType<
   const t = useSettingsText();
   const { colors, mutedSurface, primaryForeground } = useMobileTheme();
   const trigger = useRef<View>(null);
-  const [anchor, setAnchor] = useState<LayoutRectangle>();
+  const [open, setOpen] = useState(false);
   const { enabled, available, loading, saving, error, retry, change } = setting;
   const title = t('自动熔断', 'Auto circuit breaker');
   const Icon = enabled ? ShieldCheck : ShieldOff;
@@ -55,19 +55,17 @@ export function AdminCircuitControl({ setting, onSaved }: { setting: ReturnType<
     <View ref={trigger} collapsable={false}>
       <Pressable accessibilityRole="button"
         accessibilityLabel={enabled ? t('自动熔断已开启', 'Auto circuit breaker enabled') : t('自动熔断已关闭', 'Auto circuit breaker disabled')}
-        accessibilityState={{ disabled, expanded: !!anchor }}
+        accessibilityState={{ disabled, expanded: open }}
         disabled={disabled}
         style={({ pressed }) => [styles.trigger, { backgroundColor: enabled ? colors.accent : mutedSurface,
           opacity: disabled ? .5 : pressed ? .8 : 1 }]}
-        onPress={() => trigger.current?.measureInWindow((x, y, width, height) => {
-          if (width > 0 && height > 0) setAnchor({ x, y, width, height });
-        })}>
+        onPress={() => setOpen(true)}>
         <Icon size={12} strokeWidth={1.25} color={color} />
         <Text style={[styles.triggerLabel, { color }]}>{title}</Text>
         <ChevronDown size={12} strokeWidth={1.25} color={color} />
       </Pressable>
     </View>
-    {anchor && <SettingsPopover anchor={anchor} minWidth={288} onClose={() => setAnchor(undefined)}>
+    {open && <SettingsPopover anchor={trigger} minWidth={288} onClose={() => setOpen(false)}>
       <View style={styles.body}>
         <View style={styles.row}>
           <View style={styles.copy}>

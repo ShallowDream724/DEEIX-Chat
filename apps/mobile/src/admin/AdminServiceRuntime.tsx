@@ -1,6 +1,6 @@
 import { BugPlay, Pause, Play, RefreshCw } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View, type LayoutRectangle } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import type { SessionHost } from '../session/host';
 import { messageFor, settingRequest } from '../settings/api';
 import { confirmSetting, useSettingsText } from '../settings/controls';
@@ -58,7 +58,7 @@ export function AdminServiceRuntimeField({ session, name, label, detail, dirty, 
   const { colors } = useMobileTheme();
   const statusAnchor = useRef<View>(null);
   const request = useRef<AbortController | undefined>(undefined);
-  const [anchor, setAnchor] = useState<LayoutRectangle>();
+  const [open, setOpen] = useState(false);
   const [runtime, setRuntime] = useState<Runtime>();
   const [pending, setPending] = useState<Action>();
   const [error, setError] = useState('');
@@ -96,9 +96,7 @@ export function AdminServiceRuntimeField({ session, name, label, detail, dirty, 
 
   return <AdminConfigField label={label} detail={detail} dirty={dirty} accessory={<>
     <Pressable collapsable={false} ref={statusAnchor} accessibilityRole={runtime ? 'button' : undefined}
-      accessibilityLabel={status} disabled={!runtime} onPress={() => statusAnchor.current?.measureInWindow((x, y, width, height) => {
-        if (width > 0 && height > 0) setAnchor({ x, y, width, height });
-      })}>
+      accessibilityLabel={status} disabled={!runtime} onPress={() => setOpen(true)}>
       <AdminConfigBadge filled={running && runtime?.reachable}>{status}</AdminConfigBadge>
     </Pressable>
     {pending && <ActivityIndicator size={12} color={colors.muted} />}
@@ -109,7 +107,7 @@ export function AdminServiceRuntimeField({ session, name, label, detail, dirty, 
       disabled={testDisabled} onPress={() => { void act('test'); }} />
   </View>}>
     {error && <AdminConfigHint error>{error}</AdminConfigHint>}
-    {anchor && runtime && <SettingsPopover anchor={anchor} minWidth={220} onClose={() => setAnchor(undefined)}>
+    {open && runtime && <SettingsPopover anchor={statusAnchor} minWidth={220} onClose={() => setOpen(false)}>
       <View style={styles.status}>
         <AdminConfigHint>{t('状态', 'Status')} · {status}</AdminConfigHint>
         <AdminConfigHint>{t('连接', 'Connection')} · {runtime.reachable ? t('可达', 'Reachable') : t('不可达', 'Unreachable')}</AdminConfigHint>

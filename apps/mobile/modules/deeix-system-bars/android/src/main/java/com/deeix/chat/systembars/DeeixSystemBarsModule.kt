@@ -14,6 +14,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.facebook.react.uimanager.IllegalViewOperationException
 import com.facebook.react.views.modal.ReactModalHostView
 import expo.modules.kotlin.AppContext
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.viewevent.EventDispatcher
@@ -23,12 +24,35 @@ class DeeixSystemBarsModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("DeeixSystemBars")
 
+    AsyncFunction("measureOverlayAnchor") { anchorTag: Int, overlayTag: Int ->
+      val anchor = attachedView(anchorTag) ?: return@AsyncFunction null
+      val overlay = attachedView(overlayTag) ?: return@AsyncFunction null
+      val anchorLocation = IntArray(2)
+      val overlayLocation = IntArray(2)
+      // The Activity and a React Native Modal have separate Android windows.
+      anchor.getLocationOnScreen(anchorLocation)
+      overlay.getLocationOnScreen(overlayLocation)
+      val density = overlay.resources.displayMetrics.density
+      mapOf(
+        "x" to (anchorLocation[0] - overlayLocation[0]) / density,
+        "y" to (anchorLocation[1] - overlayLocation[1]) / density,
+        "width" to anchor.width / density,
+        "height" to anchor.height / density,
+      )
+    }.runOnQueue(Queues.MAIN)
+
     View(SystemBarsView::class) {
       Events("onKeyboardInsetChange")
       Prop("dark") { view: SystemBarsView, dark: Boolean -> view.updateIconContrast(dark) }
       Prop("barBackground") { view: SystemBarsView, color: Int? -> view.updateBackground(color) }
       Prop("reportKeyboardInset") { view: SystemBarsView, report: Boolean -> view.reportKeyboardInset(report) }
     }
+  }
+
+  private fun attachedView(tag: Int): View? = try {
+    appContext.findView<View>(tag)?.takeIf { it.isAttachedToWindow && it.width > 0 && it.height > 0 }
+  } catch (_: IllegalViewOperationException) {
+    null
   }
 }
 
