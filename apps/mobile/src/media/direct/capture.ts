@@ -16,7 +16,6 @@ const FRAME_MS = 20;
 // Audio recorded before the upstream accepts input, and while the encoder is
 // behind. Bounded so a stalled connection cannot grow without limit.
 const MAX_PENDING_PCM_BYTES = SAMPLE_RATE * 2 * 20;
-const MAX_QUEUED_FRAMES = 24;
 const READY_TIMEOUT_MS = 15_000;
 // Finalization allowance mirrors the upstream pacing: a longer recording needs
 // proportionally longer to drain. 10s base, plus runtime, capped so a stuck
@@ -86,14 +85,12 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   };
 
   let closed = false;
-  let ready = false;
   let disposed = false;
   let cancelled = false;
   let failure: Error | undefined;
   let latestSnapshot = '';
   let transport: DirectTransport;
   const pendingPCM: Uint8Array[] = [];
-  const queue: Uint8Array[] = [];
   let totalFrames = 0;
   let pendingBytes = 0;
   let pumping = false;
@@ -163,18 +160,6 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     clearTimeout(codecTimer!);
     if (abandoned) options.signal.removeEventListener('abort', onAbort);
   }
-  ready = true;
-
-  const enqueue = (frame: Uint8Array) => {
-    if (queue.length >= MAX_QUEUED_FRAMES) {
-      // The encoder is several seconds ahead of the socket; surface it rather
-      // than drop audio silently.
-      failCapture(new Error('设备或网络处理语音过慢，请重新录制'));
-      return;
-    }
-    queue.push(frame);
-  };
-
   const send = (frame: Uint8Array) => {
     transport.push(frame);
     totalFrames++;
@@ -186,21 +171,15 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     if (pumping) return;
     pumping = true;
     try {
-      while (!disposed && (ready || pendingPCM.length)) {
-        const frames = ready ? queue.splice(0, queue.length) : [];
-        for (const frame of frames) {
-          try {
-            send(frame);
-          } catch (cause) {
-            failCapture(cause);
-            return;
-          }
-        }
+      while (!disposed) {
         const pcm = pendingPCM.shift();
         if (!pcm) break;
+        const encoded = await codec.encode(options.sessionID, pcm);
         pendingBytes -= pcm.byteLength;
-        for (const frame of packets(await codec.encode(options.sessionID, pcm))) enqueue(frame);
-        if (disposed) return;
+        for (const frame of packets(encoded)) {
+          if (disposed) return;
+          send(frame);
+        }
       }
     } catch (cause) {
       failCapture(cause);
@@ -217,7 +196,6 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     onAbort();
     transport?.close();
     pendingPCM.length = 0;
-    queue.length = 0;
     options.fail(failure, partial);
   }
 
@@ -295,7 +273,6 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
       clearTimeout(readyTimer);
       transport.close();
       pendingPCM.length = 0;
-      queue.length = 0;
       void codec.close(options.sessionID).catch(() => {});
     },
   };

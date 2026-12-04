@@ -305,6 +305,23 @@ test('a fresh configuration starts the recorder without another capabilities req
   } finally { current.unmount(); }
 });
 
+test('authorized capture can deliver the first buffer and preview before native start resolves', async () => {
+  const mic = Promise.withResolvers();
+  const current = mount({ user: 'first-buffer', policy: network(), micReady: mic.promise });
+  const previews = [];
+  try {
+    await nextTurn();
+    assert.equal(current.start(text => previews.push(text)), true);
+    await nextTurn();
+    current.deliver(audio);
+    assert.ok(current.events.some(event => Array.isArray(event) && event[0] === 'direct:push'));
+    current.direct.onSnapshot('首');
+    assert.deepEqual(previews, ['首']);
+    mic.resolve();
+    assert.equal(await current.finish(), 'direct transcript');
+  } finally { mic.resolve(); current.unmount(); }
+});
+
 test('system policy can replace a network hint while microphone permission is pending', async () => {
   const first = mount({ user: 'switching', policy: relay() });
   await nextTurn();

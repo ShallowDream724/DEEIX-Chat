@@ -209,6 +209,9 @@ func TestUpstreamFailureClosesIdleWebSocket(t *testing.T) {
 		if err := websocket.JSON.Receive(ws, &event); err != nil || event.Type != expected {
 			t.Fatalf("want %s before closing, got %+v: %v", expected, event, err)
 		}
+		if expected == "error" && event.Code != "speech.unavailable" {
+			t.Fatalf("upstream error code changed: %+v", event)
+		}
 	}
 	// The client sends neither audio nor a close frame. Cleanup must interrupt
 	// the blocked server reader itself after delivering the upstream error.
@@ -253,7 +256,7 @@ func TestSlowUpstreamHasBoundedBufferAndExplicitBackpressure(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer ws.Close()
-	_ = ws.SetDeadline(time.Now().Add(3 * time.Second))
+	_ = ws.SetDeadline(time.Now().Add(5 * time.Second))
 	var event domain.Event
 	for i := 0; i < 2; i++ {
 		if e = websocket.JSON.Receive(ws, &event); e != nil {
@@ -296,7 +299,7 @@ func TestStreamQueueRecoversFromTemporaryUpstreamStall(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ws.Close()
-	_ = ws.SetDeadline(time.Now().Add(3 * time.Second))
+	_ = ws.SetDeadline(time.Now().Add(5 * time.Second))
 	var event domain.Event
 	if err = websocket.JSON.Receive(ws, &event); err != nil || event.Type != "ready" {
 		t.Fatal(event, err)
@@ -311,10 +314,10 @@ func TestStreamQueueRecoversFromTemporaryUpstreamStall(t *testing.T) {
 	}
 	// Let the relay reach capacity before the controlled consumer starts.
 	go func() {
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(2 * time.Second)
 		close(resume)
 	}()
-	if err = websocket.JSON.Receive(ws, &event); err != nil || event.Type != "final" || event.Text != "complete audio" {
+	if err = websocket.JSON.Receive(ws, &event); err != nil || event.Type != "final" || !event.Final || event.Text != "complete audio" {
 		t.Fatalf("transient stall lost queued audio: %+v %v", event, err)
 	}
 }

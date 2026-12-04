@@ -271,7 +271,7 @@ type wire struct {
 	kind byte
 }
 
-const streamFrameQueueWait = time.Second
+const streamFrameQueueWait = 3 * time.Second
 
 func (h *Handler) Stream(c *gin.Context) {
 	id := c.Param("id")
@@ -299,10 +299,9 @@ func (h *Handler) Stream(c *gin.Context) {
 	}, Handler: func(ws *websocket.Conn) {
 		defer ws.Close()
 		ws.MaxPayloadBytes = 16 << 10
-		ctx, cancel := context.WithCancel(c.Request.Context())
-		defer cancel()
+		ctx, cancel := context.WithCancelCause(c.Request.Context())
+		defer cancel(nil)
 		frames := make(chan []byte, 32)
-		readerErr := make(chan error, 1)
 		readerDone := make(chan struct{})
 		codec := websocket.Codec{Unmarshal: func(b []byte, t byte, v any) error {
 			p := v.(*wire)
@@ -314,10 +313,10 @@ func (h *Handler) Stream(c *gin.Context) {
 			defer close(readerDone)
 			closed := false
 			defer func() {
+				cancel(nil)
 				if !closed {
 					close(frames)
 				}
-				cancel()
 			}()
 			for {
 				var msg wire
@@ -359,7 +358,7 @@ func (h *Handler) Stream(c *gin.Context) {
 						timer.Stop()
 						return
 					case <-timer.C:
-						readerErr <- domain.ErrBackpressure
+						cancel(domain.ErrBackpressure)
 						return
 					}
 				}
@@ -370,17 +369,15 @@ func (h *Handler) Stream(c *gin.Context) {
 			return websocket.JSON.Send(ws, e)
 		}
 		if err := h.service.Stream(ctx, user, id, frames, emit); err != nil {
-			select {
-			case readErr := <-readerErr:
-				err = readErr
-			default:
+			cancel(nil)
+			if errors.Is(err, context.Canceled) && errors.Is(context.Cause(ctx), domain.ErrBackpressure) {
+				err = domain.ErrBackpressure
 			}
 			description := describe(err)
 			response.RecordError(c, err)
 			_ = emit(domain.Event{Type: "error", SessionID: id, Code: description.Code, Message: description.Message})
 			// Drain a bounded tail before closing. Abruptly closing a socket
 			// with unread client audio can reset TCP and discard the error event.
-			cancel()
 			_ = ws.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 			<-readerDone
 			for i := 0; i < 128; i++ {

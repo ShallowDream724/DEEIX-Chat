@@ -15,7 +15,7 @@ patchedDependencies:
     hash: d827c36fe586ee9bf798279f1a8ccd5351307e57de6b3a9cec04c317436a7f5d
     path: patches/expo@56.0.24.patch
   expo-audio@56.0.13:
-    hash: f5b34edf53c9b7e7f640fd632f245c2547f48308263cf54c942d2e2486e78aa0
+    hash: 730f5941bbcdfa0eb6dc330011048c413a8db44bcd369efdbfce0d4fefd68ba1
     path: patches/expo-audio@56.0.13.patch
   react-native-webview@13.16.1:
     hash: c8833f4800fa994af70cc09ec960ccbb8257db763a9f9d844d940871c5cc7bff
@@ -54,7 +54,7 @@ importers:
         version: 56.0.24(patch_hash=d827c36fe586ee9bf798279f1a8ccd5351307e57de6b3a9cec04c317436a7f5d)(@babel/core@7.29.16)(@expo/dom-webview@56.0.6)(react-dom@19.2.3(react@19.2.3))(react-native-webview@13.16.1(patch_hash=c8833f4800fa994af70cc09ec960ccbb8257db763a9f9d844d940871c5cc7bff)(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@7.0.2)
       expo-audio:
         specifier: ~56.0.13
-        version: 56.0.13(patch_hash=f5b34edf53c9b7e7f640fd632f245c2547f48308263cf54c942d2e2486e78aa0)(expo-asset@56.0.25(expo@56.0.24)(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@7.0.2))(expo@56.0.24)(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+        version: 56.0.13(patch_hash=730f5941bbcdfa0eb6dc330011048c413a8db44bcd369efdbfce0d4fefd68ba1)(expo-asset@56.0.25(expo@56.0.24)(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@7.0.2))(expo@56.0.24)(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
       expo-build-properties:
         specifier: ~56.0.27
         version: 56.0.27(expo@56.0.24)
@@ -9644,7 +9644,7 @@ snapshots:
       - supports-color
       - typescript
 
-  expo-audio@56.0.13(patch_hash=f5b34edf53c9b7e7f640fd632f245c2547f48308263cf54c942d2e2486e78aa0)(expo-asset@56.0.25(expo@56.0.24)(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@7.0.2))(expo@56.0.24)(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3):
+  expo-audio@56.0.13(patch_hash=730f5941bbcdfa0eb6dc330011048c413a8db44bcd369efdbfce0d4fefd68ba1)(expo-asset@56.0.25(expo@56.0.24)(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@7.0.2))(expo@56.0.24)(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3):
     dependencies:
       expo: 56.0.24(patch_hash=d827c36fe586ee9bf798279f1a8ccd5351307e57de6b3a9cec04c317436a7f5d)(@babel/core@7.29.16)(@expo/dom-webview@56.0.6)(react-dom@19.2.3(react@19.2.3))(react-native-webview@13.16.1(patch_hash=c8833f4800fa994af70cc09ec960ccbb8257db763a9f9d844d940871c5cc7bff)(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@7.0.2)
       expo-asset: 56.0.25(expo@56.0.24)(react-native@0.85.3(@babel/core@7.29.16)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@7.0.2)

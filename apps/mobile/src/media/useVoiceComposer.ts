@@ -297,9 +297,11 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
       } else {
         const { input } = route;
         duration = limitDuration(input.max_duration_ms, duration);
-        await startLocal();
+        // After permission is granted, the recorder and recognizer can start
+        // independently. Android can deliver PCM before stream.start() settles.
+        void startLocal().then(() => enforceDuration(attempt, duration));
+        await authorize();
         if (signal.aborted) return;
-        enforceDuration(attempt, duration);
         if (route.kind === 'direct') {
           // A direct attempt gets its own identifier and never touches the
           // DEEIX session API, so nothing about it can reach the relay.
@@ -336,10 +338,11 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
         retire(attempt, false);
         return;
       }
-      clearTimeout(attempt.startupTimer);
       for (const buffer of attempt.bufferedAudio) capture.push?.(buffer);
       attempt.bufferedAudio.length = 0;
+      if (mic) await mic;
       if (signal.aborted) return;
+      clearTimeout(attempt.startupTimer);
       if (route.kind === 'system') markRecording(attempt);
       if (attempt.inputEnd === 'limit') capture.stop?.();
       else enforceDuration(attempt, limitDuration(capture.duration, duration));

@@ -50,6 +50,42 @@ test('PCM with no encoded audio fails locally and never requests a transcript', 
   assert.equal(finalized, false);
 });
 
+test('one native callback releasing 25 encoded frames drains in order without false backpressure', async (t) => {
+  const f = fixture([succeed]);
+  const failures = [];
+  f.options.fail = error => failures.push(error.message);
+  const batch = Uint8Array.from(Array.from({length: 25}, (_, i) => [1, 0, i + 1]).flat());
+  t.mock.method(codec, 'encode', async () => batch.buffer);
+  const capture = await createDirectCapture(f.options);
+  capture.push(pcm(...new Int16Array(25 * 320).fill(1)));
+  try {
+    assert.equal(await capture.finish(), 'final');
+    assert.deepEqual(f.made[0].pushes.map(frame => frame[0]), Array.from({length: 25}, (_, i) => i + 1));
+    assert.deepEqual(failures, []);
+  } finally { capture.dispose(); }
+});
+
+test('a stalled encoder still bounds unprocessed PCM and drops its late completion', async (t) => {
+  const f = fixture([succeed]);
+  const errors = [];
+  f.options.fail = error => errors.push(error.message);
+  const blocked = Promise.withResolvers();
+  t.mock.method(codec, 'encode', () => blocked.promise);
+  const capture = await createDirectCapture(f.options);
+  const second = { data: new Int16Array(16_000).buffer, sampleRate: 16_000, channels: 1 };
+  try {
+    for (let i = 0; i < 20; i++) capture.push(second);
+    assert.deepEqual(errors, []);
+    capture.push(second);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /处理语音过慢/);
+    blocked.resolve(Uint8Array.of(1, 0, 42).buffer);
+    await new Promise(setImmediate);
+    assert.deepEqual(f.made[0].pushes, []);
+    await assert.rejects(capture.finish(), /处理语音过慢/);
+  } finally { blocked.resolve(null); capture.dispose(); }
+});
+
 test('long recordings and existing partial text are not resubmitted after failure', async () => {
   for (const incomplete of [false, true]) {
     const f = await recordingFixture([refuse, succeed]);

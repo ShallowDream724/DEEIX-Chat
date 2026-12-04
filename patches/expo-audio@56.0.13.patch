@@ -1,5 +1,5 @@
 diff --git a/android/src/main/java/expo/modules/audio/AudioStream.kt b/android/src/main/java/expo/modules/audio/AudioStream.kt
-index 8ecdcc126876853204ba8b92ec4ccfaef6faadb0..4561e1ecc1635011080929c1231bc04434ab9d79 100644
+index 8ecdcc126876853204ba8b92ec4ccfaef6faadb0..05058805183adfcc28abd49246e382afd87e88eb 100644
 --- a/android/src/main/java/expo/modules/audio/AudioStream.kt
 +++ b/android/src/main/java/expo/modules/audio/AudioStream.kt
 @@ -1,9 +1,12 @@
@@ -15,7 +15,14 @@ index 8ecdcc126876853204ba8b92ec4ccfaef6faadb0..4561e1ecc1635011080929c1231bc044
  import androidx.annotation.RequiresPermission
  import expo.modules.kotlin.AppContext
  import expo.modules.kotlin.jni.NativeArrayBuffer
-@@ -39,6 +42,7 @@ class AudioStream(
+@@ -19,4 +22,6 @@ import java.nio.ByteOrder
+ internal const val AUDIO_STREAM_BUFFER = "audioStreamBuffer"
+ internal const val AUDIO_STREAM_STATUS = "audioStreamStatus"
+ private const val DEFAULT_BUFFER_DURATION_MS = 100
++private const val STARTUP_BUFFER_DURATION_MS = 20
++private const val STARTUP_BUFFER_COUNT = 10
+ private val FALLBACK_SAMPLE_RATES = intArrayOf(48000, 44100, 16000, 22050, 8000)
+@@ -39,6 +44,7 @@ class AudioStream(
    val id: String = java.util.UUID.randomUUID().toString()
  
    private var audioRecord: AudioRecord? = null
@@ -23,7 +30,7 @@ index 8ecdcc126876853204ba8b92ec4ccfaef6faadb0..4561e1ecc1635011080929c1231bc044
    private var captureJob: Job? = null
    private val coroutineScope = CoroutineScope(Dispatchers.IO)
  
-@@ -58,15 +62,15 @@ class AudioStream(
+@@ -58,15 +64,15 @@ class AudioStream(
      }
  
      val config = resolveAudioConfig()
@@ -48,7 +55,7 @@ index 8ecdcc126876853204ba8b92ec4ccfaef6faadb0..4561e1ecc1635011080929c1231bc044
      }
  
      sampleRate = config.sampleRate
-@@ -84,10 +88,64 @@ class AudioStream(
+@@ -84,10 +90,64 @@ class AudioStream(
      isStreaming = false
      captureJob?.cancel()
      captureJob = null
@@ -116,7 +123,7 @@ index 8ecdcc126876853204ba8b92ec4ccfaef6faadb0..4561e1ecc1635011080929c1231bc044
    }
  
    private fun resolveAudioConfig(): ResolvedAudioConfig {
-@@ -137,9 +195,9 @@ class AudioStream(
+@@ -137,9 +197,9 @@ class AudioStream(
    }
  
    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
@@ -128,7 +135,7 @@ index 8ecdcc126876853204ba8b92ec4ccfaef6faadb0..4561e1ecc1635011080929c1231bc044
        config.sampleRate,
        config.channelConfig,
        config.audioEncoding,
-@@ -155,6 +213,15 @@ class AudioStream(
+@@ -155,15 +215,36 @@ class AudioStream(
        )
      }
  
@@ -144,6 +151,43 @@ index 8ecdcc126876853204ba8b92ec4ccfaef6faadb0..4561e1ecc1635011080929c1231bc044
      return recorder
    }
  
+   private fun startCaptureLoop(recorder: AudioRecord, config: ResolvedAudioConfig) {
+     captureJob = coroutineScope.launch {
+-      val readSizeBytes = config.readSize
+-
++      val bytesPerFrame = config.channelCount * config.bytesPerSample
++      val startupReadSizeBytes = config.sampleRate * STARTUP_BUFFER_DURATION_MS / 1000 * bytesPerFrame
++      val steadyReadSizeBytes = config.readSize / bytesPerFrame * bytesPerFrame
++      // Emit the first ~200 ms promptly, then resume the normal callback cadence.
++      var startupBytesRemaining = startupReadSizeBytes * STARTUP_BUFFER_COUNT
++
+       while (isActive && isStreaming) {
+-        readAndEmit(recorder, readSizeBytes, config.channelCount, config.sampleRate)
++        val readSizeBytes = if (startupBytesRemaining > 0) {
++          minOf(startupReadSizeBytes, startupBytesRemaining)
++        } else {
++          steadyReadSizeBytes
++        }
++        val bytesRead = readAndEmit(recorder, readSizeBytes, config.channelCount, config.sampleRate)
++        if (startupBytesRemaining > 0 && bytesRead > 0) {
++          startupBytesRemaining -= bytesRead
++        }
+       }
+     }
+   }
+@@ -174,10 +255,11 @@ class AudioStream(
+     channels: Int,
+     sampleRate: Int
+-  ) {
++  ): Int {
+     val byteBuffer = ByteBuffer.allocateDirect(readSizeBytes).order(ByteOrder.nativeOrder())
+     val bytesRead = recorder.read(byteBuffer, readSizeBytes, AudioRecord.READ_BLOCKING)
+     if (bytesRead > 0) {
+       byteBuffer.limit(bytesRead)
+       emitBufferEvent(NativeArrayBuffer(byteBuffer), channels, sampleRate)
+     }
++    return bytesRead
+   }
 diff --git a/ios/AudioStream.swift b/ios/AudioStream.swift
 index f938eff05ed5f2f21692fc686e36877b120281fa..3e6c0f91236d0d0091a25901109ea5e5113d3d10 100644
 --- a/ios/AudioStream.swift
