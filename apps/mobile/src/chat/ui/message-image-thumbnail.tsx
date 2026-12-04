@@ -7,6 +7,7 @@ import type { MobileSession } from '../../session/types';
 import type { ChatMessageAttachment } from '../runtime/types';
 import type { PanelAnchor } from './controls';
 import { inlinePictureURI } from './message-attachment-source';
+import { useVisibleMessageResource } from './timeline-visibility';
 import type { ChatTheme } from './theme';
 
 const maxInlineURILength = 8 * 1024 * 1024;
@@ -18,7 +19,8 @@ type ThumbnailProps = {
   style: StyleProp<ViewStyle>; fit?: 'cover' | 'contain';
 };
 
-export function MessageImageThumbnail({ attachment, uri, label, session, colors, enabled, onPress, style, fit = 'cover' }: ThumbnailProps) {
+export function MessageImageThumbnail({ attachment, uri, label, session, colors, enabled: allowed, onPress, style, fit = 'cover' }: ThumbnailProps) {
+  const enabled = useVisibleMessageResource(allowed);
   const frame = useRef<View>(null);
   const input = uri ?? attachment?.fileURL;
   const directURI = input && input.length <= maxInlineURILength && inlinePictureURI.test(input) ? input : undefined;

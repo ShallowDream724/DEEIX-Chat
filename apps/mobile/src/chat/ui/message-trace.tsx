@@ -1,17 +1,21 @@
-import type { ConversationToolCallDetailResponse, MessageProcessTraceResponse } from '@deeix/api-contract';
+import type { ConversationToolCallDetailResponse } from '@deeix/api-contract';
 import {
   toolSearchIconLimit, toolSearchIconSites, toolTraceCallID, toolTraceCategory, toolTraceSearchSites, toolTraceStatus,
   type ToolResultCategory, type ToolSearchSite,
 } from '@deeix/core/chat/tool-result-presentation';
 import { ChevronRight, Code2, FileText, Globe, Image as ImageIcon, Search, Sparkles, Terminal, Wrench } from 'lucide-react-native';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, Animated, Easing, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { ChatDisplay } from '../../settings/display';
 import type { ChatMessage } from '../runtime/types';
 import type { ChatRuntime } from '../runtime/use-chat-runtime';
+import { MessageMarkdown } from './message-markdown';
+import { messageTraceCacheFor } from './message-trace-cache';
 import { buildInlineTraceSteps, type InlineTraceStep } from './message-trace-model';
-import { ToolTraceContent, TraceText, type TraceAssetAccess } from './message-tool-trace-content';
+import { ToolTraceContent, type TraceAssetAccess } from './message-tool-trace-content';
 import type { ChatTheme } from './theme';
+import { TimelinePinContext, messageKey } from './timeline-anchor';
+import { useVisibleMessageResource } from './timeline-visibility';
 
 type ToolStep = Extract<InlineTraceStep, { kind: 'tool' }>;
 type TraceLoaders = Pick<ChatRuntime, 'getMessageTrace' | 'getToolCallDetail'>;
@@ -46,13 +50,47 @@ function SiteIcons({ sites, width, onLoad }: { sites: ToolSearchSite[]; width: n
   </View>;
 }
 
-function TraceDisclosure({ title, status, duration, expanded, change, icon: Icon, children, adornment, colors }: {
-  title: string; status?: string; duration?: string; expanded: boolean; change?: () => void;
+function useDisclosureMotion(expanded: boolean) {
+  const [phase, setPhase] = useState<'open' | 'opening' | 'closed' | 'closing'>(expanded ? 'open' : 'closed');
+  const [height, setHeight] = useState(0);
+  const [progress] = useState(() => new Animated.Value(expanded ? 1 : 0));
+  if (expanded && (phase === 'closed' || phase === 'closing')) setPhase('opening');
+  if (!expanded && (phase === 'open' || phase === 'opening')) setPhase('closing');
+  const measured = height > 0;
+  useLayoutEffect(() => {
+    if (phase !== 'closing' && !(phase === 'opening' && measured)) return;
+    const opening = phase === 'opening';
+    const motion = Animated.timing(progress, { toValue: opening ? 1 : 0, duration: 350,
+      easing: Easing.bezier(0.42, 0, 0.58, 1), useNativeDriver: false, isInteraction: false });
+    motion.start(({ finished }) => {
+      if (!finished) return;
+      setPhase(opening ? 'open' : 'closed');
+      if (!opening) setHeight(0);
+    });
+    return () => motion.stop();
+  }, [phase, measured, progress]);
+  const animatedHeight = useMemo(() => Animated.multiply(progress, height), [progress, height]);
+  return { phase, height, setHeight, animatedHeight };
+}
+
+function TraceDisclosure({ anchorKey, title, status, duration, expanded, change, icon: Icon, children, adornment, colors }: {
+  anchorKey: string; title: string; status?: string; duration?: string; expanded: boolean; change?: () => void;
   icon: typeof Wrench; adornment?: ReactNode; children?: ReactNode; colors: ChatTheme;
 }) {
+  const hold = useContext(TimelinePinContext);
+  const { phase, height, setHeight, animatedHeight } = useDisclosureMotion(expanded);
+  const finish = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => {
+    if (phase === 'closed') {
+      finish.current?.();
+      finish.current = undefined;
+    }
+  }, [phase]);
+  const natural = phase === 'open';
   return <View style={styles.step}>
-    <Pressable accessibilityRole={change ? 'button' : undefined} accessibilityState={change ? { expanded } : undefined} onPress={change}
-      disabled={!change} style={({ pressed }) => [styles.trigger, pressed && { backgroundColor: colors.bubble }]}>
+    <Pressable accessibilityRole={change ? 'button' : undefined} accessibilityState={change ? { expanded } : undefined}
+      onPress={change && (() => { finish.current = hold?.(anchorKey, expanded ? height : 0); change(); })}
+      disabled={!change} hitSlop={{ top: 6, bottom: 6, right: 12 }} style={({ pressed }) => [styles.trigger, pressed && styles.pressed]}>
       <Icon size={14} strokeWidth={1.75} color={status === '失败' ? colors.danger : colors.muted} />
       <Text numberOfLines={1} style={[styles.title, { color: status === '失败' ? colors.danger : colors.muted }]}>{title}</Text>
       {adornment}
@@ -60,7 +98,13 @@ function TraceDisclosure({ title, status, duration, expanded, change, icon: Icon
       {Boolean(duration) && <Text numberOfLines={1} style={[styles.meta, { color: colors.muted }]}>{duration}</Text>}
       {change && <ChevronRight size={13} color={colors.muted} style={{ transform: [{ rotate: expanded ? '90deg' : '0deg' }] }} />}
     </Pressable>
-    {expanded && <View style={styles.content}>{children}</View>}
+    {phase !== 'closed' && <Animated.View style={!natural && { overflow: 'hidden', height: animatedHeight }}
+      pointerEvents={expanded ? 'auto' : 'none'} accessibilityElementsHidden={!expanded}
+      importantForAccessibility={expanded ? 'auto' : 'no-hide-descendants'}>
+      <View style={[styles.content, !natural && styles.measureContent]} onLayout={event => setHeight(event.nativeEvent.layout.height)}>
+        {children}
+      </View>
+    </Animated.View>}
   </View>;
 }
 
@@ -123,7 +167,7 @@ function ToolRow({ step, message, display, colors, width, temporary, load, onIma
   const statusText = status === 'failed' ? '失败' : status === 'incomplete' ? '结果不完整' : category === 'generic' && active ? '进行中' : '';
   const sites = useMemo(() => category === 'web_search' ? toolSearchIconSites(toolTraceSearchSites(call), discoveredSites) : [], [call, category, discoveredSites]);
   const runID = temporary || message.streaming ? '' : call.detail_run_id?.trim() || message.runID || '';
-  return <TraceDisclosure title={title} status={statusText} duration={formatDuration(call.latency_ms)} colors={colors} icon={icons[category]}
+  return <TraceDisclosure anchorKey={messageKey(message)} title={title} status={statusText} duration={formatDuration(call.latency_ms)} colors={colors} icon={icons[category]}
     expanded={open} change={() => setOpenOverride(!open)} adornment={sites.length > 0 ? <SiteIcons sites={sites} width={width}
       onLoad={(url) => setReadyIcons((current) => current.includes(url) ? current : [...current, url])} /> : undefined}>
     <ToolDetail key={runID} step={step} category={category} runID={runID} colors={colors} load={load} onImage={onImage}
@@ -131,20 +175,21 @@ function ToolRow({ step, message, display, colors, width, temporary, load, onIma
   </TraceDisclosure>;
 }
 
-function TextRow({ step, message, display, colors, request, pending, failed }: {
-  step: Exclude<InlineTraceStep, { kind: 'tool' }>; message: ChatMessage; display: ChatDisplay; colors: ChatTheme;
+function TextRow({ step, message, display, colors, origin, request, pending, failed }: {
+  step: Exclude<InlineTraceStep, { kind: 'tool' }>; message: ChatMessage; display: ChatDisplay; colors: ChatTheme; origin: string;
   request?: () => void; pending?: boolean; failed?: boolean;
 }) {
   const [openOverride, setOpenOverride] = useState<boolean>();
   const thinking = step.kind === 'think';
   const active = thinking && message.streaming && toolTraceStatus(step.block.status) !== 'done';
   const open = openOverride ?? (active && display.expandThinking);
-  return <TraceDisclosure title={thinking ? active ? '正在思考' : '已思考' : step.block.title || '处理过程'}
+  return <TraceDisclosure anchorKey={messageKey(message)} title={thinking ? active ? '正在思考' : '已思考' : step.block.title || '处理过程'}
     icon={thinking ? Sparkles : FileText} colors={colors} expanded={open} change={() => {
       if (!open && request && !pending && !failed) request();
       setOpenOverride(!open);
     }}>
-    <TraceText value={step.text} colors={colors} />
+    <MessageMarkdown content={step.text} variant="thinking" streaming={message.streaming} plain={!display.markdown} colors={colors} origin={origin}
+      fontDelta={display.fontDelta} fontFamily={display.fontFamily} fontWeight={display.fontWeight} />
     {request && (pending || failed) && <DetailStatus failed={Boolean(failed)} retry={request} colors={colors} />}
   </TraceDisclosure>;
 }
@@ -153,41 +198,57 @@ export function MessageTrace({ message, display, colors, temporary, loaders, onI
   message: ChatMessage; display: ChatDisplay; colors: ChatTheme; temporary: boolean; loaders: TraceLoaders;
   onImage: (url: string, name: string) => void; assetAccess: TraceAssetAccess;
 }) {
+  const { getMessageTrace, getToolCallDetail } = loaders;
+  const traceCache = messageTraceCacheFor(getMessageTrace);
   const [width, setWidth] = useState(0);
-  const [trace, setTrace] = useState<MessageProcessTraceResponse>();
+  const [trace, setTrace] = useState(() => traceCache.read(message.publicID));
   const [attempt, setAttempt] = useState(0);
+  const [requested, setRequested] = useState(false);
   const [failed, setFailed] = useState(false);
   const steps = useMemo(() => buildInlineTraceSteps(trace ?? message.processTrace, message.reasoningText, display.showTrace),
     [trace, message.processTrace, message.reasoningText, display.showTrace]);
   const needsTrace = Boolean(!trace && message.processTrace?.detailOmitted && !temporary && !message.streaming && message.publicID);
-  const { getMessageTrace, getToolCallDetail } = loaders;
+  const visibleForPrefetch = useVisibleMessageResource(needsTrace && !requested && assetAccess.previewEnabled);
+  if (visibleForPrefetch) setRequested(true);
+  const loading = requested || attempt > 0;
   useEffect(() => {
-    if (!attempt || !needsTrace) return;
+    if (!loading || !needsTrace) return;
+    // A reply may already be mounted outside the viewport when another row caches its trace.
+    const cached = traceCache.read(message.publicID);
+    if (cached) {
+      setTrace(cached);
+      return;
+    }
     const controller = new AbortController();
     setFailed(false);
     void getMessageTrace(message.publicID, controller.signal).then((value) => {
       if (!controller.signal.aborted) {
-        if (value.processTrace) setTrace(value.processTrace);
-        else setFailed(true);
+        if (value.processTrace) {
+          traceCache.remember(message.publicID, value.processTrace);
+          setTrace(value.processTrace);
+        } else setFailed(true);
       }
     }, () => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [attempt, needsTrace, getMessageTrace, message.publicID]);
+  }, [attempt, loading, needsTrace, getMessageTrace, message.publicID, traceCache]);
   if (!steps.length) return null;
   return <View style={styles.timeline} onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}>
     {steps.map((step) => step.kind === 'tool'
       ? <ToolRow key={step.key} step={step} message={message} display={display} colors={colors} temporary={temporary} width={width} load={getToolCallDetail} onImage={onImage} assetAccess={assetAccess} />
-      : <TextRow key={step.key} step={step} message={message} display={display} colors={colors}
-        request={needsTrace ? () => setAttempt((value) => value + 1) : undefined} pending={attempt > 0 && !failed} failed={failed} />)}
+      : <TextRow key={step.key} step={step} message={message} display={display} colors={colors} origin={assetAccess.session.origin}
+        request={needsTrace ? () => setAttempt((value) => value + 1) : undefined} pending={loading && !failed} failed={failed} />)}
   </View>;
 }
 
 const styles = StyleSheet.create({
-  timeline: { alignSelf: 'stretch', gap: 2 }, step: { alignSelf: 'stretch' },
-  trigger: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 31, borderRadius: 6, paddingRight: 2 },
+  timeline: { alignSelf: 'stretch', gap: 2, marginBottom: 6 }, step: { alignSelf: 'stretch' },
+  // The disclosure reads as inline text, so it hugs its label and fades on press instead of highlighting the row.
+  trigger: { alignSelf: 'flex-start', maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 31, paddingRight: 2 },
+  pressed: { opacity: 0.55 },
   title: { flexShrink: 1, minWidth: 0, fontSize: 13, fontWeight: '500', lineHeight: 19 },
   meta: { fontSize: 11, lineHeight: 16, fontVariant: ['tabular-nums'] },
-  content: { paddingLeft: 21, paddingBottom: 5, gap: 6 },
+  content: { paddingLeft: 21, paddingBottom: 8, gap: 6 },
+  measureContent: { position: 'absolute', top: 0, left: 0, right: 0 },
   siteIcons: { flexDirection: 'row', alignItems: 'center', gap: 3 }, siteIcon: { width: 15, height: 15, borderRadius: 3 },
   pendingIcon: { position: 'absolute', opacity: 0 }, detailStatus: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 25 },
 });
