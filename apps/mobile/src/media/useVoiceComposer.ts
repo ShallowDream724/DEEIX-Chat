@@ -1,15 +1,16 @@
 import { requestRecordingPermissionsAsync, useAudioStream, type AudioStreamBuffer } from 'expo-audio';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Animated, AppState, Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { createReadStore, sessionReadStore } from '../session/session-read-cache';
 import type { MobileSession } from '../session/types';
 import { releaseWarmedDirect } from './android-direct-capture';
-import { pcmSpeechLevel } from './pcm';
+import { pcmVoiceFrames } from './pcm';
 import type { VoiceCapture } from './speech-capture';
 import { createSpeechInputHint } from './speech-input-hint';
 import { openNetworkRecording, selectSpeechInput, usesLocalMicrophone } from './speech-input-route';
 import { limitDuration, speechError, SpeechRequestError, speechRequest, type SpeechCapabilities, type SpeechConnection } from './speech-service';
 import { createSystemRecognition } from './system-recognition';
+import { createVoiceMeter } from './voice-meter';
 
 export type VoiceStatus = 'idle' | 'preparing' | 'recording' | 'transcribing';
 type InputEnd = 'limit' | 'end';
@@ -20,7 +21,6 @@ type Attempt = {
   capture?: VoiceCapture;
   timer?: ReturnType<typeof setTimeout>;
   startupTimer?: ReturnType<typeof setTimeout>;
-  lastLevel?: number;
   inputEnd?: InputEnd;
   recordingAt?: number;
   onRecordingStarted?: () => void;
@@ -47,7 +47,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
   const [error, setError] = useState<string | null>(null);
   const [inputEnd, setInputEnd] = useState<InputEnd | null>(null);
   const [snapshot, setSnapshot] = useState('');
-  const [level] = useState(() => new Animated.Value(0));
+  const [meter] = useState(createVoiceMeter);
   const current = useRef<Attempt | null>(null);
   const micOwner = useRef<Attempt | null>(null);
   const sessionID = session?.sessionID;
@@ -62,13 +62,8 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
       : createReadStore(read, CAPABILITIES_READ_OPTIONS);
   }, [origin, request, accountScope, session, sessionID]);
   const onCaptureError = useRef<(attempt: Attempt, cause: unknown) => void>(() => {});
-  const reportLevel = useCallback((attempt: Attempt, value: number) => {
-    if (current.current !== attempt || attempt.phase !== 'recording' || attempt.inputEnd) return;
-    const previous = attempt.lastLevel ?? 0;
-    if (value === previous) return;
-    attempt.lastLevel = value;
-    Animated.timing(level, { toValue: value, duration: value > previous ? 45 : 90, useNativeDriver: true, isInteraction: false }).start();
-  }, [level]);
+  const metering = useCallback((attempt: Attempt) =>
+    current.current === attempt && attempt.phase === 'recording' && !attempt.inputEnd, []);
   const markRecording = useCallback((attempt: Attempt) => {
     if (attempt.phase !== 'preparing') return;
     attempt.recordingAt = performance.now();
@@ -93,7 +88,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
           if (attempt.bufferedBytes > MAX_STARTUP_PCM_BYTES) throw new Error('连接语音服务超时，请重试');
           attempt.bufferedAudio.push(buffer);
         }
-        if (attempt.phase === 'recording' && !attempt.inputEnd) reportLevel(attempt, pcmSpeechLevel(buffer));
+        if (metering(attempt)) meter.push(pcmVoiceFrames(buffer));
       } catch (cause) {
         onCaptureError.current(attempt, cause);
       }
@@ -128,12 +123,12 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     } finally {
       attempt.capture = undefined;
     }
-    level.setValue(0);
+    meter.reset();
     setInputEnd(null);
     setError(message);
     setStatus('idle');
     setSnapshot('');
-  }, [level, stopMicrophone]);
+  }, [meter, stopMicrophone]);
 
   const fail = useCallback((attempt: Attempt, cause: unknown) => {
     endAttempt(attempt, 'abort', cause instanceof Error ? cause.message : '录音失败，请重试');
@@ -150,7 +145,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     if (current.current !== attempt || attempt.phase !== 'recording' || attempt.inputEnd) return;
     attempt.inputEnd = reason;
     clearTimeout(attempt.timer);
-    level.setValue(0);
+    meter.reset();
     setInputEnd(reason);
     if (reason !== 'limit') return;
     stopMicrophone(attempt);
@@ -159,7 +154,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     } catch (cause) {
       fail(attempt, cause);
     }
-  }, [fail, level, stopMicrophone]);
+  }, [fail, meter, stopMicrophone]);
 
   const enforceDuration = useCallback((attempt: Attempt, duration: number) => {
     if (current.current !== attempt || attempt.phase !== 'recording' || attempt.inputEnd || attempt.recordingAt === undefined) return;
@@ -198,7 +193,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     setError(null);
     setInputEnd(null);
     setSnapshot('');
-    level.setValue(0);
+    meter.reset();
     setStatus('preparing');
     attempt.startupTimer = setTimeout(() => fail(attempt, new Error('启动语音输入超时')), STARTUP_TIMEOUT);
 
@@ -259,7 +254,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
         if (micOwner.current === attempt || attempt.recordingAt !== undefined) throw new Error(speechError('speech.input_provider_changed'));
         if (permission) await permission;
         if (signal.aborted) return;
-        capture = await createSystemRecognition(duration, signal, reportError, (value) => reportLevel(attempt, value), reportSnapshot, () => {
+        capture = await createSystemRecognition(duration, signal, reportError, (value) => { if (metering(attempt)) meter.pushLevel(value); }, reportSnapshot, () => {
           if (current.current !== attempt) return;
           // The recognizer may start and end before its capture is ready to return.
           markRecording(attempt);
@@ -316,7 +311,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
       return undefined;
     });
     return true;
-  }, [enabled, enforceDuration, fail, hint, level, markRecording, origin, rememberInput, reportLevel, request, routing, startMicrophone, stopInput, userID]);
+  }, [enabled, enforceDuration, fail, hint, meter, markRecording, origin, rememberInput, metering, request, routing, startMicrophone, stopInput, userID]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -347,7 +342,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     attempt.phase = 'transcribing';
     clearTimeout(attempt.timer);
     stopMicrophone(attempt);
-    level.setValue(0);
+    meter.reset();
     setInputEnd(null);
     setStatus('transcribing');
     attempt.timer = setTimeout(() => fail(attempt, new Error('等待语音转写超时')), 120000);
@@ -372,7 +367,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     });
     attempt.work = Promise.race([transcribe(), cancelled]).finally(() => signal.removeEventListener('abort', onAbort));
     return attempt.work;
-  }, [cancel, endAttempt, fail, level, stopMicrophone]);
+  }, [cancel, endAttempt, fail, meter, stopMicrophone]);
 
   useLayoutEffect(() => {
     const releaseWarmConnection = () => {
@@ -393,5 +388,5 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     };
   }, [accountScope, cancel, enabled, origin, sessionID, userID]);
 
-  return { prepare, start, finish, cancel, status, error, atLimit: inputEnd === 'limit', inputEnded: inputEnd !== null, level, snapshot };
+  return { prepare, start, finish, cancel, status, error, atLimit: inputEnd === 'limit', inputEnded: inputEnd !== null, meter, snapshot };
 }

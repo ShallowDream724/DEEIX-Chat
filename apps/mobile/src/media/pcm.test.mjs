@@ -7,7 +7,7 @@ const { outputFiles: [bundle] } = await build({
   entryPoints: [fileURLToPath(new URL('./pcm.ts', import.meta.url))],
   format: 'esm', platform: 'node', write: false,
 });
-const { pcmSpeechLevel, resampleToMono16k } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
+const { pcmVoiceFrames, resampleToMono16k } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
 
 test('16 kHz mono preserves all 512 samples in an owned buffer', () => {
   const samples = Int16Array.from({ length: 512 }, (_, index) => index * 113 - 30000);
@@ -54,13 +54,15 @@ test('44.1 kHz stereo downmix retains unfinished sample groups between callbacks
   assert.deepEqual(Buffer.concat(chunks), Buffer.from(expected.buffer));
 });
 
-function speechLevel(db, duration = 100, activeDuration = duration) {
-  const sampleRate = 16000;
+function tone(db, { duration = 100, activeDuration = duration, frequency = 200, sampleRate = 16000 } = {}) {
   const amplitude = Math.SQRT2 * 32768 * 10 ** (db / 20);
-  const samples = Int16Array.from({ length: duration * 16 }, (_, index) =>
-    index < activeDuration * 16 ? Math.round(amplitude * Math.sin(2 * Math.PI * 200 * index / sampleRate)) : 0);
-  return pcmSpeechLevel({ data: samples.buffer, channels: 1, sampleRate, timestamp: 0 });
+  const samples = Int16Array.from({ length: duration * sampleRate / 1000 }, (_, index) =>
+    index < activeDuration * sampleRate / 1000 ? Math.round(amplitude * Math.sin(2 * Math.PI * frequency * index / sampleRate)) : 0);
+  return pcmVoiceFrames({ data: samples.buffer, channels: 1, sampleRate, timestamp: 0 });
 }
+
+const speechLevel = (db, duration, activeDuration) =>
+  Math.max(...tone(db, { duration, activeDuration }).frames.flatMap((frame) => Array.from(frame)));
 
 test('the PCM meter separates the noise floor and soft speech while leaving room above loud speech', () => {
   assert.equal(speechLevel(-Infinity), 0);
@@ -76,4 +78,16 @@ test('a short syllable remains visible when the rest of the microphone buffer is
   const sustained = speechLevel(-35);
   assert.ok(sustained - speechLevel(-35, 100, 20) < 0.05);
   assert.ok(Math.abs(sustained - speechLevel(-35, 20)) < 0.01);
+});
+
+test('a buffer becomes 25 ms frames whose loudest band follows pitch', () => {
+  const low = tone(-30);
+  assert.equal(low.frames.length, 4);
+  assert.equal(low.frameMs, 25);
+  const peak = (frame) => frame.indexOf(Math.max(...frame));
+  assert.equal(peak(low.frames[1]), 1);
+  assert.equal(peak(tone(-30, { frequency: 1300 }).frames[1]), 4);
+  const stereo = tone(-30, { frequency: 700, sampleRate: 48000 });
+  assert.equal(stereo.frames.length, 4);
+  assert.equal(peak(stereo.frames[2]), 3);
 });

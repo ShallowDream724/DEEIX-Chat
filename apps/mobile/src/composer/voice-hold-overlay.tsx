@@ -1,8 +1,10 @@
 import { Pencil, X } from "lucide-react-native";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AccessibilityInfo, Animated, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AccessibilityInfo, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from "react-native-svg";
+import type { VoiceMeter } from "../media/voice-meter";
 import type { ComposerPalette } from "./composer-theme";
+import { LiveVoiceWave } from "./voice-wave";
 
 export type VoiceHoldAction = "send" | "cancel" | "edit";
 
@@ -135,12 +137,11 @@ export function VoiceSurface({ label, color, disabled, held, handlesTouch, acces
   );
 }
 
-const barGroups = [8, 8, 10, 8, 8];
-const bars = Array.from({ length: 42 }, (_, index) => {
-  const envelope = Math.sin(Math.PI * index / 41) ** 0.7;
-  const variation = 0.5 + 0.5 * Math.sin(index * 2.17) ** 2;
-  return { height: 4 + envelope * variation * 28, opacity: 0.3 + 0.7 * envelope };
-});
+const holdWaveStops = [
+  { offset: "0%", color: "#fff", opacity: 0.3 },
+  { offset: "50%", color: "#fff" },
+  { offset: "100%", color: "#fff", opacity: 0.3 },
+];
 
 const holdHints = [
   { action: "cancel", label: "左滑取消", Icon: X },
@@ -159,9 +160,9 @@ export function voiceHoldTint(action: VoiceHoldAction, palette: ComposerPalette)
   return palette.dark ? "#76baff" : "#1665cb";
 }
 
-export function VoiceHoldOverlay({ action, tint, label, palette, holding, live, level, transcript }: {
+export function VoiceHoldOverlay({ action, tint, label, palette, holding, live, meter, transcript }: {
   action: VoiceHoldAction; tint: string; label: string; palette: ComposerPalette; holding: boolean; live: boolean;
-  level: Animated.Value; transcript?: string;
+  meter: VoiceMeter; transcript?: string;
 }) {
   const [reduceMotion, setReduceMotion] = useState(true);
   useEffect(() => {
@@ -170,9 +171,6 @@ export function VoiceHoldOverlay({ action, tint, label, palette, holding, live, 
     const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduceMotion);
     return () => { current = false; subscription.remove(); };
   }, []);
-  const barScales = useMemo(() => holding && live && !reduceMotion ? barGroups.map((_, group) => level.interpolate({
-    inputRange: [0, 1], outputRange: [0.22, 1 - Math.abs(group - 2) * 0.10], extrapolate: "clamp",
-  })) : null, [holding, level, live, reduceMotion]);
   const center = glowCenter[action][palette.dark ? "dark" : "light"];
   return (
     <View pointerEvents="none" style={[styles.overlay, holding && styles.raised]}>
@@ -211,15 +209,8 @@ export function VoiceHoldOverlay({ action, tint, label, palette, holding, live, 
               <Rect width="100%" height="100%" fill="url(#voice-hold-center)" />
             </Svg>
           </View>
-          <View style={styles.bars}>
-            {barGroups.map((length, group) => {
-              const start = barGroups.slice(0, group).reduce((sum, count) => sum + count, 0);
-              const scaleY = barScales?.[group] ?? 0.36;
-              return <Animated.View key={group} style={[styles.barGroup, { flex: length, transform: [{ scaleY }] }]}>
-                {bars.slice(start, start + length).map((bar, index) => <View key={index} style={[styles.bar, bar]} />)}
-              </Animated.View>;
-            })}
-          </View>
+          <LiveVoiceWave id="voice-hold-wave" meter={holding && live && !reduceMotion ? meter : undefined}
+            spacing={6.5} height={34} strokeWidth={2} stops={holdWaveStops} style={styles.wave} />
         </View>
       ) : null}
       <View style={[styles.feedback, !holding && styles.processingFeedback]}>
@@ -268,7 +259,5 @@ const styles = StyleSheet.create({
   preview: { maxWidth: "100%", borderRadius: 7, paddingHorizontal: 9, paddingVertical: 5 },
   transcript: { fontSize: 15 },
   prompt: { fontSize: 14, fontWeight: "600", textAlign: "center" },
-  bars: { position: "absolute", bottom: 23, alignSelf: "center", width: "69%", height: 34, flexDirection: "row", alignItems: "center" },
-  barGroup: { flexDirection: "row", alignItems: "center", justifyContent: "space-around", height: "100%" },
-  bar: { width: 2, borderRadius: 1, backgroundColor: "#fff" },
+  wave: { position: "absolute", bottom: 23, alignSelf: "center", width: "69%" },
 });

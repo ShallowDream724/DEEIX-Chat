@@ -777,15 +777,23 @@ export function ChatComposer({
         fileIDs: [...saved.keys()],
         keepDraft: Boolean(voiceCurrent || pictureCurrent),
       };
-      const accepted = await onSend(input);
-      if (!isCurrent() || voiceCurrent || pictureCurrent) return accepted !== false;
-      if (accepted === false && restoreDraftOnFailure) return false;
-      if (!valueRef.current || (valueRef.current === originalDraft && originalDraft.trim() === draft.trim())) {
+      // A send resolves only when the reply finishes, so clear the composer as soon as the message
+      // leaves and put it back if the run fails.
+      const typed = !voiceCurrent && !pictureCurrent;
+      const cleared = typed && valueRef.current === originalDraft && originalDraft.trim() === draft.trim();
+      if (cleared) {
         setDraft("", 0, false);
         onExpandedChange?.(false);
       }
+      if (typed) updateAttachments((current) => current.filter((entry) => !included.has(entry.key)));
+      const accepted = await onSend(input);
+      if (!isCurrent() || !typed) return accepted !== false;
+      if (accepted === false && restoreDraftOnFailure) {
+        if (cleared && !valueRef.current) setDraft(originalDraft, originalDraft.length, false);
+        updateAttachments((current) => [...outgoing.filter((entry) => included.has(entry.key) && !current.some((item) => item.key === entry.key)), ...current]);
+        return false;
+      }
       for (const key of included) completedUploads.current.delete(key);
-      updateAttachments((current) => current.filter((entry) => !included.has(entry.key)));
       setCommandTab("all");
       closeCommands();
       return accepted !== false;
@@ -858,18 +866,21 @@ export function ChatComposer({
   const showVoiceHold = voice.status === "recording" && voiceHeld;
   const showHoldPreview = speech.mode === "hold" && (showVoiceHold || voice.status === "transcribing");
   const ExpandIcon = expanded ? Minimize2 : Maximize2;
+  // In a multi-line draft the expand control sits on the first text line and the send button keeps
+  // equal right and bottom insets, so both stay anchored to the text instead of floating in the column.
+  const multilineDraft = draftTools && !expanded && contentHeight > minimumHeight;
   const expandButton = showExpand && <Pressable accessibilityRole="button" accessibilityLabel={expanded ? "收起输入框" : "展开输入框"}
-    accessibilityState={{ expanded }} onPress={() => { closeCommands(); setModelPanel(null); setAttachmentTray(false); onExpandedChange?.(!expanded); }}
+    accessibilityState={{ expanded }} hitSlop={expanded ? undefined : { top: 10, bottom: 10 }} onPress={() => { closeCommands(); setModelPanel(null); setAttachmentTray(false); onExpandedChange?.(!expanded); }}
     style={({ pressed }) => [styles.expandButton, expanded && styles.collapseButton, pressed && styles.pressed]}>
     <ExpandIcon size={expanded ? 20 : 17} strokeWidth={1.9} color={palette.quiet} />
   </Pressable>;
   let inputAction: ReactNode;
   if (busy && onStop) {
-    inputAction = <ComposerIcon label="停止生成" onPress={onStop} primary={palette}><Square size={14} fill={palette.inverse} color={palette.inverse} /></ComposerIcon>;
+    inputAction = <ComposerIcon label="停止生成" onPress={onStop} primary={palette} tight={multilineDraft}><Square size={14} fill={palette.inverse} color={palette.inverse} /></ComposerIcon>;
   } else if (submitting || blockingTranscription) {
     inputAction = <View accessibilityLabel={submitting ? "正在发送" : "正在转写"} style={styles.icon}><ActivityIndicator color={palette.active} /></View>;
   } else if (draftTools || (canSend && !voiceMode)) {
-    inputAction = <ComposerIcon label="发送" disabled={!canSend || disabled || busy || voiceActive} onPress={() => void send()} primary={palette} pill>
+    inputAction = <ComposerIcon label="发送" disabled={!canSend || disabled || busy || voiceActive} onPress={() => void send()} primary={palette} pill tight={multilineDraft}>
       <ArrowUp size={20} strokeWidth={2.25} color={palette.inverse} />
     </ComposerIcon>;
   } else {
@@ -889,7 +900,7 @@ export function ChatComposer({
         showDraftTools={draftTools} onPhotoQuestion={() => openCamera("problem")} onOpenAttachments={toggleAttachments}
         draftToolsDisabled={disabled || submitting || voiceActive} attachmentTrayExpanded={attachmentTray}
         dictation={voiceEnabled && (value.length > 0 || dictating) ? {
-          active: dictating, listening: voice.status === "recording", level: voice.level,
+          active: dictating, listening: voice.status === "recording", meter: voice.meter,
           finishing: speech.finishingDictation && voice.status === "transcribing",
           disabled: !dictating && (voiceActive || voiceDisabled),
           onPrepare: voice.prepare,
@@ -931,8 +942,7 @@ export function ChatComposer({
             })}
           </ScrollView>
         ) : null}
-        <View style={[styles.inputRow, draftTools && styles.draftRow,
-          draftTools && !expanded && contentHeight > minimumHeight && styles.multilineRow, expanded && styles.expandedRow]}>
+        <View style={[styles.inputRow, draftTools && styles.draftRow, multilineDraft && styles.multilineRow, expanded && styles.expandedRow]}>
           {!draftTools && <ComposerIcon label="相机" disabled={disabled || submitting || voiceActive} onPress={() => openCamera("camera")}>
             <InputGlyph kind="camera" color={palette.ink} />
           </ComposerIcon>}
@@ -990,7 +1000,7 @@ export function ChatComposer({
       ) : null}
       {notice ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{notice}</Text> : null}
       {showHoldPreview && speech.attempt ? <HoldFeedback segment={speech.attempt.id} tint={voiceTint} label={voicePrompt} palette={palette}
-        action={speech.action} holding={showVoiceHold} live={!voice.inputEnded} level={voice.level}
+        action={speech.action} holding={showVoiceHold} live={!voice.inputEnded} meter={voice.meter}
         transcript={speech.attempt.lastSnapshot} /> : null}
       {cameraMode ? <CameraComposer visible mode={cameraMode} onClose={() => setCameraMode(undefined)} options={cameraOptions} onSubmit={(files, mode, details) => {
         if (currentExtras.current.scopeKey !== scopeKey) return;
@@ -1013,12 +1023,12 @@ function HoldFeedback({ segment, transcript, ...overlay }: Parameters<typeof Voi
   return <VoiceHoldOverlay {...overlay} transcript={preview} />;
 }
 
-function ComposerIcon({ label, onPress, children, disabled, pill, primary }: {
-  label: string; onPress: () => void; children: ReactNode; disabled?: boolean; pill?: boolean; primary?: Palette;
+function ComposerIcon({ label, onPress, children, disabled, pill, primary, tight }: {
+  label: string; onPress: () => void; children: ReactNode; disabled?: boolean; pill?: boolean; primary?: Palette; tight?: boolean;
 }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled}
-      onPress={onPress} style={({ pressed }) => [styles.icon, pill && styles.sendTarget, disabled && styles.disabled, pressed && styles.pressed]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} hitSlop={tight ? 4 : undefined}
+      onPress={onPress} style={({ pressed }) => [styles.icon, pill && styles.sendTarget, tight && styles.tightTarget, disabled && styles.disabled, pressed && styles.pressed]}>
       {primary ? <View style={[styles.primaryIcon, pill && styles.sendPill, { backgroundColor: primary.ink }]}>{children}</View> : children}
     </Pressable>
   );
@@ -1048,10 +1058,11 @@ const styles = StyleSheet.create({
   collapseButton: { height: 44 },
   draftActions: { width: 46, flexShrink: 0, alignSelf: "stretch" },
   actionColumn: { ...StyleSheet.absoluteFill, alignItems: "flex-end", justifyContent: "flex-end" },
-  expandButton: { width: 44, height: 40, flexShrink: 1, marginBottom: "auto", alignItems: "center", justifyContent: "center" },
+  expandButton: { width: 44, height: 22, flexShrink: 1, marginBottom: "auto", alignItems: "center", justifyContent: "center" },
   icon: { width: inputIconWidth, height: inputTapHeight, alignItems: "center", justifyContent: "center", flexShrink: 0 },
   primaryIcon: { width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center" },
   sendTarget: { width: 46, flexShrink: 1 },
+  tightTarget: { height: 36 },
   sendPill: { width: 40, height: 28 },
   disabled: { opacity: 0.4 },
   pressed: { opacity: 0.62 },
