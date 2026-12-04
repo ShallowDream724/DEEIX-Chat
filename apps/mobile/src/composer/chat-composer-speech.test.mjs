@@ -768,6 +768,21 @@ test('the send button can send the visible draft while its final result is pendi
   assert.deepEqual(chat.writes, ['原稿\n可以发送', '']);
 });
 
+test('keyboard send immediately submits the visible draft after tapping the waveform to stop', async (t) => {
+  const chat = await mount(t, { draft: '原稿' });
+  await chat.nativeFocus();
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await act(async () => recording.snapshot('现在发送'));
+  await chat.press('正在倾听，点此结束');
+  await act(async () => chat.find(({ onKeyboardSubmit }) => Boolean(onKeyboardSubmit)).props.onKeyboardSubmit({
+    nativeEvent: { text: chat.input().props.value },
+  }));
+  assert.deepEqual(chat.sends, ['原稿\n现在发送']);
+  await act(async () => recording.resolve('迟到定稿'));
+  assert.equal(chat.input().props.value, '');
+});
+
 test('the native keyboard submit stops dictation and a later submit sends the committed draft', async (t) => {
   const chat = await mount(t, { draft: '原稿' });
   await chat.nativeFocus();
@@ -814,6 +829,24 @@ test('the first tap on a silently focused editor opens the keyboard and keeps th
   assert.equal(chat.keyboardVisible, true);
   assert.equal(chat.focused, chat.input().node);
   assert.equal(recording.signal.aborted, true);
+  assert.deepEqual(chat.writes, ['甲临时乙']);
+});
+
+test('dictation keeps the Android keyboard hidden when the editor still has focus after IME dismissal', async (t) => {
+  const chat = await mount(t, { draft: '甲乙' });
+  await chat.nativeFocus();
+  chat.keyboardVisible = false;
+  await chat.selection(1);
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await act(async () => recording.snapshot('临时'));
+  assert.equal(chat.focused, chat.input().node);
+  assert.equal(chat.input().props.showSoftInputOnFocus, false);
+  assert.equal(chat.keyboardVisible, false);
+  assert.deepEqual(chat.focusSoftInput, []);
+  await chat.tapEditor();
+  assert.equal(chat.keyboardVisible, true);
+  assert.equal(chat.focused, chat.input().node);
   assert.deepEqual(chat.writes, ['甲临时乙']);
 });
 

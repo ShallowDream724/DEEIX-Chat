@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { TextInput, type TextInputProps } from "react-native";
 import type { ComposerRecording } from "./use-composer-speech-actions";
 import { useVoicePreview } from "./use-voice-preview";
@@ -20,19 +20,29 @@ export function SpeechDraftInput({ field, recording, tint, takeOver, ...input }:
   const selection = preview ? { start: preview.caret, end: preview.caret } : input.selection;
   const acquiredFocus = useRef(false);
   const handedOffRecording = useRef<number | null>(null);
-  const [silentlyFocusedRecording, setSilentlyFocusedRecording] = useState<number>();
-  const needsSilentFocus = recording && !recording.fieldFocused && !recording.keyboardVisible;
+  const reopenKeyboard = useRef(false);
+  const suppressKeyboard = Boolean(recording && !recording.keyboardVisible);
+  const needsSilentFocus = suppressKeyboard && !recording?.fieldFocused;
   useLayoutEffect(() => {
     handedOffRecording.current = null;
+  }, [recording?.id]);
+  useEffect(() => {
     if (!needsSilentFocus) return;
     acquiredFocus.current = true;
-    // A focused native field supplies the caret, including when the soft keyboard started closed.
+    // Apply the input's keyboard policy before asking the native field to focus.
     field.current?.focus();
     return () => {
       if (acquiredFocus.current) field.current?.blur();
       acquiredFocus.current = false;
     };
   }, [field, recording?.id, needsSilentFocus]);
+  useEffect(() => {
+    if (recording || !reopenKeyboard.current) return;
+    reopenKeyboard.current = false;
+    // The first tap can reach the native field before the handoff restores its keyboard policy.
+    field.current?.blur();
+    field.current?.focus();
+  }, [field, recording]);
   function handOff(id: number) {
     if (handedOffRecording.current === id) return true;
     if (!takeOver(id)) return false;
@@ -41,18 +51,14 @@ export function SpeechDraftInput({ field, recording, tint, takeOver, ...input }:
     return true;
   }
   return <TextInput {...input} ref={field} value={preview?.text ?? input.value}
-    showSoftInputOnFocus={needsSilentFocus && silentlyFocusedRecording !== recording.id ? false : input.showSoftInputOnFocus}
+    showSoftInputOnFocus={suppressKeyboard ? false : input.showSoftInputOnFocus}
     cursorColor={recording ? tint : input.cursorColor}
     selectionColor={recording ? tint : input.selectionColor}
     selectionHandleColor={recording ? tint : input.selectionHandleColor}
     selection={selection}
-    onFocus={(event) => {
-      // Once native focus arrives without the keyboard, a direct tap can open it.
-      if (needsSilentFocus) setSilentlyFocusedRecording(recording.id);
-      input.onFocus?.(event);
-    }}
     onPressIn={(event) => {
       if (recording && !handOff(recording.id)) return;
+      if (suppressKeyboard && input.showSoftInputOnFocus !== false) reopenKeyboard.current = true;
       if (preview) input.onChangeText?.(preview.text);
       input.onPressIn?.(event);
     }}

@@ -571,7 +571,7 @@ export function ChatComposer({
   }
 
   function submitFromKeyboard(text?: string) {
-    if (voiceMode || currentExtras.current.scopeKey !== scopeKey || speech.stopDictation()) return;
+    if (voiceMode || currentExtras.current.scopeKey !== scopeKey || speech.stopDictation("keyboard")) return;
     void send(text?.trim());
   }
 

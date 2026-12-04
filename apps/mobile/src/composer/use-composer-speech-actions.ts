@@ -9,6 +9,7 @@ export type ComposerRecording = VoiceInsertion & {
   id: number; scope: string; mode: Mode; released: boolean; lastSnapshot: string;
   keyboardVisible: boolean; fieldFocused: boolean;
   releasedDraft?: ReleasedVoiceDraft;
+  stoppedByKeyboard?: boolean;
 };
 type Options = {
   scope: string; enabled: boolean; draft: string; voice: ReturnType<typeof useVoiceComposer>;
@@ -134,8 +135,11 @@ export function useComposerSpeechActions(options: Options) {
       }
     }).finally(() => { if (current()) detach(); });
   }
-  function stopDictation() {
-    if (owner.current?.mode !== "dictate" || owner.current.scope !== latest.current.scope) return false;
+  function stopDictation(source?: "keyboard") {
+    const turn = owner.current;
+    if (turn?.mode !== "dictate" || turn.scope !== latest.current.scope) return false;
+    if (turn.released) return source !== "keyboard" || Boolean(turn.stoppedByKeyboard);
+    turn.stoppedByKeyboard = source === "keyboard";
     finish("edit");
     return true;
   }
