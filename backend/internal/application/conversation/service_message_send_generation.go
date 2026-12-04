@@ -289,6 +289,7 @@ type generationCall struct {
 	thinkingRouter      *thinkingDeltaRouter
 	streamUsage         llm.Usage
 	observedServerTools map[string]string
+	preambles           streamedToolPreambles
 	firstEventTiming    *upstreamFirstEventTiming
 }
 
@@ -315,6 +316,11 @@ func (c *generationCall) finalizeNonStreamingOutput(output *llm.GenerateOutput, 
 		c.observation.markObservable()
 	}
 	r.usage.recordCallReasoningText(outputReasoningContent(output))
+	for _, item := range output.ProcessOrder {
+		if item.AssistantText != "" {
+			r.usage.recordCallVisibleText(visibleToolPreamble(item.AssistantText, output.ContentNormalized))
+		}
+	}
 	cleanText, _ := syncUpstreamOutputTrace(r.traceRecorder, output, r.runID)
 	output.Text = cleanText
 	if emitVisible {
@@ -385,6 +391,11 @@ func (c *generationCall) handleStreamEvent(generationCtx context.Context, curren
 	}
 	if event.ServerToolCall != nil {
 		r.attemptHadSideEffect = true
+	}
+	if event.ToolPreamble != "" {
+		c.preambles.stage(r.traceRecorder, event)
+		c.visibleText.Reset()
+		c.thinkingRouter = &thinkingDeltaRouter{}
 	}
 	if r.traceRecorder != nil && event.ServerToolCall != nil {
 		if r.traceRecorder.enabled() && r.traceRecorder.onEvent != nil {
@@ -558,14 +569,19 @@ func (r *messageGenerationRunner) generate(ctx context.Context, currentInput llm
 		if r.traceRecorder != nil && thinkTail != "" {
 			r.traceRecorder.appendUpstreamReasoning(messageTraceThinkKindContent, thinkTail, nil)
 		}
-		finalizeStreamingOutputTrace(r.traceRecorder, output, r.runID, call.observedServerTools)
+		finalizeStreamingOutputTrace(r.traceRecorder, output, r.runID, call.observedServerTools, &call.preambles)
 		if visibleTail != "" {
 			if tailErr := call.emitVisibleDelta(visibleTail); tailErr != nil {
 				generateErr = tailErr
 			}
 		}
 		if output != nil {
-			output.Text = call.visibleText.String()
+			if output.HasToolPreambles() || (len(output.ServerToolCalls) > 0 && call.visibleText.Len() == 0) {
+				output.Text = syncUpstreamOutputThinking(nil, output)
+				r.usage.reconcileCallVisibleText(nativeToolOutputEstimateText(output, output.Text))
+			} else {
+				output.Text = call.visibleText.String()
+			}
 		}
 	}
 	if !r.attemptHadSideEffect && r.llmRequestCount < r.maxLLMCalls &&

@@ -83,6 +83,7 @@ func TestOpenAIResponsesCreatedEventEmitsResponseID(t *testing.T) {
 		},
 		"",
 		result,
+		&responsesStreamText{},
 		func(event portllm.GenerateStreamEvent) error {
 			got = event.ResponseID
 			return nil

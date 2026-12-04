@@ -288,7 +288,7 @@ func (s *Service) StreamTemporaryChat(
 	if !inputObserved {
 		inputTokens = estimatedInputTokens
 	}
-	outputTokens := resolveObservedOrEstimatedOutputTokens(usage.OutputTokens, assistantText)
+	outputTokens := resolveObservedOrEstimatedOutputTokens(usage.OutputTokens, nativeToolOutputEstimateText(output, assistantText))
 	usageSource := "observed"
 	switch {
 	case !inputObserved && !outputObserved:

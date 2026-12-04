@@ -103,8 +103,13 @@ func (s *Service) runTemporaryGeneration(ctx context.Context, input temporaryGen
 			traceRecorder.completeProcess()
 		}
 		var observedUsage llm.Usage
+		var preambles streamedToolPreambles
 		llmCallCount++
 		output, err := s.llmClient.GenerateStream(ctx, routeConfig, currentInput, func(event llm.GenerateStreamEvent) error {
+			if event.ToolPreamble != "" {
+				preambles.stage(traceRecorder, event)
+				callText.Reset()
+			}
 			if event.ServerToolCall != nil {
 				syncStreamingServerToolTrace(traceRecorder, *event.ServerToolCall, request.ClientRunID, observedServerTools)
 			}
@@ -140,11 +145,11 @@ func (s *Service) runTemporaryGeneration(ctx context.Context, input temporaryGen
 			output = &llm.GenerateOutput{}
 		}
 		output.ProviderStateJSON = withDeepSeekURLContext(output.ProviderStateJSON, route.Protocol, nativeURLInput.parts)
-		if output.Text == "" {
+		if output.Text == "" && !output.HasToolPreambles() {
 			output.Text = callText.String()
 		}
 		if err == nil {
-			finalizeStreamingOutputTrace(traceRecorder, output, request.ClientRunID, observedServerTools)
+			finalizeStreamingOutputTrace(traceRecorder, output, request.ClientRunID, observedServerTools, &preambles)
 		}
 		output.Usage = addLLMUsage(observedUsage, diffLLMUsage(output.Usage, observedUsage))
 		totalUsage = addLLMUsage(totalUsage, output.Usage)

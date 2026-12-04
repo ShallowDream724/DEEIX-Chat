@@ -749,7 +749,7 @@ func TestStreamingFinalizationDoesNotReplayObservedTraceEvents(t *testing.T) {
 			ToolName:   "web_search",
 			Status:     "completed",
 		}},
-	}, "run_stream_finalize", map[string]string{"id:search_1": "success"})
+	}, "run_stream_finalize", map[string]string{"id:search_1": "success"}, nil)
 
 	if got := len(traceEventsByType(recorder.events, "think")); got != 1 {
 		t.Fatalf("expected one reasoning event after final reconciliation, got %d", got)
@@ -774,7 +774,7 @@ func TestStreamingFinalizationAddsUnobservedServerToolsBeforeFinalReasoning(t *t
 			ToolName:   "web_search",
 			Status:     "completed",
 		}},
-	}, "run_stream_missing_tool_event", nil)
+	}, "run_stream_missing_tool_event", nil, nil)
 
 	if len(recorder.events) != 2 || recorder.events[0].EventType != "tool" || recorder.events[1].EventType != "think" {
 		t.Fatalf("expected missing live server tool to be restored before final reasoning, got %#v", recorder.events)
@@ -801,7 +801,7 @@ func TestStreamingFinalizationRestoresOnlyMissingServerTools(t *testing.T) {
 			{ToolCallID: "search_1", ToolType: "web_search_call", ToolName: "web_search", Status: "completed"},
 			{ToolCallID: "code_1", ToolType: "code_interpreter_call", ToolName: "code_interpreter", Status: "completed"},
 		},
-	}, "run_stream_partial_tools", map[string]string{"id:search_1": "success"})
+	}, "run_stream_partial_tools", map[string]string{"id:search_1": "success"}, nil)
 
 	toolEvents := traceEventsByType(recorder.events, "tool")
 	if len(toolEvents) != 1 {
@@ -836,7 +836,7 @@ func TestStreamingFinalizationReconcilesNonTerminalServerTool(t *testing.T) {
 			Status:     "completed",
 			OutputJSON: `{"ok":true}`,
 		}},
-	}, "run_stream_pending_tool", map[string]string{"id:search_1": "streaming"})
+	}, "run_stream_pending_tool", map[string]string{"id:search_1": "streaming"}, nil)
 
 	toolEvents := traceEventsByType(recorder.events, "tool")
 	if len(toolEvents) != 1 {

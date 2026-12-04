@@ -65,6 +65,11 @@ func (a *messageUsageAccumulator) recordCallVisibleText(text string) {
 	a.currentCallVisibleText.WriteString(text)
 }
 
+func (a *messageUsageAccumulator) reconcileCallVisibleText(text string) {
+	a.currentCallVisibleText.Reset()
+	a.recordCallVisibleText(text)
+}
+
 // recordCallReasoningText 记录当前调用已产出的思考文本，供上游未上报输出用量时预估。
 func (a *messageUsageAccumulator) recordCallReasoningText(text string) {
 	a.currentCallReasoningText.WriteString(text)

@@ -353,6 +353,7 @@ func applyResponsesStreamEvent(
 	parsed map[string]any,
 	rawBody string,
 	result *portllm.GenerateOutput,
+	textState *responsesStreamText,
 	onEvent func(portllm.GenerateStreamEvent) error,
 ) error {
 	eventType := strings.TrimSpace(getString(parsed["type"]))
@@ -369,14 +370,7 @@ func applyResponsesStreamEvent(
 	}
 
 	if call, ok := parseResponsesServerToolStatusEvent(eventType, parsed); ok {
-		call = appendResponsesServerToolCall(result, call)
-		if onEvent != nil {
-			return onEvent(portllm.GenerateStreamEvent{
-				ServerToolCall: &call,
-				ResponseID:     result.ResponseID,
-			})
-		}
-		return nil
+		return textState.emitServerTool(result, call, responsesOutputIndex(parsed), onEvent)
 	}
 
 	switch eventType {
@@ -393,45 +387,22 @@ func applyResponsesStreamEvent(
 		}
 		return eventErr
 	case "response.output_item.added", "response.output_item.in_progress":
-		return mergeResponsesStreamOutputItem(result, asMap(parsed["item"]), onEvent)
+		return mergeResponsesStreamOutputItem(result, parsed, textState, false, onEvent)
 	case "response.output_item.done":
-		return mergeResponsesStreamOutputItem(result, asMap(parsed["item"]), onEvent)
+		return mergeResponsesStreamOutputItem(result, parsed, textState, true, onEvent)
 	case "response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
 		return mergeResponsesCustomToolInputEvent(result, parsed, onEvent)
-	case "response.output_text.delta":
-		delta := getString(parsed["delta"])
-		if delta == "" {
-			return nil
+	case "response.output_text.delta", "response.refusal.delta":
+		return textState.emitText(result, parsed, getString(parsed["delta"]), false, onEvent)
+	case "response.output_text.done", "response.refusal.done":
+		text := getString(parsed["text"])
+		if eventType == "response.refusal.done" {
+			text = getString(parsed["refusal"])
 		}
-		result.Text += delta
-		if onEvent != nil {
-			return onEvent(portllm.GenerateStreamEvent{
-				Delta:      delta,
-				ResponseID: result.ResponseID,
-			})
+		if text == "" {
+			text = getString(parsed["delta"])
 		}
-	case "response.output_text.done":
-		text := textutil.FirstNonEmpty(getString(parsed["text"]), getString(parsed["delta"]))
-		if text != "" && !strings.Contains(result.Text, text) {
-			result.Text += text
-		}
-	case "response.refusal.delta":
-		delta := getString(parsed["delta"])
-		if delta == "" {
-			return nil
-		}
-		result.Text += delta
-		if onEvent != nil {
-			return onEvent(portllm.GenerateStreamEvent{
-				Delta:      delta,
-				ResponseID: result.ResponseID,
-			})
-		}
-	case "response.refusal.done":
-		text := textutil.FirstNonEmpty(getString(parsed["refusal"]), getString(parsed["text"]), getString(parsed["delta"]))
-		if text != "" && !strings.Contains(result.Text, text) {
-			result.Text += text
-		}
+		return textState.emitText(result, parsed, text, true, onEvent)
 	case "response.image_generation_call.partial_image":
 		image, ok := parseResponsesPartialImage(parsed)
 		if !ok || onEvent == nil {
@@ -464,7 +435,8 @@ func applyResponsesStreamEvent(
 			mergeReasoningDeltaOutput(&result.Reasoning, reasoning)
 		}
 	case "response.completed", "response.incomplete", "response.failed":
-		output := buildGenerateOutputFromParsedForAdapter(portllm.EndpointResponses, adapter, asMap(parsed["response"]), false)
+		response := asMap(parsed["response"])
+		output := buildGenerateOutputFromParsedForAdapter(portllm.EndpointResponses, adapter, response, false)
 		// Preserve provider-confirmed counters before a cancellation callback can interrupt delivery.
 		if output.ServerSideToolUsage != nil {
 			result.ServerSideToolUsage = cloneInt64Map(output.ServerSideToolUsage)
@@ -486,6 +458,16 @@ func applyResponsesStreamEvent(
 				}
 			}
 		}
+		if output.HasToolPreambles() || (result.HasToolPreambles() && hasResponsesAnswerSnapshot(response, len(output.ProcessOrder) > 0)) {
+			result.Text = output.Text
+			if output.HasToolPreambles() {
+				result.ProcessOrder = output.ProcessOrder
+			}
+		} else if result.HasToolPreambles() {
+			// A flat completion snapshot can repeat text already folded at an
+			// observed tool boundary. The ordered stream owns the answer here.
+			output.Text = ""
+		}
 		mergeGenerateOutput(result, output)
 		if eventType == "response.failed" {
 			return parseResponsesStreamErrorEvent(parsed, rawBody)
@@ -501,6 +483,17 @@ func applyResponsesStreamEvent(
 	}
 
 	return nil
+}
+
+func hasResponsesAnswerSnapshot(parsed map[string]any, ordered bool) bool {
+	for _, raw := range asSlice(parsed["output"]) {
+		item := asMap(raw)
+		if getString(item["type"]) == "message" &&
+			(getString(item["phase"]) == "final_answer" || (ordered && extractOutputTextChunk(item) != "")) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseResponsesServerToolStatusEvent(eventType string, parsed map[string]any) (portllm.ToolCall, bool) {
@@ -546,29 +539,25 @@ func responseServerToolIdentifierKeys() []string {
 
 func mergeResponsesStreamOutputItem(
 	result *portllm.GenerateOutput,
-	item map[string]any,
+	parsed map[string]any,
+	textState *responsesStreamText,
+	done bool,
 	onEvent func(portllm.GenerateStreamEvent) error,
 ) error {
+	item := asMap(parsed["item"])
 	if result == nil || len(item) == 0 {
 		return nil
 	}
 	if !isResponsesServerToolCallItem(item) {
 		mergeResponsesOutputItem(result, item, false)
-		return nil
+		return textState.observeMessage(result, item, responsesOutputIndex(parsed), done, onEvent)
 	}
 	call := parseResponseServerToolCall(item)
 	if getString(item["type"]) == "web_search_call" && getString(item["kind"]) != "" {
 		appendDeepSeekState(result, portllm.AdapterOpenAIResponses, item)
 	}
-	call = appendResponsesServerToolCall(result, call)
 	result.Citations = appendUniqueStrings(result.Citations, parseResponseCitations(item)...)
-	if onEvent == nil {
-		return nil
-	}
-	return onEvent(portllm.GenerateStreamEvent{
-		ServerToolCall: &call,
-		ResponseID:     result.ResponseID,
-	})
+	return textState.emitServerTool(result, call, responsesOutputIndex(parsed), onEvent)
 }
 
 func mergeResponsesCustomToolInputEvent(
@@ -621,19 +610,28 @@ func parseResponsesOutput(adapter string, parsed map[string]any, result *portllm
 	if adapter == portllm.AdapterOpenAIResponses {
 		result.GeneratedFiles = mergeGeneratedFiles(result.GeneratedFiles, parseResponsesGeneratedFiles(parsed)...)
 	}
-	result.Text = getString(parsed["output_text"])
 	outputItems := asSlice(parsed["output"])
-	textChunks := make([]string, 0, len(outputItems))
+	var orderedText bool
 
 	for _, raw := range outputItems {
 		item := asMap(raw)
+		toolCount := len(result.ServerToolCalls)
 		if chunk := mergeResponsesOutputItem(result, item, true); chunk != "" {
-			textChunks = append(textChunks, chunk)
+			orderedText = true
+			result.Text += chunk
+			if getString(item["phase"]) == "commentary" {
+				foldNativeToolPreamble(result, "")
+			}
+		}
+		if len(result.ServerToolCalls) > toolCount {
+			foldNativeToolPreamble(result, result.ServerToolCalls[toolCount].ToolCallID)
 		}
 	}
 
-	if result.Text == "" && len(textChunks) > 0 {
-		result.Text = strings.Join(textChunks, "")
+	if !orderedText || len(result.ProcessOrder) == 0 {
+		if text := getString(parsed["output_text"]); text != "" {
+			result.Text = text
+		}
 	}
 
 	mergeResponsesTopLevelToolCalls(result, parsed["tool_calls"])
@@ -1239,6 +1237,15 @@ func normalizeServerSideToolUsageKey(key string) string {
 }
 
 func extractOutputTextChunk(item map[string]any) string {
+	if parts := asSlice(item["content"]); len(parts) > 0 {
+		var text strings.Builder
+		for _, part := range parts {
+			text.WriteString(responsesMessagePartText(part))
+		}
+		if text.Len() != 0 {
+			return text.String()
+		}
+	}
 	if chunk := extractContentText(item["content"]); chunk != "" {
 		return chunk
 	}
@@ -1246,4 +1253,11 @@ func extractOutputTextChunk(item map[string]any) string {
 		return chunk
 	}
 	return ""
+}
+
+func responsesMessagePartText(part any) string {
+	if block := asMap(part); getString(block["type"]) == "refusal" {
+		return getString(block["refusal"])
+	}
+	return extractContentText(part)
 }

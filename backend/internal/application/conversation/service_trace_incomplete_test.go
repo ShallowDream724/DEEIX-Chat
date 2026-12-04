@@ -47,7 +47,7 @@ func TestIncompleteToolTraceReconcilesWithoutCompletingOrDuplicatingCall(t *test
 	syncStreamingServerToolTrace(recorder, call, "run", observed)
 	call.ArgumentsJSON = `{"provider":"chat01","command":"echo hello"}`
 	syncStreamingServerToolTrace(recorder, call, "run", observed)
-	finalizeStreamingOutputTrace(recorder, &llm.GenerateOutput{ServerToolCalls: []llm.ToolCall{call}}, "run", observed)
+	finalizeStreamingOutputTrace(recorder, &llm.GenerateOutput{ServerToolCalls: []llm.ToolCall{call}}, "run", observed, nil)
 	recorder.complete()
 	if len(recorder.tools.payload.ToolCalls) != 1 {
 		t.Fatalf("process duplicated: %#v", recorder.tools.payload.ToolCalls)
@@ -69,7 +69,7 @@ func TestChat01FinalProcessSnapshotDoesNotRepeatEarlierReasoningRound(t *testing
 		recorder.appendUpstreamReasoning(messageTraceThinkKindContent, fmt.Sprintf("reason %d", i), reasoningPayload(&llm.ReasoningDelta{ItemID: fmt.Sprint(i), Kind: "text"}))
 		syncStreamingServerToolTrace(recorder, call, "run", observed)
 	}
-	finalizeStreamingOutputTrace(recorder, &llm.GenerateOutput{ServerToolCalls: calls}, "run", observed)
+	finalizeStreamingOutputTrace(recorder, &llm.GenerateOutput{ServerToolCalls: calls}, "run", observed, nil)
 	recorder.complete()
 	counts := make(map[string]int)
 	for _, event := range traceEventsByType(recorder.events, "tool") {

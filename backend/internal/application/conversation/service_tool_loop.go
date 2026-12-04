@@ -37,7 +37,7 @@ func syncUpstreamOutputTrace(traceRecorder *messageTraceRecorder, output *llm.Ge
 	}
 	if len(output.ProcessOrder) > 0 {
 		rows := upstreamServerToolCallRows(output, runID)
-		syncOrderedOutputProcess(traceRecorder, output, rows)
+		syncOrderedOutputProcess(traceRecorder, output, rows, nil, false)
 		// Extract visible text without replaying aggregate reasoning after the
 		// ordered segment references have already been consumed.
 		return syncUpstreamOutputThinking(nil, output), rows
@@ -56,7 +56,7 @@ func syncUpstreamOutputTrace(traceRecorder *messageTraceRecorder, output *llm.Ge
 	return assistantText, serverToolRows
 }
 
-func syncOrderedOutputProcess(recorder *messageTraceRecorder, output *llm.GenerateOutput, rows []model.ToolCall) {
+func syncOrderedOutputProcess(recorder *messageTraceRecorder, output *llm.GenerateOutput, rows []model.ToolCall, preambles *streamedToolPreambles, streamed bool) {
 	if recorder == nil {
 		return
 	}
@@ -82,7 +82,7 @@ func syncOrderedOutputProcess(recorder *messageTraceRecorder, output *llm.Genera
 			return
 		}
 		usedReasoning[index] = true
-		syncFinalReasoningTrace(recorder, &segments[index], false)
+		syncFinalReasoningTrace(recorder, &segments[index], streamed)
 		recorder.completeUpstreamThink()
 	}
 	recordTool := func(index int) {
@@ -92,7 +92,10 @@ func syncOrderedOutputProcess(recorder *messageTraceRecorder, output *llm.Genera
 		usedTools[index] = true
 		appendUpstreamServerToolTrace(recorder, rows[index:index+1])
 	}
-	for _, item := range output.ProcessOrder {
+	for index, item := range output.ProcessOrder {
+		if item.AssistantText != "" && !preambles.alreadyStaged(output.ProcessOrder, index) {
+			recorder.stageToolPreamble(visibleToolPreamble(item.AssistantText, output.ContentNormalized))
+		}
 		if index, found := reasoningIndices[item.ReasoningItemID]; found {
 			recordReasoning(index)
 		}
@@ -107,17 +110,50 @@ func syncOrderedOutputProcess(recorder *messageTraceRecorder, output *llm.Genera
 	for index := range rows {
 		recordTool(index)
 	}
+	if len(segments) == 0 {
+		syncFinalReasoningTrace(recorder, output.Reasoning, streamed)
+		recorder.completeUpstreamThink()
+	}
+}
+
+func visibleToolPreamble(text string, normalized bool) string {
+	if normalized {
+		return text
+	}
+	visible, _ := splitAssistantOutputThinkingContent(text)
+	if visible == strings.TrimSpace(text) {
+		return text
+	}
+	return visible
+}
+
+func nativeToolOutputEstimateText(output *llm.GenerateOutput, answer string) string {
+	if !output.HasToolPreambles() {
+		return answer
+	}
+	var text strings.Builder
+	for _, item := range output.ProcessOrder {
+		if item.AssistantText != "" {
+			text.WriteString(visibleToolPreamble(item.AssistantText, output.ContentNormalized))
+		}
+	}
+	text.WriteString(answer)
+	return text.String()
 }
 
 // finalizeStreamingOutputTrace 对最终推理快照进行对账，且不
 // 重放流中已发出的 trace 事件。部分适配器仅在最终输出中
 // 暴露服务端工具；当某次调用未观察到实时服务端工具事件时，
 // 这些行恰好补充一次。
-func finalizeStreamingOutputTrace(traceRecorder *messageTraceRecorder, output *llm.GenerateOutput, runID string, observedServerTools map[string]string) {
+func finalizeStreamingOutputTrace(traceRecorder *messageTraceRecorder, output *llm.GenerateOutput, runID string, observedServerTools map[string]string, preambles *streamedToolPreambles) {
 	if traceRecorder == nil || output == nil {
 		return
 	}
 	serverToolRows := unreconciledServerToolRows(upstreamServerToolCallRows(output, runID), observedServerTools)
+	if output.HasToolPreambles() {
+		syncOrderedOutputProcess(traceRecorder, output, serverToolRows, preambles, true)
+		return
+	}
 	if shouldSyncServerToolsBeforeThinking(output) {
 		appendUpstreamServerToolTrace(traceRecorder, serverToolRows)
 	}

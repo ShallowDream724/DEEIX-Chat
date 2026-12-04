@@ -298,11 +298,12 @@ type ReasoningOutput struct {
 	EncryptedContent string
 }
 
-// ProcessItemReference preserves ordering without duplicating process payloads.
-// Exactly one identity is set; it refers to a reasoning segment or server tool.
+// ProcessItemReference preserves the order of reasoning, server tools and
+// assistant text set aside from the final answer. Exactly one field is set.
 type ProcessItemReference struct {
 	ReasoningItemID string
 	ToolCallID      string
+	AssistantText   string
 }
 
 // GenerateOutput 定义上游推理结果。
@@ -326,6 +327,17 @@ type GenerateOutput struct {
 	GeneratedFiles      []GeneratedFile
 	RawJSON             string
 	Debug               *UpstreamDebugSnapshot `json:"-"`
+}
+
+func (o *GenerateOutput) HasToolPreambles() bool {
+	if o != nil {
+		for _, item := range o.ProcessOrder {
+			if item.AssistantText != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // GeneratedImage 表示图片生成/编辑接口返回的一张图片。
@@ -358,8 +370,11 @@ type ReasoningDelta struct {
 
 // GenerateStreamEvent 定义上游流式增量片段。
 type GenerateStreamEvent struct {
-	ContentNormalized     bool
-	Delta                 string
+	ContentNormalized bool
+	Delta             string
+	// ToolPreamble removes the preceding text from the current answer when a
+	// native tool starts or the provider identifies it as commentary.
+	ToolPreamble          string
 	Reasoning             *ReasoningDelta
 	Usage                 Usage
 	ServerToolCall        *ToolCall

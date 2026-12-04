@@ -661,6 +661,11 @@ func applyGeminiInteractionStreamEvent(
 	}
 	updateGeminiInteractionStreamToolCall(result, streamState, parsed, eventType)
 	if call, ok := updateGeminiInteractionStreamServerToolCall(streamState, parsed, eventType); ok {
+		preamble := ""
+		_, isResult := geminiInteractionServerToolName(getString(asMap(parsed["step"])["type"]))
+		if strings.EqualFold(eventType, "step.start") && !isResult && !geminiHasToolBoundary(result.ProcessOrder, call.ToolCallID) {
+			preamble = foldNativeToolPreamble(result, call.ToolCallID)
+		}
 		appendUniqueToolCall(&result.ServerToolCalls, call)
 		result.ServerSideToolUsage = geminiInteractionServerToolUsage(result.ServerToolCalls)
 		result.Citations = geminiInteractionServerToolCitations(result.ServerToolCalls)
@@ -668,6 +673,7 @@ func applyGeminiInteractionStreamEvent(
 			merged := geminiInteractionServerToolCall(result.ServerToolCalls, call.ToolCallID)
 			if err := onEvent(portllm.GenerateStreamEvent{
 				ServerToolCall: &merged,
+				ToolPreamble:   preamble,
 				ResponseID:     result.ResponseID,
 			}); err != nil {
 				return err
@@ -724,7 +730,11 @@ func mergeGeminiInteractionStreamFinal(
 	if finalOutput.ResponseID != "" {
 		result.ResponseID = finalOutput.ResponseID
 	}
-	if finalOutput.Text != "" {
+	var finalToolIDs map[string]string
+	result.ServerToolCalls, finalToolIDs = mergeGeminiInteractionFinalServerToolCalls(result.ServerToolCalls, finalOutput.ServerToolCalls)
+	result.ServerSideToolUsage = geminiInteractionServerToolUsage(result.ServerToolCalls)
+	recoveredPreamble := mergeGeminiInteractionStreamProcessOrder(result, finalOutput.ProcessOrder, finalToolIDs)
+	if finalOutput.Text != "" || recoveredPreamble {
 		delta := ""
 		if result.Text == "" {
 			delta = finalOutput.Text
@@ -760,12 +770,67 @@ func mergeGeminiInteractionStreamFinal(
 	for _, call := range finalOutput.ToolCalls {
 		appendUniqueToolCall(&result.ToolCalls, call)
 	}
-	result.ServerToolCalls = mergeGeminiInteractionFinalServerToolCalls(result.ServerToolCalls, finalOutput.ServerToolCalls)
-	result.ServerSideToolUsage = geminiInteractionServerToolUsage(result.ServerToolCalls)
 	result.Citations = appendUniqueStrings(result.Citations, finalOutput.Citations...)
 	result.GeneratedImages = dedupeGeminiInteractionImages(append(result.GeneratedImages, finalOutput.GeneratedImages...))
 	result.GeneratedVideos = dedupeGeminiInteractionVideos(append(result.GeneratedVideos, finalOutput.GeneratedVideos...))
 	return nil
+}
+
+func mergeGeminiInteractionStreamProcessOrder(
+	result *portllm.GenerateOutput,
+	finalOrder []portllm.ProcessItemReference,
+	finalToolIDs map[string]string,
+) bool {
+	if len(finalOrder) == 0 {
+		return false
+	}
+	streamedPreambles := make(map[string]string)
+	preamble := ""
+	for _, ref := range result.ProcessOrder {
+		if ref.AssistantText != "" {
+			preamble = ref.AssistantText
+		}
+		if ref.ToolCallID != "" {
+			streamedPreambles[ref.ToolCallID] = preamble
+			preamble = ""
+		}
+	}
+	order := make([]portllm.ProcessItemReference, 0, len(finalOrder))
+	preamble = ""
+	recoveredPreamble := false
+	for _, ref := range finalOrder {
+		if ref.ToolCallID == "" {
+			if preamble != "" {
+				order = append(order, portllm.ProcessItemReference{AssistantText: preamble})
+			}
+			preamble = ref.AssistantText
+			continue
+		}
+		if stable := finalToolIDs[ref.ToolCallID]; stable != "" {
+			ref.ToolCallID = stable
+		}
+		streamed, observed := streamedPreambles[ref.ToolCallID]
+		if observed {
+			preamble = streamed
+			delete(streamedPreambles, ref.ToolCallID)
+		} else if preamble != "" {
+			recoveredPreamble = true
+		}
+		if preamble != "" {
+			order = append(order, portllm.ProcessItemReference{AssistantText: preamble})
+		}
+		order = append(order, ref)
+		preamble = ""
+	}
+	if preamble != "" {
+		order = append(order, portllm.ProcessItemReference{AssistantText: preamble})
+	}
+	if len(streamedPreambles) > 0 {
+		// A completion event can omit steps already observed in the stream.
+		return false
+	}
+	result.ProcessOrder = order
+	return recoveredPreamble
 }
 
 func applyGeminiInteractionStreamMedia(
@@ -935,13 +1000,28 @@ func parseGeminiInteractionPayload(parsed map[string]any) *portllm.GenerateOutpu
 	usage := parseGeminiInteractionUsage(parsed)
 	output := &portllm.GenerateOutput{
 		ResponseID:      strings.TrimSpace(getString(payload["id"])),
-		Text:            geminiInteractionTextFromSteps(payload["steps"]),
 		Reasoning:       parseGeminiInteractionReasoning(payload),
 		Usage:           usage,
 		ToolCalls:       parseGeminiInteractionFunctionCalls(payload),
-		ServerToolCalls: parseGeminiInteractionServerToolCalls(payload),
+		ServerToolCalls: make([]portllm.ToolCall, 0),
 		GeneratedImages: extractGeminiInteractionGeneratedImages(payload),
 		GeneratedVideos: extractGeminiInteractionGeneratedVideos(payload),
+	}
+	for _, rawStep := range asSlice(payload["steps"]) {
+		step := asMap(rawStep)
+		if text := geminiInteractionModelOutputText(step); text != "" {
+			if output.Text != "" {
+				output.Text += "\n\n"
+			}
+			output.Text += text
+		}
+		if call, ok := parseGeminiInteractionServerToolCall(step, false); ok {
+			_, isResult := geminiInteractionServerToolName(getString(step["type"]))
+			if !isResult && !geminiHasToolBoundary(output.ProcessOrder, call.ToolCallID) {
+				foldNativeToolPreamble(output, call.ToolCallID)
+			}
+			appendUniqueToolCall(&output.ServerToolCalls, call)
+		}
 	}
 	output.ServerSideToolUsage = geminiInteractionServerToolUsage(output.ServerToolCalls)
 	output.Citations = geminiInteractionServerToolCitations(output.ServerToolCalls)
@@ -1038,16 +1118,6 @@ func parseGeminiInteractionFunctionCalls(parsed map[string]any) []portllm.ToolCa
 	return dedupeGeminiInteractionToolCalls(calls)
 }
 
-func parseGeminiInteractionServerToolCalls(parsed map[string]any) []portllm.ToolCall {
-	calls := make([]portllm.ToolCall, 0)
-	for _, rawStep := range asSlice(parsed["steps"]) {
-		if call, ok := parseGeminiInteractionServerToolCall(asMap(rawStep), false); ok {
-			appendUniqueToolCall(&calls, call)
-		}
-	}
-	return calls
-}
-
 func updateGeminiInteractionStreamServerToolCall(
 	state *geminiInteractionStreamState,
 	parsed map[string]any,
@@ -1132,12 +1202,19 @@ func geminiInteractionStreamToolCallID(name string, index int64) string {
 
 // mergeGeminiInteractionFinalServerToolCalls 使用已完成的 interaction 补全流式输出的
 // 原生工具轨迹，同时保留已向会话消费方发出的稳定 ID。
-func mergeGeminiInteractionFinalServerToolCalls(current []portllm.ToolCall, final []portllm.ToolCall) []portllm.ToolCall {
+func mergeGeminiInteractionFinalServerToolCalls(current []portllm.ToolCall, final []portllm.ToolCall) ([]portllm.ToolCall, map[string]string) {
 	if len(current) == 0 {
-		return final
+		return final, nil
 	}
 	merged := append([]portllm.ToolCall(nil), current...)
 	matched := make([]bool, len(merged))
+	finalIDs := make(map[string]bool)
+	for _, call := range final {
+		if call.ToolCallID != "" {
+			finalIDs[call.ToolCallID] = true
+		}
+	}
+	stableIDs := make(map[string]string)
 	for _, incoming := range final {
 		matchIndex := -1
 		if incoming.ToolCallID != "" {
@@ -1150,7 +1227,7 @@ func mergeGeminiInteractionFinalServerToolCalls(current []portllm.ToolCall, fina
 		}
 		if matchIndex < 0 {
 			for index, existing := range merged {
-				if !matched[index] && existing.ToolName == incoming.ToolName {
+				if !matched[index] && !finalIDs[existing.ToolCallID] && existing.ToolName == incoming.ToolName {
 					matchIndex = index
 					break
 				}
@@ -1165,10 +1242,13 @@ func mergeGeminiInteractionFinalServerToolCalls(current []portllm.ToolCall, fina
 		merged[matchIndex] = mergeToolCall(merged[matchIndex], incoming)
 		if stableID != "" {
 			merged[matchIndex].ToolCallID = stableID
+			if incoming.ToolCallID != "" && stableID != incoming.ToolCallID {
+				stableIDs[incoming.ToolCallID] = stableID
+			}
 		}
 		matched[matchIndex] = true
 	}
-	return merged
+	return merged, stableIDs
 }
 
 func geminiInteractionServerToolName(itemType string) (string, bool) {
@@ -1529,21 +1609,18 @@ func geminiVideoFromMap(item map[string]any) (portllm.GeneratedVideo, bool) {
 	}, true
 }
 
-func geminiInteractionTextFromSteps(raw any) string {
+func geminiInteractionModelOutputText(step map[string]any) string {
+	if strings.ToLower(strings.TrimSpace(getString(step["type"]))) != "model_output" {
+		return ""
+	}
 	parts := make([]string, 0)
-	for _, rawStep := range asSlice(raw) {
-		step := asMap(rawStep)
-		if strings.TrimSpace(strings.ToLower(getString(step["type"]))) != "model_output" {
+	for _, rawContent := range asSlice(step["content"]) {
+		content := asMap(rawContent)
+		if strings.ToLower(strings.TrimSpace(getString(content["type"]))) != "text" {
 			continue
 		}
-		for _, rawContent := range asSlice(step["content"]) {
-			content := asMap(rawContent)
-			if strings.TrimSpace(strings.ToLower(getString(content["type"]))) != "text" {
-				continue
-			}
-			if text := strings.TrimSpace(getString(content["text"])); text != "" {
-				parts = append(parts, text)
-			}
+		if text := strings.TrimSpace(getString(content["text"])); text != "" {
+			parts = append(parts, text)
 		}
 	}
 	return strings.Join(parts, "\n\n")

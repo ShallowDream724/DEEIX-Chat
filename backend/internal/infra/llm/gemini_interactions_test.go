@@ -780,7 +780,7 @@ data: {"event_type":"step.start","index":4,"step":{"type":"google_search_result"
 
 data: {"event_type":"step.delta","index":4,"delta":{"type":"google_search_result","result":[{"title":"Gemini","url":"https://ai.google.dev/gemini-api/docs/streaming"}],"signature":"result-signature"}}
 
-data: {"event_type":"step.start","index":5,"step":{"type":"model_output"}}
+data: {"event_type":"step.start","index":5,"step":{"type":"model_output","content":[{"type":"text","text":"Here is the result."}]}}
 
 data: {"event_type":"step.delta","index":5,"delta":{"type":"image","mime_type":"image/jpeg","data":"aW1hZ2U="}}
 
@@ -800,6 +800,7 @@ data: [DONE]
 	var reasoningDeltas []portllm.ReasoningDelta
 	var usageEvents []portllm.Usage
 	var serverToolEvents []portllm.ToolCall
+	var toolPreambles []string
 	var imageEvents []portllm.GenerateStreamEvent
 	output, err := newTestClient().GenerateStream(context.Background(), portllm.RouteConfig{
 		Protocol:      portllm.AdapterGeminiInteractions,
@@ -821,6 +822,9 @@ data: [DONE]
 		if event.ServerToolCall != nil {
 			serverToolEvents = append(serverToolEvents, *event.ServerToolCall)
 		}
+		if event.ToolPreamble != "" {
+			toolPreambles = append(toolPreambles, event.ToolPreamble)
+		}
 		if event.GeneratedImage != nil {
 			imageEvents = append(imageEvents, event)
 		}
@@ -832,11 +836,15 @@ data: [DONE]
 	if capturedPayload["model"] != "gemini-3.5-flash" || capturedPayload["input"] != "How does AI work?" || capturedPayload["stream"] != true {
 		t.Fatalf("unexpected stream request payload: %#v", capturedPayload)
 	}
-	if output.ResponseID != "interaction-stream-1" || output.Text != "Hello world" {
+	if output.ResponseID != "interaction-stream-1" || output.Text != "Here is the result." {
 		t.Fatalf("unexpected stream output: %#v", output)
 	}
-	if strings.Join(deltas, "") != "Hello world" {
+	if strings.Join(deltas, "") != "Hello worldHere is the result." {
 		t.Fatalf("unexpected stream deltas: %#v", deltas)
+	}
+	if len(toolPreambles) != 1 || toolPreambles[0] != "Hello world" || len(output.ProcessOrder) != 2 ||
+		output.ProcessOrder[0].AssistantText != "Hello world" || output.ProcessOrder[1].ToolCallID != "search_call_1" {
+		t.Fatalf("unexpected tool preambles=%#v process order=%#v", toolPreambles, output.ProcessOrder)
 	}
 	if output.Reasoning == nil || output.Reasoning.Summary != "I should check the weather." || output.Reasoning.Signature != "stream-signature" {
 		t.Fatalf("unexpected stream reasoning: %#v", output.Reasoning)
@@ -859,7 +867,7 @@ data: [DONE]
 	if len(output.Citations) != 1 || output.Citations[0] != "https://ai.google.dev/gemini-api/docs/streaming" {
 		t.Fatalf("unexpected citations: %#v", output.Citations)
 	}
-	if len(output.GeneratedImages) != 1 || output.GeneratedImages[0].B64JSON != "aW1hZ2U=" || output.GeneratedImages[0].MIMEType != "image/jpeg" || output.GeneratedImages[0].RevisedPrompt != "Hello world" {
+	if len(output.GeneratedImages) != 1 || output.GeneratedImages[0].B64JSON != "aW1hZ2U=" || output.GeneratedImages[0].MIMEType != "image/jpeg" || output.GeneratedImages[0].RevisedPrompt != "Here is the result." {
 		t.Fatalf("unexpected streamed images: %#v", output.GeneratedImages)
 	}
 	if len(imageEvents) != 1 || !imageEvents[0].GeneratedImagePartial || imageEvents[0].GeneratedImageIndex != 0 {

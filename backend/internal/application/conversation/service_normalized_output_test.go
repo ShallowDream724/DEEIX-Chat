@@ -9,6 +9,7 @@ import (
 	model "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/conversation"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/tokenestimate"
 )
 
 func TestNormalizedAnswerPreservesThinkTagExamples(t *testing.T) {
@@ -66,7 +67,7 @@ func TestReasoningSegmentsReconcileToTheirOwnStreamedItems(t *testing.T) {
 	recorder.completeUpstreamThink()
 	secondID := recorder.upstreamThink.eventID
 	output := &llm.GenerateOutput{ContentNormalized: true, Text: "answer", Reasoning: &llm.ReasoningOutput{Text: "first finalsecond final", Segments: []llm.ReasoningOutput{{ItemID: "block_first", Text: "first final"}, {ItemID: "block_second", Text: "second final"}}}}
-	finalizeStreamingOutputTrace(recorder, output, "run", nil)
+	finalizeStreamingOutputTrace(recorder, output, "run", nil, nil)
 	events := traceEventsByType(recorder.events, "think")
 	if len(events) != 2 || events[0].EventID != firstID || events[1].EventID != secondID || events[0].ContentMarkdown != "first final" || events[1].ContentMarkdown != "second final" {
 		t.Fatalf("reasoning segments merged/duplicated: %#v", events)
@@ -108,7 +109,7 @@ func TestNonstreamProcessOrderMatchesStreamedReasoningAndTools(t *testing.T) {
 		stream.appendUpstreamReasoning(messageTraceThinkKindContent, segment.Text, reasoningPayload(&llm.ReasoningDelta{ItemID: segment.ItemID, Kind: "text"}))
 		syncStreamingServerToolTrace(stream, calls[index], "run", observed)
 	}
-	finalizeStreamingOutputTrace(stream, output, "run", observed)
+	finalizeStreamingOutputTrace(stream, output, "run", observed, nil)
 	stream.complete()
 	processOrder := func(recorder *messageTraceRecorder) string {
 		var order []string
@@ -140,6 +141,142 @@ func TestNonstreamProcessOrderMatchesStreamedReasoningAndTools(t *testing.T) {
 	for _, event := range traceEventsByType(nonstream.events, "think") {
 		if event.ContentMarkdown == output.Reasoning.Text {
 			t.Fatal("aggregate reasoning replayed after ordered segments")
+		}
+	}
+}
+
+type nativePreambleGateway struct {
+	temporaryLLMGatewayStub
+	output llm.GenerateOutput
+	events []llm.GenerateStreamEvent
+}
+
+func (g *nativePreambleGateway) Generate(context.Context, llm.RouteConfig, llm.GenerateInput) (*llm.GenerateOutput, error) {
+	return &g.output, nil
+}
+
+func (g *nativePreambleGateway) GenerateStream(_ context.Context, _ llm.RouteConfig, _ llm.GenerateInput, onEvent func(llm.GenerateStreamEvent) error) (*llm.GenerateOutput, error) {
+	for _, event := range g.events {
+		if err := onEvent(event); err != nil {
+			return nil, err
+		}
+	}
+	return &g.output, nil
+}
+
+func TestNativeToolPreambleUsesModeratedTraceAndKeepsUsage(t *testing.T) {
+	const preamble = "I will check the documents. "
+	const answer = "The documents agree."
+	tool := llm.ToolCall{ToolCallID: "search", ToolType: "web_search_call", ToolName: "web_search", Status: "completed"}
+	for _, streamed := range []bool{true, false} {
+		name := "nonstream"
+		if streamed {
+			name = "stream"
+		}
+		t.Run(name, func(t *testing.T) {
+			assistant := model.Message{RunID: "run", Status: "success"}
+			recorder := &messageTraceRecorder{cfg: config.Config{ProcessTraceEnabled: true}, ephemeral: true, assistant: &assistant}
+			gateway := &nativePreambleGateway{
+				output: llm.GenerateOutput{
+					Text: answer, ServerToolCalls: []llm.ToolCall{tool},
+					ProcessOrder:        []llm.ProcessItemReference{{AssistantText: preamble}, {ToolCallID: tool.ToolCallID}},
+					ServerSideToolUsage: map[string]int64{"web_search": 1},
+				},
+				events: []llm.GenerateStreamEvent{{Delta: preamble}, {ToolPreamble: preamble, ServerToolCall: &tool}, {Delta: answer}},
+			}
+			var streamedText strings.Builder
+			runner := &messageGenerationRunner{
+				service: &Service{llmClient: gateway}, traceRecorder: recorder, preferStream: streamed, maxLLMCalls: 1,
+				routeConfig: llm.RouteConfig{Protocol: llm.AdapterOpenAIResponses}, usage: &messageUsageAccumulator{},
+				onDelta: func(delta string) error { streamedText.WriteString(delta); return nil },
+			}
+			output, err := runner.generate(t.Context(), llm.GenerateInput{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if output.Text != answer || (streamed && streamedText.String() != preamble+answer) {
+				t.Fatalf("answer = %q, streamed = %q", output.Text, streamedText.String())
+			}
+			if got := runner.usage.billedUsage().OutputTokens; got != tokenestimate.Estimate(preamble+answer) || runner.nativeToolUsage["web_search"] != 1 {
+				t.Fatalf("output tokens = %d, native usage = %#v", got, runner.nativeToolUsage)
+			}
+			recorder.complete()
+			if len(traceEventsByType(recorder.events, messageTraceTypeAssistantText)) != 0 || recorder.toolPreambleText() != preamble {
+				t.Fatal("expected one staged preamble for output moderation")
+			}
+			recorder.publishToolPreambles(&assistant)
+			events := recorder.snapshot().Events
+			if len(events) != 2 || events[0].EventType != messageTraceTypeAssistantText ||
+				events[0].ContentMarkdown != preamble || events[1].EventType != messageTraceStageTool {
+				t.Fatalf("unexpected published trace: %#v", events)
+			}
+		})
+	}
+}
+
+func TestNativeToolPreambleFromFinalSnapshotDoesNotReappearInContent(t *testing.T) {
+	const preamble = "I will check the documents."
+	tool := llm.ToolCall{ToolCallID: "search", ToolType: "web_search_call", ToolName: "web_search", Status: "completed"}
+	assistant := model.Message{RunID: "run", Status: "success"}
+	recorder := &messageTraceRecorder{cfg: config.Config{ProcessTraceEnabled: true}, ephemeral: true, assistant: &assistant}
+	gateway := &nativePreambleGateway{
+		output: llm.GenerateOutput{
+			ServerToolCalls: []llm.ToolCall{tool},
+			ProcessOrder:    []llm.ProcessItemReference{{AssistantText: preamble}, {ToolCallID: tool.ToolCallID}},
+		},
+		events: []llm.GenerateStreamEvent{{Delta: preamble}},
+	}
+	runner := &messageGenerationRunner{
+		service: &Service{llmClient: gateway}, traceRecorder: recorder, preferStream: true, maxLLMCalls: 1,
+		routeConfig: llm.RouteConfig{Protocol: llm.AdapterOpenAIResponses}, usage: &messageUsageAccumulator{},
+		onDelta: func(string) error { return nil },
+	}
+	output, err := runner.generate(t.Context(), llm.GenerateInput{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output.Text != "" || recorder.toolPreambleText() != preamble {
+		t.Fatalf("answer = %q, staged = %q", output.Text, recorder.toolPreambleText())
+	}
+	if got := runner.usage.billedUsage().OutputTokens; got != tokenestimate.Estimate(preamble) {
+		t.Fatalf("estimated output tokens = %d", got)
+	}
+	recorder.complete()
+	recorder.publishToolPreambles(&assistant)
+	events := recorder.snapshot().Events
+	if len(events) != 2 || events[0].ContentMarkdown != preamble || events[1].EventType != messageTraceStageTool {
+		t.Fatalf("unexpected published trace: %#v", events)
+	}
+}
+
+func TestNativeToolPreambleSnapshotReconcilesByToolID(t *testing.T) {
+	assistant := model.Message{RunID: "run", Status: "success"}
+	recorder := &messageTraceRecorder{cfg: config.Config{ProcessTraceEnabled: true}, ephemeral: true, assistant: &assistant}
+	early := llm.ToolCall{ToolCallID: "early", ToolType: "web_search_call", ToolName: "web_search", Status: "completed"}
+	later := llm.ToolCall{ToolCallID: "later", ToolType: "web_search_call", ToolName: "web_search", Status: "completed"}
+	var preambles streamedToolPreambles
+	preambles.stage(recorder, llm.GenerateStreamEvent{ToolPreamble: "Observed the later call.", ServerToolCall: &later})
+	observed := make(map[string]string)
+	syncStreamingServerToolTrace(recorder, later, assistant.RunID, observed)
+	output := &llm.GenerateOutput{
+		Text: "Answer.", ServerToolCalls: []llm.ToolCall{early, later},
+		ProcessOrder: []llm.ProcessItemReference{
+			{AssistantText: "Recovered the early call."}, {ToolCallID: early.ToolCallID},
+			{AssistantText: "Observed the later call."}, {ToolCallID: later.ToolCallID},
+		},
+	}
+	finalizeStreamingOutputTrace(recorder, output, assistant.RunID, observed, &preambles)
+	recorder.complete()
+	recorder.publishToolPreambles(&assistant)
+	events := recorder.snapshot().Events
+	if len(events) != 4 || events[0].ContentMarkdown != "Observed the later call." || events[2].ContentMarkdown != "Recovered the early call." {
+		t.Fatalf("missing or duplicated preamble: %#v", events)
+	}
+	for index, id := range []string{"later", "early"} {
+		var payload tracePayload
+		event := events[2*index+1]
+		if err := json.Unmarshal([]byte(event.PayloadJSON), &payload); err != nil || len(payload.ToolCalls) != 1 || payload.ToolCalls[0].ToolCallID != id {
+			t.Fatalf("preamble was not followed by %q: %#v (%v)", id, event, err)
 		}
 	}
 }

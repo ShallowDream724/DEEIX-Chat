@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"net/url"
 	"strings"
@@ -770,20 +771,25 @@ func parseGeminiResponse(body []byte) (*portllm.GenerateOutput, error) {
 		return nil, err
 	}
 
-	text := extractGeminiText(parsed)
 	result := &portllm.GenerateOutput{
 		ResponseID:          strings.TrimSpace(getString(parsed["responseId"])),
 		ModelVersion:        strings.TrimSpace(getString(parsed["modelVersion"])),
-		Text:                text,
 		Reasoning:           extractGeminiReasoning(parsed),
 		Usage:               parseGeminiUsage(parsed),
 		ToolCalls:           parseGeminiFunctionCalls(parsed),
-		ServerToolCalls:     parseGeminiServerToolCalls(parsed),
+		ServerToolCalls:     make([]portllm.ToolCall, 0),
 		ServerSideToolUsage: parseGeminiServerSideToolUsage(parsed),
 		Citations:           parseGeminiCitations(parsed),
-		GeneratedImages:     extractGeminiGeneratedImages(parsed, text),
 		RawJSON:             string(body),
 	}
+	for part := range geminiResponseParts(parsed) {
+		if part.toolCall.ToolName != "" {
+			recordGeminiServerToolPart(result, part, false)
+		} else if thought, _ := part.content["thought"].(bool); !thought {
+			result.Text += strings.TrimSpace(getString(part.content["text"]))
+		}
+	}
+	result.GeneratedImages = extractGeminiGeneratedImages(parsed, result.Text)
 	return result, nil
 }
 
@@ -868,30 +874,76 @@ func parseGeminiFunctionCalls(parsed map[string]any) []portllm.ToolCall {
 	return result
 }
 
-func parseGeminiServerToolCalls(parsed map[string]any) []portllm.ToolCall {
-	if len(parsed) == 0 {
-		return make([]portllm.ToolCall, 0)
+type geminiResponsePart struct {
+	content           map[string]any
+	toolCall          portllm.ToolCall
+	candidate         int
+	selectedCandidate bool
+	startsTool        bool
+	codeExecution     bool
+}
+
+// geminiResponseParts pairs ordered content with the native calls observed at
+// each part. Response and candidate metadata carry traces without a position.
+func geminiResponseParts(parsed map[string]any) iter.Seq[geminiResponsePart] {
+	return func(yield func(geminiResponsePart) bool) {
+		for _, call := range parseGeminiExplicitServerToolCalls(parsed, -1) {
+			if !yield(geminiResponsePart{toolCall: call}) {
+				return
+			}
+		}
+		firstCandidate := true
+		for candidateIndex, rawCandidate := range asSlice(parsed["candidates"]) {
+			candidate := asMap(rawCandidate)
+			if len(candidate) == 0 {
+				continue
+			}
+			selected := firstCandidate
+			firstCandidate = false
+			for _, call := range parseGeminiExplicitServerToolCalls(candidate, candidateIndex) {
+				if !yield(geminiResponsePart{toolCall: call}) {
+					return
+				}
+			}
+			codeCalls := parseGeminiCodeExecutionServerToolCalls(candidate, candidateIndex)
+			for partIndex, raw := range asSlice(asMap(candidate["content"])["parts"]) {
+				part := asMap(raw)
+				if selected && !yield(geminiResponsePart{content: part}) {
+					return
+				}
+				for _, key := range []string{"serverSideToolInvocation", "server_side_tool_invocation", "toolInvocation", "tool_invocation"} {
+					call, ok := parseGeminiExplicitServerToolCall(asMap(part[key]), candidateIndex, partIndex)
+					if !ok {
+						continue
+					}
+					startsTool := call.ArgumentsJSON != "" ||
+						(call.Status == "in_progress" && call.OutputJSON == "" && call.ErrorJSON == "")
+					if !yield(geminiResponsePart{toolCall: call, candidate: candidateIndex, selectedCandidate: selected, startsTool: startsTool}) {
+						return
+					}
+				}
+				if len(codeCalls) > 0 && codeCalls[0].partIndex == partIndex {
+					code := codeCalls[0]
+					codeCalls = codeCalls[1:]
+					if !yield(geminiResponsePart{
+						toolCall: code.call, candidate: candidateIndex, selectedCandidate: selected, startsTool: code.startsTool, codeExecution: true,
+					}) {
+						return
+					}
+				}
+			}
+			if call, ok := parseGeminiGoogleSearchServerToolCall(candidate, candidateIndex); ok {
+				if !yield(geminiResponsePart{toolCall: call}) {
+					return
+				}
+			}
+			if call, ok := parseGeminiURLContextServerToolCall(candidate, candidateIndex); ok {
+				if !yield(geminiResponsePart{toolCall: call}) {
+					return
+				}
+			}
+		}
 	}
-	result := make([]portllm.ToolCall, 0)
-	for _, call := range parseGeminiExplicitServerToolCalls(parsed, -1) {
-		appendUniqueToolCall(&result, call)
-	}
-	for candidateIndex, rawCandidate := range asSlice(parsed["candidates"]) {
-		candidate := asMap(rawCandidate)
-		for _, call := range parseGeminiExplicitServerToolCalls(candidate, candidateIndex) {
-			appendUniqueToolCall(&result, call)
-		}
-		if call, ok := parseGeminiGoogleSearchServerToolCall(candidate, candidateIndex); ok {
-			appendUniqueToolCall(&result, call)
-		}
-		if call, ok := parseGeminiURLContextServerToolCall(candidate, candidateIndex); ok {
-			appendUniqueToolCall(&result, call)
-		}
-		for _, call := range parseGeminiCodeExecutionServerToolCalls(candidate, candidateIndex) {
-			appendUniqueToolCall(&result, call)
-		}
-	}
-	return result
 }
 
 func parseGeminiExplicitServerToolCalls(payload map[string]any, candidateIndex int) []portllm.ToolCall {
@@ -908,15 +960,6 @@ func parseGeminiExplicitServerToolCalls(payload map[string]any, candidateIndex i
 	for _, key := range keys {
 		for itemIndex, raw := range asSlice(payload[key]) {
 			if call, ok := parseGeminiExplicitServerToolCall(asMap(raw), candidateIndex, itemIndex); ok {
-				result = append(result, call)
-			}
-		}
-	}
-	content := asMap(payload["content"])
-	for partIndex, raw := range asSlice(content["parts"]) {
-		part := asMap(raw)
-		for _, key := range []string{"serverSideToolInvocation", "server_side_tool_invocation", "toolInvocation", "tool_invocation"} {
-			if call, ok := parseGeminiExplicitServerToolCall(asMap(part[key]), candidateIndex, partIndex); ok {
 				result = append(result, call)
 			}
 		}
@@ -1040,22 +1083,30 @@ func parseGeminiURLContextServerToolCall(candidate map[string]any, candidateInde
 	}, true
 }
 
-func parseGeminiCodeExecutionServerToolCalls(candidate map[string]any, candidateIndex int) []portllm.ToolCall {
+type geminiCodeExecutionPart struct {
+	call       portllm.ToolCall
+	partIndex  int
+	startsTool bool
+}
+
+func parseGeminiCodeExecutionServerToolCalls(candidate map[string]any, candidateIndex int) []geminiCodeExecutionPart {
 	content := asMap(candidate["content"])
 	parts := asSlice(content["parts"])
-	result := make([]portllm.ToolCall, 0)
-	currentIndex := -1
-	for _, raw := range parts {
+	var result []geminiCodeExecutionPart
+	for partIndex, raw := range parts {
 		part := asMap(raw)
 		executableCode := asMap(part["executableCode"])
 		if len(executableCode) > 0 {
-			currentIndex++
-			result = append(result, portllm.ToolCall{
-				ToolCallID:    geminiServerToolCallID("code_execution", candidateIndex, currentIndex),
-				ToolType:      "code_execution",
-				ToolName:      "code_execution",
-				ArgumentsJSON: normalizeJSONString(executableCode),
-				Status:        "requested",
+			result = append(result, geminiCodeExecutionPart{
+				partIndex:  partIndex,
+				startsTool: true,
+				call: portllm.ToolCall{
+					ToolCallID:    geminiServerToolCallID("code_execution", candidateIndex, len(result)),
+					ToolType:      "code_execution",
+					ToolName:      "code_execution",
+					ArgumentsJSON: normalizeJSONString(executableCode),
+					Status:        "requested",
+				},
 			})
 			continue
 		}
@@ -1063,19 +1114,21 @@ func parseGeminiCodeExecutionServerToolCalls(candidate map[string]any, candidate
 		if len(executionResult) == 0 {
 			continue
 		}
-		if currentIndex < 0 {
-			currentIndex = 0
-			result = append(result, portllm.ToolCall{
-				ToolCallID: geminiServerToolCallID("code_execution", candidateIndex, currentIndex),
-				ToolType:   "code_execution",
-				ToolName:   "code_execution",
+		if len(result) == 0 {
+			result = append(result, geminiCodeExecutionPart{
+				partIndex: partIndex,
+				call: portllm.ToolCall{
+					ToolCallID: geminiServerToolCallID("code_execution", candidateIndex, 0),
+					ToolType:   "code_execution",
+					ToolName:   "code_execution",
+				},
 			})
 		}
-		idx := len(result) - 1
-		result[idx].OutputJSON = normalizeJSONString(executionResult)
-		result[idx].Status = geminiCodeExecutionStatus(executionResult)
-		if result[idx].Status == "error" {
-			result[idx].ErrorJSON = normalizeJSONString(executionResult)
+		call := &result[len(result)-1].call
+		call.OutputJSON = normalizeJSONString(executionResult)
+		call.Status = geminiCodeExecutionStatus(executionResult)
+		if call.Status == "error" {
+			call.ErrorJSON = call.OutputJSON
 		}
 	}
 	return result
@@ -1365,26 +1418,25 @@ func applyGeminiStreamChunk(
 	}
 	result.Citations = appendUniqueStrings(result.Citations, parseGeminiCitations(parsed)...)
 	result.ServerSideToolUsage = mergeGeminiServerSideToolUsage(result.ServerSideToolUsage, parseGeminiServerSideToolUsage(parsed))
-	for _, call := range parseGeminiServerToolCalls(parsed) {
-		merged := appendGeminiServerToolCall(result, call)
-		if onEvent != nil {
-			if err := onEvent(portllm.GenerateStreamEvent{
-				ServerToolCall: &merged,
-				ResponseID:     result.ResponseID,
-			}); err != nil {
-				return err
+	for part := range geminiResponseParts(parsed) {
+		if part.toolCall.ToolName != "" {
+			call, preamble := recordGeminiServerToolPart(result, part, true)
+			if call.ToolName == "code_execution" {
+				applyGeminiStreamServerToolUsage(result)
 			}
+			if onEvent != nil {
+				if err := onEvent(portllm.GenerateStreamEvent{
+					ServerToolCall: &call,
+					ToolPreamble:   preamble,
+					ResponseID:     result.ResponseID,
+				}); err != nil {
+					return err
+				}
+			}
+			continue
 		}
-	}
-	applyGeminiStreamServerToolUsage(result)
-
-	// 提取文本增量
-	candidate := firstMapItem(asSlice(parsed["candidates"]))
-	content := asMap(candidate["content"])
-	for _, raw := range asSlice(content["parts"]) {
-		part := asMap(raw)
-		if thought, ok := part["thought"].(bool); ok && thought {
-			think := extractReasoningDeltaText(part)
+		if thought, _ := part.content["thought"].(bool); thought {
+			think := extractReasoningDeltaText(part.content)
 			if think == "" {
 				continue
 			}
@@ -1392,7 +1444,7 @@ func applyGeminiStreamChunk(
 				EventType: "google.generate_content",
 				Kind:      "content_text",
 				Text:      think,
-				Signature: strings.TrimSpace(getString(part["thoughtSignature"])),
+				Signature: strings.TrimSpace(getString(part.content["thoughtSignature"])),
 			}
 			mergeReasoningDeltaOutput(&result.Reasoning, reasoning)
 			if onEvent != nil {
@@ -1405,7 +1457,7 @@ func applyGeminiStreamChunk(
 			}
 			continue
 		}
-		text := getString(part["text"])
+		text := getString(part.content["text"])
 		if text == "" {
 			continue
 		}
@@ -1419,27 +1471,11 @@ func applyGeminiStreamChunk(
 			}
 		}
 	}
+	applyGeminiStreamServerToolUsage(result)
 	result.GeneratedImages = append(result.GeneratedImages, extractGeminiGeneratedImages(parsed, result.Text)...)
 
 	// 函数调用（流式最后一帧可能包含）
-	for _, raw := range asSlice(content["parts"]) {
-		part := asMap(raw)
-		fc := asMap(part["functionCall"])
-		if len(fc) == 0 {
-			continue
-		}
-		arguments := normalizeJSONString(fc["args"])
-		if arguments == "" {
-			arguments = "{}"
-		}
-		result.ToolCalls = append(result.ToolCalls, portllm.ToolCall{
-			ToolType:         "function",
-			ToolName:         strings.TrimSpace(getString(fc["name"])),
-			ArgumentsJSON:    arguments,
-			ThoughtSignature: strings.TrimSpace(getString(part["thoughtSignature"])),
-			Status:           "requested",
-		})
-	}
+	result.ToolCalls = append(result.ToolCalls, parseGeminiFunctionCalls(parsed)...)
 
 	// usageMetadata（最后一帧携带完整统计）
 	if usage := parseGeminiUsage(parsed); usage != (portllm.Usage{}) {
@@ -1455,55 +1491,48 @@ func applyGeminiStreamChunk(
 	return nil
 }
 
-func appendGeminiServerToolCall(result *portllm.GenerateOutput, call portllm.ToolCall) portllm.ToolCall {
-	if result == nil {
-		return call
+func recordGeminiServerToolPart(result *portllm.GenerateOutput, part geminiResponsePart, streaming bool) (portllm.ToolCall, string) {
+	call := part.toolCall
+	if streaming && part.codeExecution {
+		call.ToolCallID = geminiStreamCodeExecutionID(result.ServerToolCalls, part)
 	}
-	call = normalizeGeminiStreamServerToolCallID(result.ServerToolCalls, call)
+	preamble := ""
+	if part.startsTool && part.selectedCandidate && !geminiHasToolBoundary(result.ProcessOrder, call.ToolCallID) {
+		preamble = foldNativeToolPreamble(result, call.ToolCallID)
+	}
 	appendUniqueToolCall(&result.ServerToolCalls, call)
 	for _, item := range result.ServerToolCalls {
 		if shouldMergeToolCall(item, call) {
-			return item
+			return item, preamble
 		}
 	}
-	return call
+	return call, preamble
 }
 
-func normalizeGeminiStreamServerToolCallID(existing []portllm.ToolCall, call portllm.ToolCall) portllm.ToolCall {
-	if strings.TrimSpace(call.ToolName) != "code_execution" && strings.TrimSpace(call.ToolType) != "code_execution" {
-		return call
-	}
-	hasInput := strings.TrimSpace(call.ArgumentsJSON) != ""
-	hasOutput := strings.TrimSpace(call.OutputJSON) != "" || strings.TrimSpace(call.ErrorJSON) != ""
-	if hasInput && !hasOutput {
-		if item, ok := latestGeminiPendingCodeExecution(existing); ok && strings.TrimSpace(item.OutputJSON) == "" && strings.TrimSpace(item.ErrorJSON) == "" {
-			call.ToolCallID = item.ToolCallID
-			return call
+func geminiHasToolBoundary(order []portllm.ProcessItemReference, callID string) bool {
+	if callID != "" {
+		for _, ref := range order {
+			if ref.ToolCallID == callID {
+				return true
+			}
 		}
-		call.ToolCallID = geminiServerToolCallID("code_execution", 0, countGeminiCodeExecutionCalls(existing))
-		return call
 	}
-	if !hasInput && hasOutput {
-		if item, ok := latestGeminiPendingCodeExecution(existing); ok {
-			call.ToolCallID = item.ToolCallID
-			return call
-		}
-		call.ToolCallID = geminiServerToolCallID("code_execution", 0, countGeminiCodeExecutionCalls(existing))
-	}
-	return call
+	return false
 }
 
-func latestGeminiPendingCodeExecution(items []portllm.ToolCall) (portllm.ToolCall, bool) {
-	for idx := len(items) - 1; idx >= 0; idx-- {
-		item := items[idx]
-		if strings.TrimSpace(item.ToolName) != "code_execution" && strings.TrimSpace(item.ToolType) != "code_execution" {
+func geminiStreamCodeExecutionID(existing []portllm.ToolCall, part geminiResponsePart) string {
+	prefix := fmt.Sprintf("gemini_code_execution_%d_", part.candidate)
+	for idx := len(existing) - 1; idx >= 0; idx-- {
+		item := existing[idx]
+		if !strings.HasPrefix(item.ToolCallID, prefix) || item.OutputJSON != "" || item.ErrorJSON != "" {
 			continue
 		}
-		if strings.TrimSpace(item.OutputJSON) == "" && strings.TrimSpace(item.ErrorJSON) == "" {
-			return item, true
+		if !part.startsTool || item.ArgumentsJSON == part.toolCall.ArgumentsJSON {
+			return item.ToolCallID
 		}
+		break
 	}
-	return portllm.ToolCall{}, false
+	return geminiServerToolCallID("code_execution", part.candidate, countGeminiCodeExecutionCalls(existing))
 }
 
 func countGeminiCodeExecutionCalls(items []portllm.ToolCall) int {

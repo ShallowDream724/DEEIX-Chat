@@ -65,13 +65,14 @@ func TestResponsesGeneratedFilesAvoidAmbiguousSameNameLinks(t *testing.T) {
 
 func TestResponsesGeneratedFilesStreamingAndCompletedMerge(t *testing.T) {
 	result := &portllm.GenerateOutput{}
+	var textState responsesStreamText
 	a := containerFileAnnotation("cntr_test", "cfile_a", "report.pdf")
 	for _, event := range []map[string]any{
 		{"type": "response.output_text.annotation.added", "annotation": a},
 		{"type": "response.output_item.done", "item": containerFileMessage("[A](sandbox:/mnt/data/report.pdf)", a)},
 		{"type": "response.completed", "response": map[string]any{"id": "resp_test", "output": []any{containerFileMessage("[B](sandbox:/mnt/data/data.csv)", containerFileAnnotation("cntr_test", "cfile_b", "data.csv"))}}},
 	} {
-		if err := applyResponsesStreamEvent(portllm.AdapterOpenAIResponses, "", event, "", result, nil); err != nil {
+		if err := applyResponsesStreamEvent(portllm.AdapterOpenAIResponses, "", event, "", result, &textState, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

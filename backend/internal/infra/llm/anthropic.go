@@ -916,8 +916,6 @@ func parseAnthropicResponse(body []byte, classifier anthropicToolClassifier) (*p
 
 	result := &portllm.GenerateOutput{
 		ResponseID:          strings.TrimSpace(getString(parsed["id"])),
-		Text:                extractAnthropicText(parsed),
-		Reasoning:           extractAnthropicReasoning(parsed),
 		Usage:               parseAnthropicUsage(parsed),
 		ToolCalls:           toolCalls,
 		ServerToolCalls:     parseAnthropicServerToolUse(parsed),
@@ -925,48 +923,50 @@ func parseAnthropicResponse(body []byte, classifier anthropicToolClassifier) (*p
 		RawJSON:             string(body),
 		Citations:           parseResponseCitations(parsed),
 	}
-	for _, raw := range asSlice(parsed["content"]) {
-		if block := asMap(raw); isDeepSeekNativeBlock(block) {
-			appendDeepSeekState(result, portllm.AdapterAnthropicMessages, block)
-		}
-	}
+	parseAnthropicResponseContent(result, asSlice(parsed["content"]))
 	if len(asMap(parsed["error"])) > 0 {
 		return result, parseAnthropicError(502, body, nil)
 	}
 	return result, nil
 }
 
-// extractAnthropicText 从 content 数组中提取所有 text block 的文字。
-func extractAnthropicText(parsed map[string]any) string {
-	chunks := make([]string, 0)
-	for _, raw := range asSlice(parsed["content"]) {
+func parseAnthropicResponseContent(result *portllm.GenerateOutput, content []any) {
+	var text strings.Builder
+	var reasoning portllm.ReasoningOutput
+	hasServerTools := len(result.ServerToolCalls) > 0
+	for index, raw := range content {
 		block := asMap(raw)
-		if getString(block["type"]) == "text" {
-			if text := strings.TrimSpace(getString(block["text"])); text != "" {
-				chunks = append(chunks, text)
-			}
+		if isDeepSeekNativeBlock(block) {
+			appendDeepSeekState(result, portllm.AdapterAnthropicMessages, block)
 		}
-	}
-	return strings.Join(chunks, "")
-}
-
-func extractAnthropicReasoning(parsed map[string]any) *portllm.ReasoningOutput {
-	result := &portllm.ReasoningOutput{}
-	for _, raw := range asSlice(parsed["content"]) {
-		block := asMap(raw)
 		blockType := strings.TrimSpace(getString(block["type"]))
 		switch {
+		case blockType == "text":
+			text.WriteString(strings.TrimSpace(getString(block["text"])))
+		case blockType == "server_tool_use":
+			result.Text = text.String()
+			text.Reset()
+			foldNativeToolPreamble(result, strings.TrimSpace(getString(block["id"])))
 		case strings.Contains(blockType, "thinking") || strings.Contains(blockType, "reason"):
-			result.Text += extractReasoningDeltaText(block)
-			if signature := strings.TrimSpace(getString(block["signature"])); signature != "" {
-				result.Signature = signature
+			segment := portllm.ReasoningOutput{
+				Text:      extractReasoningDeltaText(block),
+				Signature: strings.TrimSpace(getString(block["signature"])),
+			}
+			reasoning.Text += segment.Text
+			if segment.Signature != "" {
+				reasoning.Signature = segment.Signature
+			}
+			if hasServerTools && (strings.TrimSpace(segment.Text) != "" || segment.Signature != "") {
+				segment.ItemID = fmt.Sprint(index)
+				reasoning.Segments = append(reasoning.Segments, segment)
+				result.ProcessOrder = append(result.ProcessOrder, portllm.ProcessItemReference{ReasoningItemID: segment.ItemID})
 			}
 		}
 	}
-	if strings.TrimSpace(result.Text) == "" && strings.TrimSpace(result.Signature) == "" {
-		return nil
+	result.Text = text.String()
+	if strings.TrimSpace(reasoning.Text) != "" || reasoning.Signature != "" {
+		result.Reasoning = &reasoning
 	}
-	return result
 }
 
 // parseAnthropicUsage 解析 Anthropic usage 字段。
@@ -1317,6 +1317,8 @@ func applyAnthropicStreamEvent(
 		}
 		index := anthropicContentBlockIndex(parsed)
 		switch strings.TrimSpace(getString(block["type"])) {
+		case "text":
+			return appendAnthropicStreamText(result, getString(block["text"]), onEvent)
 		case "tool_use":
 			toolName := strings.TrimSpace(getString(block["name"]))
 			if classifier.isUnsupportedNativeClientToolUse(toolName) {
@@ -1354,9 +1356,11 @@ func applyAnthropicStreamEvent(
 				ArgumentsJSON: normalizeJSONString(block["input"]),
 				Status:        "in_progress",
 			})
+			preamble := foldNativeToolPreamble(result, toolCall.ToolCallID)
 			if onEvent != nil {
 				return onEvent(portllm.GenerateStreamEvent{
 					ServerToolCall: &toolCall,
+					ToolPreamble:   preamble,
 					ResponseID:     result.ResponseID,
 				})
 			}
@@ -1382,17 +1386,7 @@ func applyAnthropicStreamEvent(
 		}
 		deltaType := strings.TrimSpace(getString(delta["type"]))
 		if deltaType == "text_delta" {
-			text := getString(delta["text"])
-			if text == "" {
-				return nil
-			}
-			result.Text += text
-			if onEvent != nil {
-				return onEvent(portllm.GenerateStreamEvent{
-					Delta:      text,
-					ResponseID: result.ResponseID,
-				})
-			}
+			return appendAnthropicStreamText(result, getString(delta["text"]), onEvent)
 		}
 		if deltaType == "input_json_delta" {
 			partial := getString(delta["partial_json"])
@@ -1507,6 +1501,17 @@ func applyAnthropicStreamEvent(
 	}
 
 	return nil
+}
+
+func appendAnthropicStreamText(result *portllm.GenerateOutput, text string, onEvent func(portllm.GenerateStreamEvent) error) error {
+	if text == "" {
+		return nil
+	}
+	result.Text += text
+	if onEvent == nil {
+		return nil
+	}
+	return onEvent(portllm.GenerateStreamEvent{Delta: text, ResponseID: result.ResponseID})
 }
 
 func anthropicContentBlockIndex(parsed map[string]any) int {
