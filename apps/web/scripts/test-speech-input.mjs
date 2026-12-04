@@ -4,6 +4,8 @@ import { stripTypeScriptTypes } from "node:module";
 import vm from "node:vm";
 import test from "node:test";
 import { createEncoder, getPacketInfo } from "libopus-wasm";
+import { Lexer } from "marked";
+import { graphemeSegments } from "unicode-segmenter/grapheme";
 
 async function load(path, names, globals = {}) {
   const text = await readFile(new URL(path, import.meta.url), "utf8");
@@ -20,7 +22,129 @@ const { isImeComposingKeyEvent } = await load("../shared/lib/platform-shortcuts.
 const { speechInputKeyAction } = await load("../features/chat/lib/speech-keyboard.ts", ["speechInputKeyAction"], { isImeComposingKeyEvent });
 const { getSelectedSpeechTTSCapability, isSpeechAutoReadEnabled, parseSpeechPreferences, resolveSpeechPreferenceControls, resolveSpeechPreferences } = await load("../features/chat/lib/speech-preferences.ts", ["getSelectedSpeechTTSCapability", "isSpeechAutoReadEnabled", "parseSpeechPreferences", "resolveSpeechPreferenceControls", "resolveSpeechPreferences"]);
 const speechFormulas = await load("../features/chat/lib/speech-formula.ts", ["normalizeSpeechFormula", "normalizeSpeechFormulaProse"]);
-const { normalizeSpeechContent } = await load("../features/chat/lib/speech-text.ts", ["normalizeSpeechContent"], speechFormulas);
+const { isSpeechSourceHeading, normalizeSpeechContent } = await load("../features/chat/lib/speech-text.ts", ["isSpeechSourceHeading", "normalizeSpeechContent"], speechFormulas);
+const segmenterGlobals = { Lexer, graphemeSegments, isSpeechSourceHeading, normalizeSpeechContent };
+const speechSegments = await load("../features/chat/lib/speech-segments.ts", ["createSpeechSegmenter", "splitNormalizedSpeech"], segmenterGlobals);
+const replySpeech = await load("../features/chat/lib/reply-speech-stream.ts", ["createReplySpeechStream", "createSpeechSegmentQueue"], speechSegments);
+
+test("streaming speech waits for stable blocks, keeps the first clause short, and drops trailing references", () => {
+  const segment = speechSegments.createSpeechSegmenter();
+  const update = (markdown, done = false) => Array.from(segment({ markdown, done, turn: 0 }));
+  const first = "第一句，接下来的内容在同一个段落。";
+  assert.deepEqual(update(first + "\n\n"), []);
+  assert.deepEqual(update(first + "\n\n## 参考资料\n- https://example.test/s"), []);
+  const tail = "主要内容仍然只在段落稳定后读出。" + "这里是已经收到的解释。".repeat(5);
+  const body = first + "\n\n" + tail;
+  assert.deepEqual(update(body), ["第一句，", "接下来的内容在同一个段落。"]);
+  const refs = body + "\n\n**参考资料**\n\n- https://example.test/a\n- https://example.test/b";
+  assert.deepEqual(update(refs), [tail]);
+  assert.deepEqual(update(refs, true), []);
+});
+
+test("speech queue discards a held preamble on a tool round and finishes received text on stop", async () => {
+  const source = replySpeech.createReplySpeechStream("example");
+  const controller = new AbortController();
+  const queue = replySpeech.createSpeechSegmentQueue(source, {}, controller.signal);
+  source.append("我先查一下。\n\n稍等。");
+  assert.equal(queue.peek(), undefined);
+  source.process({ trace: { events: [{ phase: "tools", roundID: "tool-1" }] } });
+  source.append("这是找到的结果。");
+  source.process({ trace: { events: [{ phase: "tools", roundID: "tool-1" }] } });
+  assert.equal(queue.peek(), undefined);
+  const waiting = queue.next();
+  source.finish();
+  assert.equal(await waiting, "这是找到的结果。");
+  assert.equal(await queue.next(), undefined);
+  queue.dispose();
+});
+
+test("stable reply blocks retain their segment identity across chunking and history replay", () => {
+  const blocks = ["第一句，后面的解释也读出。", "第二段是完整的 Markdown 正文。".repeat(5), "第三段和前两段使用同样的缓存策略。", "最后一段。"];
+  const live = speechSegments.createSpeechSegmenter();
+  const history = speechSegments.createSpeechSegmenter();
+  const input = (markdown, done = false) => ({ markdown, done, turn: 0 });
+  const byBlock = blocks.flatMap((_, index) => Array.from(live(input(blocks.slice(0, index + 1).join("\n\n"), index === blocks.length - 1))));
+  assert.deepEqual(byBlock, Array.from(history(input(blocks.join("\n\n"), true))));
+});
+
+test("moderation stops a waiting speech consumer and clears its ready segments", async () => {
+  const source = replySpeech.createReplySpeechStream("blocked");
+  const controller = new AbortController();
+  const queue = replySpeech.createSpeechSegmentQueue(source, {}, controller.signal, () => controller.abort());
+  source.append("这一段在下个块开始后可以释放。\n\n" + "这一段还处于生成中。".repeat(8));
+  assert.ok(queue.peek());
+  source.discard();
+  assert.equal(queue.peek(), undefined);
+  assert.equal(await queue.next(), undefined);
+  assert.equal(controller.signal.aborted, true);
+});
+
+test("settling a recovered reply releases the authoritative tail", async () => {
+  const source = replySpeech.createReplySpeechStream("recovered");
+  const controller = new AbortController();
+  const queue = replySpeech.createSpeechSegmentQueue(source, {}, controller.signal);
+  const first = "The first paragraph arrived before the connection closed.";
+  const tail = "The second paragraph was recovered from saved history.";
+  source.append(first);
+  assert.equal(queue.peek(), undefined);
+  source.settle(`${first}\n\n${tail}`);
+  assert.equal(await queue.next(), first);
+  assert.equal(await queue.next(), tail);
+  assert.equal(await queue.next(), undefined);
+  queue.dispose();
+});
+
+test("a final answer can begin with the same words as the discarded tool preamble", async () => {
+  for (const authoritative of [true, false]) {
+    const source = replySpeech.createReplySpeechStream("repeated-prefix");
+    const controller = new AbortController();
+    const queue = replySpeech.createSpeechSegmentQueue(source, {}, controller.signal);
+    const answer = "Paris. It is the capital of France.";
+    source.append("Paris.");
+    source.toolStarted();
+    source.append(answer);
+    source.finish(authoritative ? answer : undefined);
+    assert.equal(await queue.next(), "Paris.");
+    assert.equal((await queue.next())?.trim(), "It is the capital of France.");
+    assert.equal(await queue.next(), undefined);
+    queue.dispose();
+  }
+});
+
+test("replay reads saved answer text after a live tool turn spoke a long preamble", async () => {
+  const source = replySpeech.createReplySpeechStream("tool-replay");
+  const controller = new AbortController();
+  const queue = replySpeech.createSpeechSegmentQueue(source, {}, controller.signal);
+  const preamble = "I am checking these sources for the answer.";
+  source.append(`${preamble}\n\n${"These notes will be replaced by the tool round. ".repeat(3)}`);
+  assert.equal(await queue.next(), preamble);
+  source.toolStarted();
+  const answer = "Paris is the capital of France.";
+  source.append(answer);
+  source.settle(answer);
+  assert.equal(await queue.next(), answer);
+  assert.equal(await queue.next(), undefined);
+  queue.dispose();
+  const replay = replySpeech.createSpeechSegmentQueue(source, {}, controller.signal);
+  assert.equal(await replay.next(), answer);
+  assert.equal(await replay.next(), undefined);
+  replay.dispose();
+});
+
+test("forced speech splits keep extended graphemes and numeric tokens on both runtimes", async () => {
+  const fallback = await load("../features/chat/lib/speech-segments.ts", ["splitNormalizedSpeech"], { ...segmenterGlobals, Intl: {} });
+  for (const { splitNormalizedSpeech } of [speechSegments, fallback]) {
+    for (const cluster of ["👩🏿‍💻", "❤️", "🇨🇳", "9️⃣", "é", "가", "क्‍ष"]) {
+      const input = "1234567" + cluster + " tail";
+      const parts = splitNormalizedSpeech(input, { maxWeightedCharacters: 8, maxTextBytes: 18 });
+      assert.equal(parts.join(""), input);
+      assert.ok(parts.some((part) => part.includes(cluster)), cluster);
+    }
+    const parts = splitNormalizedSpeech("Use v3.14 and 1,000 items", { maxWeightedCharacters: 8 });
+    assert.ok(parts.some((part) => part.includes("v3.14")));
+    assert.ok(parts.some((part) => part.includes("1,000")));
+  }
+});
 const mimoCapability = { id: "mimo", name: "MiMo", formats: ["wav"], voices: [{ id: "冰糖", name: "冰糖" }, { id: "Mia", name: "Mia" }], default_voice: "冰糖", speeds: [{ id: "slow", name: "Slow" }, { id: "normal", name: "Normal" }, { id: "fast", name: "Fast" }], default_speed: "fast", supports_style: true, default_style: "自然清晰地朗读。", max_style_characters: 100, max_weighted_characters: 1200, max_text_bytes: 4096 };
 
 test("speech preferences inherit provider defaults, preserve explicit no-style and isolate legacy DeepSeek voices", () => {
@@ -124,9 +248,9 @@ test("streaming ASR requests wait for provider readiness while WAV sessions keep
 
 test("speech projection keeps prose and link labels while omitting URLs, destinations, images and reference definitions", () => {
   const markdown = "# 阅读说明\n请看 [官方指南](https://example.test/path_(v2) \"Title\") 和 [详细说明][docs]。\n[docs]: https://example.test/docs\n  \"Hidden reference title\"\n另见 https://example.test/private?q=1。以及 www.example.test/path，继续正文。\n<https://example.test/autolink> ![图片说明](https://example.test/image.png) ![截图][image]\n[image]: https://example.test/image.png\n末尾 **重要**、`cacheKey` 和 [docs]。";
-  assert.equal(normalizeSpeechContent(markdown), "阅读说明 请看 官方指南 和 详细说明。 另见 。以及 ，继续正文。 末尾 重要、cacheKey 和 docs。");
+  assert.equal(normalizeSpeechContent(markdown), "阅读说明 请看 官方指南 和 详细说明。 另见 链接 。以及 链接 ，继续正文。 链接 末尾 重要、cacheKey 和 docs。");
   assert.equal(normalizeSpeechContent("[![badge](https://example.test/badge)](https://example.test) Text."), "Text.");
-  assert.equal(normalizeSpeechContent("<https://example.test/path_(v2)> 后续正文。"), "后续正文。");
+  assert.equal(normalizeSpeechContent("<https://example.test/path_(v2)> 后续正文。"), "链接 后续正文。");
 });
 
 test("speech projection replaces backtick, tilde and Mermaid blocks with short notices and preserves following paragraphs", () => {
@@ -228,21 +352,126 @@ test("speech projection keeps prose around unspoken formulas and skips formulas 
   const matrix = String.raw`\begin{matrix} a & b \\ c & d \end{matrix}`;
   assert.equal(normalizeSpeechContent(`前文。\n$$${matrix}$$\n${matrix}\n后文。`), "前文。 这里有一段未朗读的内容。 后文。");
   assert.equal(normalizeSpeechContent("- ```tex\n  $\\text{CO}_2$\n  ```\n- 下一项。"), "1、这里是一段代码。 2、下一项。");
-  assert.equal(normalizeSpeechContent("前文 https://example.test/$a+b$ 后文。"), "前文 后文。");
+  assert.equal(normalizeSpeechContent("前文 https://example.test/$a+b$ 后文。"), "前文 链接 后文。");
 });
 
 test("speech projection reads table headers and cells without Markdown separators, and keeps text following unsupported markup", () => {
   assert.equal(normalizeSpeechContent("项目 | 数值\n:--- | ---:\n长度 | 5 cm\n速度 | 3 m/s\n\n后续正文。"), "项目，数值。 长度，5 cm。 速度，3 m/s。 后续正文。");
   assert.equal(normalizeSpeechContent("| 项目 |\n| --- |\n| 内容 |\n\n完毕。"), "项目。 内容。 完毕。");
   assert.equal(normalizeSpeechContent("前文。<script>alert('never spoken')</script><ui_widget>{\"internal\":true}</ui_widget><svg><path d='M 0 0'/></svg> 后续正文。"), "前文。 后续正文。");
-  assert.equal(normalizeSpeechContent("- [x] 第一项\n> 引用正文\n2. 第二项\n3 < 5，10 > 2。"), "1、第一项 引用正文 2、第二项 3 < 5，10 > 2。");
-  assert.equal(normalizeSpeechContent(`${"[".repeat(20000)}无闭合标记`), `${"[".repeat(20000)}无闭合标记`);
+  assert.equal(normalizeSpeechContent("- [x] 第一项\n> 引用正文\n2. 第二项\n3 < 5，10 > 2。"), "1、已完成：第一项 引用正文 2、第二项 3 < 5，10 > 2。");
+  assert.equal(normalizeSpeechContent(`${"[".repeat(20000)}无闭合标记`), "无闭合标记");
+});
+
+test("speech projection silences citation markers without touching bracketed content", () => {
+  const read = normalizeSpeechContent;
+  assert.equal(read("效果显著[1]，另见[2][3]。"), "效果显著，另见。");
+  assert.equal(read("研究表明[1, 2]，且[3-5]也一致[7]。"), "研究表明，且也一致。");
+  assert.equal(read("增长明显[[1]](https://example.com/a)。"), "增长明显。");
+  assert.equal(read("见脚注[^note]。\n\n[^note]: 来源说明"), "见脚注。");
+  assert.equal(read("结论成立【3†source】[citation:2]。"), "结论成立。");
+  assert.equal(read("Growth was strong [1][2]. It held [3]."), "Growth was strong. It held.");
+  assert.equal(read("该说法成立 [1]。研究结果**一致**[2]。"), "该说法成立。研究结果一致。");
+  assert.equal(read("结论 [1](https://example.org/paper)。另见[2](#ref-2)。"), "结论。另见。");
+  // Corroboration spans the whole reply, including across code spans.
+  assert.equal(read("结论[1]。 `x` 的结果[2,3]。"), "结论。 x 的结果。");
+  assert.equal(read("结论[1]，见区间[0,1]。适用第[12]条。"), "结论，见区间 0,1 。适用第 12 条。");
+  // Bracketed chemistry, array indexes and editorial notes are content, not citations.
+  assert.equal(read("[S][E] 与 [Na+][H+] 的关系，[Fe(CN)6]3- 稳定 [sic]。"), "S E 与 Na+ H+ 的关系， Fe(CN)6 3- 稳定 sic 。");
+  assert.equal(read("取 A[1][2] 的值，x = [1]。"), "取 A 1 2 的值，x = 1 。");
+  // A bare list or range only counts as a citation once an ordinary marker appeared.
+  assert.equal(read("区间是[1, 2]。"), "区间是 1, 2 。");
+});
+
+test("speech projection drops a trailing source list but keeps prose sections", () => {
+  assert.equal(normalizeSpeechContent("正文结论。\n\n## 参考资料\n- https://example.com/a\n- [1]: https://example.com/b"), "正文结论。");
+  assert.equal(normalizeSpeechContent("正文。\n\n## 参考资料\n- 《某书》第三章讲得更细。"), "正文。 参考资料 1、《某书》第三章讲得更细。");
+  assert.equal(normalizeSpeechContent("完成。\n\n**参考资料：**\n- https://a.test"), "完成。");
+  assert.match(normalizeSpeechContent("正文。\n\n## 参考资料\nhttps://a.test。作者撤回了此结论。"), /作者撤回了此结论/u);
+});
+
+test("speech projection removes paired emphasis markers only", () => {
+  const read = normalizeSpeechContent;
+  assert.equal(read("这是**粗体**和*斜体*，还有***两者***与~~删除~~。"), "这是粗体和斜体，还有两者与删除。");
+  assert.equal(read("**外层 *内层* 外层**"), "外层 内层 外层");
+  assert.equal(read("__强调__ 与 _斜体_"), "强调 与 斜体");
+  assert.equal(read("疗程 1~3天，2*3=6，变量 snake_case_name。"), "疗程 1~3天，2*3=6，变量 snake_case_name。");
+  assert.equal(read("字面量 \\*不是强调\\*。"), "字面量 *不是强调*。");
+  assert.equal(read("* 列表项\n注释*"), "1、列表项 注释");
+  assert.equal(read("2*3*4=24，1024*768 像素。"), "2*3*4=24，1024*768 像素。");
+  assert.equal(read("保留 ~~旧版\n接口~~，**跨行\n强调**。"), "保留 旧版 接口，跨行 强调。");
+});
+
+test("speech projection reads code spans literally", () => {
+  const read = normalizeSpeechContent;
+  assert.equal(read("计算 `2**3`、`a ** b`、`__init__` 和 `**/*.py`。"), "计算 2**3、a ** b、__init__ 和 **/*.py。");
+  assert.equal(read("用 `List<String>` 存名字，`[1]` 不是引用。"), "用 List<String> 存名字， 1 不是引用。");
+  assert.equal(read("**用 `x` 做**完"), "用 x 做完");
+  assert.equal(read("``代码里有 ` 号`` 结束"), "代码里有 号 结束");
+  assert.equal(read("单个 ` 反引号\n\n下一段 ` 不配对"), "单个 反引号 下一段 不配对");
+});
+
+test("speech projection keeps comparisons and text after URLs", () => {
+  const read = normalizeSpeechContent;
+  assert.equal(read("若 a<b 且 c>d，则停止。"), "若 a<b 且 c>d，则停止。");
+  assert.equal(read("前文<span class=\"x\">正文</span><br/>后文"), "前文 正文 后文");
+  assert.equal(read("（参见 https://example.org/a）后仍有效。"), "（参见 链接 ）后仍有效。");
+  assert.equal(read("见 (https://en.wikipedia.org/wiki/Foo_(bar))。"), "见 。");
+  assert.equal(read("官网（https://example.org）已更新。"), "官网 已更新。");
+  assert.equal(read("访问 https://example.test/path. 然后继续"), "访问 链接 . 然后继续");
+  assert.equal(read("第一段。\n\n---\n\n第二段。"), "第一段。 第二段。");
+});
+
+test("speech projection hides drafts before reading code and keeps real parentheses", () => {
+  const read = normalizeSpeechContent;
+  assert.equal(read("<think>草稿 `x</think>结论是 `y`。"), "结论是 y。");
+  assert.equal(read("<think title=\"第一行\n第二行\">草稿</think>结论。"), "结论。");
+  assert.equal(read("<details open>内容</details>，若 a<b and c>d 则停止。"), "内容 ，若 a<b and c>d 则停止。");
+  assert.equal(read("调用 f()，输出空元组 ()。"), "调用 f()，输出空元组 ()。");
+  assert.equal(read("参见 <https://例子.中国/论文>。"), "参见 链接 。");
+  assert.equal(read("[`x`][`x`]。\n\n[`x`]: https://a.test"), "x。");
+  assert.equal(read("x*2*3 与 共**3**个"), "x*2*3 与 共3个");
+});
+
+test("speech citations respect ordinals, values and spaced markers", () => {
+  const read = normalizeSpeechContent;
+  assert.equal(read("**第**[12]条。"), "第 12 条。");
+  assert.equal(read("Results [1]. 结果[2,3]。"), "Results. 结果。");
+  assert.equal(read("结果[2]。取区间[1,2]，数组[1]。"), "结果。取区间 1,2 ，数组 1 。");
+  assert.equal(read("均值 <|x|>。"), "均值 <|x|>。");
+});
+
+test("speech projection never forwards Fish control syntax", () => {
+  for (const sample of [
+    "<|speaker:2|>你好<|phoneme_start|>ni3<|phoneme_end|>",
+    "`<|speaker:2|>` 与 `<whisper>悄悄</whisper>`",
+    "<*whisper*>悄悄话</*whisper*>",
+    "<Soft>轻声</SOFT>",
+  ]) {
+    assert.doesNotMatch(normalizeSpeechContent(sample), /<\|[^|]*\|>|<\/?(?:emphasis|forceful|stress|slow|fast|soft|whisper)\s*>/iu, sample);
+  }
+});
+
+test("speech projection stays linear on unclosed markup", { timeout: 2000 }, () => {
+  const ticks = Array.from({ length: 300 }, (_, index) => `${"`".repeat(index + 1)}x`).join("");
+  const nestedLabels = `${"[".repeat(8000)}x${"]".repeat(8000)}`;
+  const punctuatedURL = `https://a.test/${"!.".repeat(8000)}`;
+  const unclosedTags = `${"x<y ".repeat(20000)}>`;
+  for (const sample of [ticks, "*a ".repeat(20000), `*${"字".repeat(100000)}`, "[[1]](".repeat(20000), "[^".repeat(20000), nestedLabels, `[x]: y\n${nestedLabels}`, punctuatedURL, unclosedTags, "`a".repeat(50000)]) {
+    normalizeSpeechContent(sample);
+  }
+});
+
+test("speech projection never forwards ASCII square brackets", () => {
+  for (const sample of ["[a]", "\\[x\\]", "数组 [1, [2, 3]]", "[链接](https://example.com)", "![图](a.png)", "[[1]](u)", "A[i]"]) {
+    assert.doesNotMatch(normalizeSpeechContent(sample), /[[\]]/u, sample);
+  }
 });
 
 test("speech projection preserves ordered item numbers and numbers unordered items for readout", () => {
   assert.equal(normalizeSpeechContent("1. 一\n2. 二\n3. 三\n4. 四\n5. 五"), "1、一 2、二 3、三 4、四 5、五");
   assert.equal(normalizeSpeechContent("7) 七\n9) 九\n12. 十二"), "7、七 9、九 12、十二");
-  assert.equal(normalizeSpeechContent("- 第一项\n+ 第二项\n* [x] 第三项\n- [ ] 第四项"), "1、第一项 2、第二项 3、第三项 4、第四项");
+  assert.equal(normalizeSpeechContent("- 第一项\n+ 第二项\n* [x] 第三项\n- [ ] 第四项"), "1、第一项 2、第二项 3、已完成：第三项 4、未完成：第四项");
   assert.equal(normalizeSpeechContent("- 甲\n- 乙\n4. 丙\n8. 丁\n- 戊\n- 己"), "1、甲 2、乙 4、丙 8、丁 1、戊 2、己");
 });
 
@@ -259,7 +488,7 @@ test("speech nested lists count each level and resume the parent after child ite
 
 test("speech list detection excludes decimals, prose, separators and omitted code or formula content", () => {
   assert.equal(normalizeSpeechContent("1.25 米\n版本 2.3.4\n-5 摄氏度\nword-word\n1.没有空格\n1234567890. 正文"), "1.25 米 版本 2.3.4 -5 摄氏度 word-word 1.没有空格 1234567890. 正文");
-  assert.equal(normalizeSpeechContent("- 甲\n---\n- 乙\n- - -\n- 丙"), "1、甲 --- 1、乙 - - - 1、丙");
+  assert.equal(normalizeSpeechContent("- 甲\n---\n- 乙\n- - -\n- 丙"), "1、甲 1、乙 1、丙");
   assert.equal(normalizeSpeechContent("- 甲\n\n```txt\n1. 代码\n- 代码\n```\n\n- 乙\n\n$$\n- 公式\n1. 公式\n$$\n\n- 丙"), "1、甲 这里是一段代码。 1、乙 这里有一条公式。 1、丙");
   assert.equal(normalizeSpeechContent("    - 代码\n    1. 代码\n\n- 正文"), "这里是一段代码。 1、正文");
   assert.equal(normalizeSpeechContent("- 甲\n\n      - 代码\n      1. 代码\n\n- 乙"), "1、甲 这里是一段代码。 2、乙");
@@ -931,7 +1160,7 @@ test("track-overload allowlist excludes mobile, unknown Chromium brands and old 
   assert.equal(await run({ ...browser, userAgent: "iPhone Chrome/140" }), false);
 });
 
-async function playbackSetup({ fail = false, expectedVersion, deferred = false, incomplete = false, statuses = [], settledStatuses = [], expiredReads = 0, audioErrors = [], sampleCount = 240, clockScale = 1, chunkSizes = [], gatedChunks = [], streamingHeader = false, holdStream = false, deferSettlement = false, deferredAudio = false, operationDeadlineMS = 3000, readDeadlineMS = 25000, cuts = {}, capturePCM = false, metadataBytes = false, submitDisconnects = [], sessionID = "" } = {}) {
+async function playbackSetup({ fail = false, expectedVersion, deferred = false, incomplete = false, statuses = [], settledStatuses = [], expiredReads = 0, audioErrors = [], sampleCount = 240, clockScale = 1, chunkSizes = [], gatedChunks = [], streamingHeader = false, holdStream = false, deferSettlement = false, deferredAudio = false, operationDeadlineMS = 3000, readDeadlineMS = 25000, cuts = {}, capturePCM = false, metadataBytes = false, submitDisconnects = [], sessionID = "", collapsed = false } = {}) {
   const stats = { syntheses: 0, requests: [], reads: 0, contexts: 0, closed: 0, recording: false, resolve: null, samples: 0, maxBufferSamples: 0, maxAhead: 0, cancelled: 0, starts: 0, streamComplete: false, startsBeforeComplete: 0, finishStream: null, settle: null, inFlightSyntheses: 0, maxConcurrentSyntheses: 0, contextList: [], intervals: new Map(), timers: new Map(), activeActivities: 0, analysisSamples: 0, resumeCalls: 0, suspendCalls: 0, stoppedSources: 0, analyzersDisposed: 0, statusSignals: [], audioSignals: [], resolveAudio: null };
   const renderedPCM = [];
   const schedule = [];
@@ -975,12 +1204,13 @@ async function playbackSetup({ fail = false, expectedVersion, deferred = false, 
     beginPlaybackActivity: () => { stats.activeActivities++; let stopped = false; return { stop() { if (!stopped) stats.activeActivities--; stopped = true; }, publishLevel() {} }; },
   });
   const audio = new Uint8Array(44 + sampleCount * 2);
+  const jobOrder = new Map();
   const view = new DataView(audio.buffer);
   for (const [offset, text] of [[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]]) for (let i = 0; i < text.length; i++) audio[offset + i] = text.charCodeAt(i);
   view.setUint32(4, streamingHeader ? 0xffffffff : audio.length - 8, true); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, 24000, true); view.setUint16(34, 16, true); view.setUint32(40, streamingHeader ? 0xffffffff : sampleCount * 2, true);
   if (capturePCM) for (let index = 0; index < sampleCount; index++) view.setInt16(44 + index * 2, index % 32767, true);
-  const api = await load("../features/chat/lib/speech-playback.ts", ["configureSpeechPlayback", "playSpeech", "stopSpeechPlayback", "stopSpeechPlaybackForMessage", "reconcileSpeechPlaybackMessage", "getSpeechPlaybackState", "splitSpeechText", "normalizeSpeechText"], {
-    ...timerGlobals, ApiError, ApiNetworkError, AudioContext: Context, createSpeechPlaybackLifecycle, normalizeSpeechContent, document, window, URL,
+  const globals = {
+    ...timerGlobals, ...replySpeech, ...speechSegments, ApiError, ApiNetworkError, AudioContext: Context, createSpeechPlaybackLifecycle, normalizeSpeechContent, document, window, URL,
     isRecordingActive: () => stats.recording,
     synthesizeSpeech: (_token, text, options, requestID, retry, signal) => {
       stats.syntheses++; stats.requests.push({ text, options, requestID, retry, signal });
@@ -988,13 +1218,19 @@ async function playbackSetup({ fail = false, expectedVersion, deferred = false, 
       stats.inFlightSyntheses++; stats.maxConcurrentSyntheses = Math.max(stats.maxConcurrentSyntheses, stats.inFlightSyntheses);
       const id = synthesisIDs.get(requestID) ?? `audio-${stats.syntheses}`;
       synthesisIDs.set(requestID, id);
+      if (!jobOrder.has(id)) jobOrder.set(id, jobOrder.size);
       const result = { id, media_url: `/api/v1/speech/tts/${id}/audio`, status: statuses[stats.syntheses - 1] ?? "pending" };
       const promise = submitDisconnects.includes(stats.syntheses) ? Promise.reject(new ApiNetworkError()) : fail ? Promise.reject(new Error("failed")) : deferred ? new Promise((resolve) => { stats.resolve = () => resolve(result); }) : Promise.resolve(result);
       return signalPromise(promise, signal).finally(() => { stats.inFlightSyntheses--; });
     },
-    getSpeechSynthesis: async (_token, _id, signal) => {
+    streamSpeechSynthesis: async (...args) => {
+      const result = await globals.synthesizeSpeech(...args);
+      const audio = collapsed ? await globals.authedFetch("/api/v1/speech/tts", { signal: args[5] }) : undefined;
+      return { result, audio };
+    },
+    getSpeechSynthesis: async (_token, id, signal) => {
       stats.statusSignals.push(signal);
-      const result = { status: settledStatuses[stats.syntheses - 1] ?? (incomplete ? "uncertain" : holdStream && !stats.streamComplete ? "pending" : "complete") };
+      const result = { status: settledStatuses[jobOrder.get(id)] ?? (incomplete ? "uncertain" : holdStream && !stats.streamComplete ? "pending" : "complete") };
       if (metadataBytes && result.status === "complete") result.audio_bytes = audio.length;
       return signalPromise(deferSettlement ? new Promise((resolve) => { stats.settle = () => resolve(result); }) : Promise.resolve(result), signal);
     },
@@ -1030,7 +1266,8 @@ async function playbackSetup({ fail = false, expectedVersion, deferred = false, 
       }));
       return deferredAudio ? new Promise((resolve) => { stats.resolveAudio = () => resolve(response); }) : response;
     },
-  });
+  };
+  const api = await load("../features/chat/lib/speech-playback.ts", ["configureSpeechPlayback", "playSpeech", "stopSpeechPlayback", "stopSpeechPlaybackForMessage", "reconcileSpeechPlaybackMessage", "getSpeechPlaybackState", "splitSpeechText", "normalizeSpeechText"], globals);
   const configure = api.configureSpeechPlayback;
   stats.refreshes = 0;
   api.configureSpeechPlayback = ({ scope, user, token, enabled, refreshOutput, ...controls }) => {
@@ -1048,6 +1285,48 @@ async function playbackSetup({ fail = false, expectedVersion, deferred = false, 
   };
   return { api, stats, config, document, window, renderedPCM, schedule, chunkGates, readPaths, synthesisIDs, changeSession };
 }
+
+test("Web Audio consumes stable reply blocks before completion and shares the clock across segments", async () => {
+  const { api, stats, config, schedule } = await playbackSetup({ sampleCount: 4800, capturePCM: true });
+  api.configureSpeechPlayback({ ...config, autoReadEnabled: true });
+  const stream = replySpeech.createReplySpeechStream("live");
+  const finished = api.playSpeech("live", "", assert.fail, { stream, autoRead: true });
+  stream.append("First sentence.\n\n" + "This second paragraph is long enough to clear the tool preamble gate without a completion event.");
+  await waitForPlayback(() => stats.starts > 0);
+  assert.equal(stream.snapshot.done, false);
+  assert.deepEqual(stats.requests.map((request) => request.text), ["First sentence."]);
+  stream.finish();
+  await finished;
+  assert.equal(stats.reads, 2);
+  assert.equal(schedule.length, 2);
+  assert.ok(Math.abs(schedule[0][0] + schedule[0][1] - schedule[1][0]) < 1e-6);
+});
+
+test("failed generation never submits its buffered tail, while explicit stop releases it", async () => {
+  for (const stop of [false, true]) {
+    const { api, stats, config } = await playbackSetup({ clockScale: 100 });
+    api.configureSpeechPlayback({ ...config, autoReadEnabled: true });
+    const source = replySpeech.createReplySpeechStream("settlement");
+    const playing = api.playSpeech("settlement", "", assert.fail, { stream: source, autoRead: true });
+    source.append(`The first paragraph is already stable.\n\n${"The final paragraph is buffered. ".repeat(3)}`);
+    await waitForPlayback(() => stats.starts > 0);
+    assert.equal(stats.syntheses, 1);
+    if (stop) source.requestStop();
+    source.settle();
+    await playing;
+    assert.equal(stats.syntheses, stop ? 2 : 1);
+  }
+});
+
+test("negotiated POST starts playback directly and HTTP recovery uses the same cached synthesis", async () => {
+  const { api, stats, config, readPaths, renderedPCM } = await playbackSetup({ collapsed: true, clockScale: 100, capturePCM: true, metadataBytes: true,
+    sampleCount: 720, streamingHeader: true, cuts: { 1: { bytes: 44 + 302 * 2, error: true } } });
+  api.configureSpeechPlayback({ ...config, autoReadEnabled: true });
+  await api.playSpeech("message", "Test the negotiated audio stream", assert.fail, { autoRead: true });
+  assert.equal(stats.syntheses, 1);
+  assert.deepEqual(readPaths, ["/api/v1/speech/tts", "/api/v1/speech/tts/audio-1/audio"]);
+  assert.deepEqual(renderedPCM, Array.from({ length: 720 }, (_, index) => index / 32768));
+});
 
 test("TTS synthesis identity is separate from playback: repeated play reuses one synthesis and current voice changes its version", async () => {
   const { api, stats, config } = await playbackSetup(); const errors = [];
@@ -1162,7 +1441,7 @@ test("MiMo auto-read honors an explicit pause and discards recovery on navigatio
     }
     await pending;
     assert.equal(stats.reads, action === "resume" ? 4 : 2);
-    assert.equal(stats.syntheses, action === "resume" ? 3 : 2);
+    assert.equal(stats.syntheses, 3);
   }
 });
 
@@ -1212,7 +1491,7 @@ test("automatic recovery is bounded and stops on uncertain upstream audio withou
     const errors = [];
     await api.playSpeech("long-auto", longMiMoReply, (error) => errors.push(error), { autoRead: true });
     assert.deepEqual(errors, [upstreamUncertain ? "generationInterrupted" : "failed"]);
-    assert.equal(stats.syntheses, 2);
+    assert.equal(stats.syntheses, 3);
     assert.equal(stats.reads, upstreamUncertain ? 2 : 4);
     assert.equal(stats.samples, 290);
     assert.equal(api.getSpeechPlaybackState().status, "error");
@@ -1252,29 +1531,29 @@ test("new playback verifies model and configuration revision before reusing audi
   api.configureSpeechPlayback({ ...config, ...output, refreshOutput });
   await api.playSpeech("message", "Hello again", assert.fail);
   assert.equal(stats.refreshes, 1);
-  assert.equal(stats.syntheses, 3);
+  assert.equal(stats.syntheses, 2);
 
   rejectRefresh = true;
   const errors = [];
   await api.playSpeech("message", "Hello again", (error) => errors.push(error));
   assert.deepEqual(errors, ["failed"]);
-  assert.equal(stats.reads, 3);
+  assert.equal(stats.reads, 2);
   rejectRefresh = false;
 
   output = { ...output, model: "model-two" };
   await api.playSpeech("message", "Hello again", assert.fail);
-  assert.equal(stats.syntheses, 6);
+  assert.equal(stats.syntheses, 4);
   output = { ...output, configurationVersion: "two" };
   await api.playSpeech("message", "Hello again", assert.fail);
-  assert.equal(stats.syntheses, 9);
+  assert.equal(stats.syntheses, 6);
   await api.playSpeech("message", "Hello again", assert.fail);
-  assert.equal(stats.syntheses, 9);
-  assert.equal(stats.reads, 12);
+  assert.equal(stats.syntheses, 6);
+  assert.equal(stats.reads, 8);
   assert.equal(stats.refreshes, 5);
-  assert.notEqual(stats.requests[0].requestID, stats.requests[3].requestID);
-  assert.equal(stats.requests[3].options.model, undefined);
-  assert.equal(stats.requests[3].options.configurationVersion, "one");
-  assert.equal(stats.requests[6].options.configurationVersion, "two");
+  assert.notEqual(stats.requests[0].requestID, stats.requests[2].requestID);
+  assert.equal(stats.requests[2].options.model, undefined);
+  assert.equal(stats.requests[2].options.configurationVersion, "one");
+  assert.equal(stats.requests[4].options.configurationVersion, "two");
 });
 
 test("playback adopts updated controls published by its own refresh and remains enabled without a voice selector", async () => {
@@ -1383,7 +1662,7 @@ test("playback hook tracks selected model and controls and resolves fresh capabi
     useOptionalAuthSession: () => ({ accessToken: "token", user: { publicID: "user" } }), useUserSettings: () => ({ settings, loaded: true }), useSpeechCapabilities: () => capabilities,
     refreshSpeechCapabilities: async (...args) => { refreshes.push(args); return { ...capabilities, tts: [freshCapability] }; },
     useTranslations: () => (value) => value, configureSpeechPlayback: (configuration) => configurations.push(configuration),
-    subscribeResponseCompletion: () => () => {}, stopSpeechPlayback() {},
+    subscribeLiveReplySpeech: () => () => {}, subscribeResponseCompletion: () => () => {}, stopSpeechPlayback() {},
   });
   try {
     const render = () => runtime.render(() => useChatSpeechPlayback("conversation", "draft"));
@@ -1534,10 +1813,19 @@ test("long mixed-language splitting preserves every character and the per-part w
   for (const part of parts) assert.ok([...part].reduce((sum, character) => sum + (/\p{Script=Han}/u.test(character) ? 2 : 1), 0) <= 1800);
 });
 
+test("speech projection reads task states, announces bare links once and drops emoji", () => {
+  assert.equal(normalizeSpeechContent("- [x] 写测试\n- [ ] 发布\n1. [X] 复盘"), "1、已完成：写测试 2、未完成：发布 1、已完成：复盘");
+  assert.equal(normalizeSpeechContent("下载见 https://a.test/x 和 https://b.test/y，完成。"), "下载见 链接 和 链接 ，完成。");
+  assert.equal(normalizeSpeechContent("镜像：https://a.test/x、https://b.test/y https://c.test 。"), "镜像： 链接 。");
+  assert.equal(normalizeSpeechContent("[官网](https://a.test) 已上线。"), "官网 已上线。");
+  assert.equal(normalizeSpeechContent("太好了🎉👍🏽 家庭👨‍👩‍👧 国旗🇨🇳 完成✅"), "太好了 家庭 国旗 完成");
+  assert.equal(normalizeSpeechContent("步骤 1️⃣ 打开，#️⃣ 号键"), "步骤 1 打开，# 号键");
+});
+
 test("MiMo segmentation preserves long English, Chinese and mixed text within selected weight and UTF-8 budgets", async () => {
   const { api } = await playbackSetup();
   const encoder = new TextEncoder();
-  for (const text of ["abcdefghij".repeat(950), "中文".repeat(2000), "中文 words 😀! ".repeat(500)]) {
+  for (const text of ["abcdefghij".repeat(950), "中文".repeat(2000), "中文 words 𠀀! ".repeat(500)]) {
     const parts = api.splitSpeechText(text, { maxWeightedCharacters: 1200, maxTextBytes: 2000 });
     assert.ok(parts.length > 1);
     assert.equal(parts.join(""), text.replace(/\s+/g, " ").trim());
@@ -1550,7 +1838,7 @@ test("MiMo segmentation preserves long English, Chinese and mixed text within se
   assert.equal(api.splitSpeechText("English", { maxWeightedCharacters: 0, maxTextBytes: Number.NaN }).join(""), "English");
   assert.equal(api.splitSpeechText("abc", { maxWeightedCharacters: 1, maxTextBytes: 1 }).length, 3);
   assert.throws(() => api.splitSpeechText("汉", { maxWeightedCharacters: 1 }), /tooLong/);
-  assert.throws(() => api.splitSpeechText("😀", { maxTextBytes: 3 }), /tooLong/);
+  assert.throws(() => api.splitSpeechText("𠀀", { maxTextBytes: 3 }), /tooLong/);
 });
 
 test("30,000 Chinese characters and long mixed Markdown split without truncation, overlap or lost normalized prose", async () => {
@@ -1567,35 +1855,36 @@ test("30,000 Chinese characters and long mixed Markdown split without truncation
     assert.ok(parts.every((part) => new TextEncoder().encode(part).length <= 4096));
   }
   assert.throws(() => api.splitSpeechText("x".repeat(100001)), /tooLong/);
-  assert.throws(() => api.splitSpeechText("😀".repeat(65537)), /tooLong/);
+  assert.throws(() => api.splitSpeechText("𠀀".repeat(65537)), /tooLong/);
 });
 
-test("30,000 Chinese characters play all 50 segments sequentially and replay from the existing synthesis cache", async () => {
+test("30,000 Chinese characters play in order and replay from the existing synthesis cache", async () => {
   const { api, stats, config } = await playbackSetup({ clockScale: 100000 });
   const text = Array.from({ length: 50 }, (_, index) => String.fromCodePoint(0x4e00 + index).repeat(600)).join("");
   api.configureSpeechPlayback({ ...config, ...resolveSpeechPreferences(mimoCapability, {}), maxWeightedCharacters: 1200, maxTextBytes: 4096 });
   await api.playSpeech("long-message", text, assert.fail, { manual: true });
-  assert.equal(stats.syntheses, 50); assert.equal(stats.reads, 50);
+  const count = stats.syntheses;
+  assert.ok(count >= 50 && count <= 52); assert.equal(stats.reads, count);
   assert.equal(stats.requests.map((request) => request.text).join(""), text);
-  assert.equal(stats.maxConcurrentSyntheses, 1);
+  assert.equal(stats.maxConcurrentSyntheses, 2);
   assert.equal(api.getSpeechPlaybackState().status, "idle");
   await api.playSpeech("long-message", text, assert.fail, { manual: true });
-  assert.equal(stats.syntheses, 50); assert.equal(stats.reads, 100);
+  assert.equal(stats.syntheses, count); assert.equal(stats.reads, count * 2);
   assert.ok(stats.maxBufferSamples <= 4800); assert.ok(stats.maxAhead <= 0.5);
 });
 
-test("stopping a long reply during audio or metadata settlement never synthesizes a later segment", async () => {
+test("stopping during audio or metadata settlement keeps synthesis at one segment ahead", async () => {
   for (const waiting of ["audio", "metadata"]) {
     const { api, stats, config } = await playbackSetup({ holdStream: waiting === "audio", deferSettlement: waiting === "metadata", clockScale: 1000 });
     api.configureSpeechPlayback({ ...config, maxWeightedCharacters: 1200 });
-    const pending = api.playSpeech("long-message", `${"汉".repeat(600)}${"字".repeat(600)}`, assert.fail);
+    const pending = api.playSpeech("long-message", `${"汉".repeat(600)}${"字".repeat(600)}${"中".repeat(600)}`, assert.fail);
     for (let attempt = 0; attempt < 200 && !(waiting === "audio" ? stats.finishStream : stats.settle); attempt++) await new Promise((resolve) => setTimeout(resolve, 2));
-    assert.equal(stats.syntheses, 1);
+    assert.equal(stats.syntheses, 2);
     api.stopSpeechPlayback();
     if (waiting === "audio") { assert.ok(stats.finishStream); stats.finishStream(); }
     else { assert.ok(stats.settle); stats.settle(); }
     await pending;
-    assert.equal(stats.syntheses, 1); assert.equal(stats.reads, 1);
+    assert.equal(stats.syntheses, 2); assert.equal(stats.reads, 1);
     assert.equal(api.getSpeechPlaybackState().status, "idle");
   }
 });

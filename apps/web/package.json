@@ -71,6 +71,7 @@
     "katex": "^0.18.11",
     "libopus-wasm": "0.4.1",
     "lucide-react": "^1.51.0",
+    "marked": "^18.1.0",
     "modern-screenshot": "4.6.5",
     "motion": "^12.38.0",
     "next": "16.3.8",
@@ -88,6 +89,7 @@
     "tailwind-merge": "^3.5.0",
     "turndown": "^7.2.4",
     "turndown-plugin-gfm": "^1.0.2",
+    "unicode-segmenter": "0.17.3",
     "vaul": "^1.1.2"
   },
   "devDependencies": {

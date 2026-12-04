@@ -9,6 +9,7 @@ import {
   findVisibleActiveStreamByRunID,
 } from "@/features/chat/model/message-submit-branching";
 import type { ChatAreaMessage } from "@/features/chat/types/messages";
+import { findReplySpeechStream } from "@/features/chat/lib/reply-speech-stream";
 import { cancelMessageGeneration } from "@/shared/api/conversation";
 import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
 
@@ -69,6 +70,7 @@ export function useChatStopMessage({
     if (active.cancelRequested) {
       return true;
     }
+    findReplySpeechStream(active.runID)?.requestStop();
     if (!active.accessToken) {
       active.controller.abort();
       return true;

@@ -221,7 +221,7 @@ export function ChatMessageBot({
   // Some IMEs end the composition before the Enter keydown arrives, so the state is tracked too.
   const editingComposingRef = React.useRef(false);
   const onRetry = React.useCallback(() => {
-    stopSpeechPlaybackForMessage(item.publicID);
+    stopSpeechPlaybackForMessage(item.runID || item.publicID);
     void onRetryAssistantMessage(item);
   }, [item, onRetryAssistantMessage]);
   const onContinue = React.useCallback(() => {
@@ -280,6 +280,8 @@ export function ChatMessageBot({
   const toolTrace = processTrace?.tools;
   const traceEvents = processTrace?.events ?? EMPTY_TRACE_EVENTS;
   const messageStreaming = Boolean(item.isStreaming);
+  const speechStreaming = messageStreaming && item.contentType !== "image" && item.contentType !== "video";
+  const speechDisabled = !speechStreaming && Boolean(item.isPending || (item.status && !["success", "interrupted"].includes(item.status)));
   const inlineVideoAttachment = React.useMemo(
     () =>
       !item.isStreaming && item.contentType === "video"
@@ -533,7 +535,7 @@ export function ChatMessageBot({
         onRetry={onRetry}
         onContinue={onContinueAssistantMessage ? onContinue : undefined}
         onEdit={() => {
-          stopSpeechPlaybackForMessage(item.publicID);
+          stopSpeechPlaybackForMessage(item.runID || item.publicID);
           setExpectedContent(item.content);
           setEditingValue(item.content);
           setCurrentContent(undefined);
@@ -552,7 +554,7 @@ export function ChatMessageBot({
         readOnly={readOnly}
         alwaysVisible={readOnly}
         showBranchNavigator={showBranchNavigator}
-        speechAction={!readOnly ? <SpeechPlaybackButton messageID={item.publicID} text={item.content} disabled={Boolean(item.isPending || item.isStreaming || (item.status && item.status !== "success"))} /> : undefined}
+        speechAction={!readOnly ? <SpeechPlaybackButton messageID={item.runID || item.publicID} text={item.content} streaming={speechStreaming} disabled={speechDisabled} /> : undefined}
       />
     </div>
   );

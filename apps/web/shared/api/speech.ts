@@ -1,5 +1,5 @@
 import type { Speech } from "@deeix/api-contract";
-import { authedRequest } from "@/shared/api/authed-client";
+import { authedFetch, authedRequest } from "@/shared/api/authed-client";
 import { resolveApiBaseURL } from "@/shared/api/http-client";
 
 type ServerCapabilities = Speech.CapabilitiesList.ResponseBody["data"];
@@ -14,6 +14,8 @@ export type SpeechTranscript = { session_id: string; sequence: number; text: str
 export type SpeechSession = { id: string; ws_url?: string; provider?: string; session_token?: string; max_duration_ms: number; max_bytes: number };
 export type SpeechSynthesis = Speech.GetSpeech.ResponseBody["data"];
 export type SpeechSynthesisOptions = { provider: string; voice?: string; speed?: string; style?: string };
+type SynthesisControls = SpeechSynthesisOptions & { configurationVersion?: string };
+export type SpeechSynthesisStream = { result: SpeechSynthesis; audio?: Response };
 
 export function getSpeechCapabilities(accessToken: string, signal?: AbortSignal) {
   return authedRequest<ServerCapabilities>("/api/v1/speech/capabilities", { accessToken, signal });
@@ -38,8 +40,26 @@ export function createSpeechSession(accessToken: string, provider: string, draft
 export function cancelSpeechSession(accessToken: string, id: string) {
   return authedRequest<unknown>(`/api/v1/speech/asr/sessions/${encodeURIComponent(id)}`, { accessToken, method: "DELETE", keepalive: true }, false);
 }
-export function synthesizeSpeech(accessToken: string, text: string, { provider, voice, speed, style, configurationVersion }: SpeechSynthesisOptions & { configurationVersion?: string }, requestID: string, retry = false, signal?: AbortSignal) {
-  return authedRequest<SpeechSynthesis>("/api/v1/speech/tts", { accessToken, method: "POST", body: { provider, voice, speed, style, configuration_version: configurationVersion, text, format: "wav", request_id: requestID, retry }, signal });
+function speechSynthesisBody(text: string, { provider, voice, speed, style, configurationVersion }: SynthesisControls, requestID: string, retry: boolean) {
+  return { provider, voice, speed, style, configuration_version: configurationVersion, text, format: "wav", request_id: requestID, retry };
+}
+
+export function synthesizeSpeech(accessToken: string, text: string, controls: SynthesisControls, requestID: string, retry = false, signal?: AbortSignal) {
+  return authedRequest<SpeechSynthesis>("/api/v1/speech/tts", { accessToken, method: "POST", body: speechSynthesisBody(text, controls, requestID, retry), signal });
+}
+
+export async function streamSpeechSynthesis(accessToken: string, text: string, controls: SynthesisControls, requestID: string, retry: boolean, signal: AbortSignal): Promise<SpeechSynthesisStream> {
+  const response = await authedFetch("/api/v1/speech/tts", {
+    accessToken, method: "POST", headers: { "Content-Type": "application/json", Accept: "audio/wav" },
+    body: JSON.stringify(speechSynthesisBody(text, controls, requestID, retry)), signal,
+  });
+  if (response.headers.get("Content-Type")?.startsWith("audio/wav")) {
+    const id = response.headers.get("X-Speech-Synthesis-ID");
+    if (!id) { void response.body?.cancel().catch(() => {}); throw new Error("synthesisFailed"); }
+    return { result: { id, status: "pending", media_url: `/api/v1/speech/tts/${encodeURIComponent(id)}/audio`, cache_hit: false }, audio: response };
+  }
+  const { data } = await response.json() as { data: SpeechSynthesis };
+  return { result: data };
 }
 export function getSpeechSynthesis(accessToken: string, id: string, signal?: AbortSignal) {
   return authedRequest<SpeechSynthesis>(`/api/v1/speech/tts/${encodeURIComponent(id)}`, { accessToken, signal });

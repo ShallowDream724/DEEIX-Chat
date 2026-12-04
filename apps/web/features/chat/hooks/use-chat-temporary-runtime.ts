@@ -35,7 +35,8 @@ import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
 import { createSecureUUID } from "@/shared/lib/secure-id";
 import { messageAttachmentIDsEqual } from "@/features/chat/model/message-edit-draft";
 import { TemporaryMessageBranches } from "@/features/chat/model/temporary-message-branches";
-import { publishResponseCompletion } from "@/features/chat/lib/response-completion";
+import { publishLiveReplySpeech, publishResponseCompletion } from "@/features/chat/lib/response-completion";
+import { registerReplySpeechStream } from "@/features/chat/lib/reply-speech-stream";
 
 type TemporaryMessage = TemporaryChatHistoryMessage & {
   id: string;
@@ -279,6 +280,7 @@ export function useChatTemporaryRuntime({
   const retainedAttachmentsRef = React.useRef(new Map<string, PendingAttachment>());
   const sessionIDRef = React.useRef("");
   const abortControllerRef = React.useRef<AbortController | null>(null);
+  const stoppedControllerRef = React.useRef<AbortController | null>(null);
   const sendingRef = React.useRef(false);
   const liveRunIDsRef = React.useRef(new Set<string>());
 
@@ -379,7 +381,8 @@ export function useChatTemporaryRuntime({
   }, [clearLiveTraces, clearRetainedAttachments]);
 
   const stop = React.useCallback(() => {
-    abortControllerRef.current?.abort();
+    stoppedControllerRef.current = abortControllerRef.current;
+    stoppedControllerRef.current?.abort();
   }, []);
 
   const loadAttachmentContent = React.useCallback<FileContentLoader>(async (file, signal) => {
@@ -535,6 +538,7 @@ export function useChatTemporaryRuntime({
 
     let streamedAssistantText = "";
     let moderationBlocked = false;
+    const speech = registerReplySpeechStream(clientRunID);
 
     try {
       const completed = await streamTemporaryChatMessage(
@@ -543,6 +547,8 @@ export function useChatTemporaryRuntime({
         {
           signal: controller.signal,
           onDelta: (delta) => {
+            speech.append(delta);
+            publishLiveReplySpeech(scopeKey, speech);
             streamedAssistantText += delta;
             updateMessage(assistantID, (message) => ({
               ...message,
@@ -554,6 +560,7 @@ export function useChatTemporaryRuntime({
             updateMessage(assistantID, (item) => ({ ...item, activityLabel: message }));
           },
           onProcessUpdate: (event) => {
+            speech.process(event);
             updateMessage(assistantID, (message) => ({
               ...message,
               activityLabel: undefined,
@@ -562,6 +569,7 @@ export function useChatTemporaryRuntime({
                 : message.processTrace,
             }));
           },
+          onToolTurnStarted: speech.toolStarted,
           onUpstreamThinkDelta: (event) => {
             liveRunIDsRef.current.add(clientRunID);
             upsertLiveUpstreamThinkTrace(clientRunID, event);
@@ -575,6 +583,7 @@ export function useChatTemporaryRuntime({
           },
           onModerationBlocked: (event) => {
             moderationBlocked = true;
+            speech.discard();
             // Temporary chats have no billing to review later, so the still-billed-after-block notice can only be shown with the live event.
             updateMessage(assistantID, (message) => ({
               ...message,
@@ -611,10 +620,13 @@ export function useChatTemporaryRuntime({
         knowledgeSources: mappedAssistant.knowledgeSources,
         inlineAlert: undefined,
       }));
-      if (!moderationBlocked && (completed.assistantMessage.status || "success") === "success") {
-        publishResponseCompletion({ conversationID: scopeKey, messageID: assistantID, content: completed.assistantMessage.content });
+      const success = !moderationBlocked && (completed.assistantMessage.status || "success") === "success";
+      speech.settle(success ? completed.assistantMessage.content : undefined);
+      if (success) {
+        publishResponseCompletion({ conversationID: scopeKey, messageID: assistantID, content: completed.assistantMessage.content, speechStream: speech });
       }
     } catch (error) {
+      speech.settle(undefined, stoppedControllerRef.current === controller);
       if (abortControllerRef.current !== controller) {
         return false;
       }

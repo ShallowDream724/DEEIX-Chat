@@ -5,7 +5,8 @@ import { toast } from "sonner";
 import { useUserSettings } from "@/entities/user-settings";
 import { configureSpeechPlayback, playSpeech, stopSpeechPlayback, type SpeechPlaybackOutput } from "@/features/chat/lib/speech-playback";
 import { getSelectedSpeechTTSCapability, isSpeechAutoReadEnabled, resolveSpeechPreferences } from "@/features/chat/lib/speech-preferences";
-import { subscribeResponseCompletion } from "@/features/chat/lib/response-completion";
+import { subscribeLiveReplySpeech, subscribeResponseCompletion } from "@/features/chat/lib/response-completion";
+import type { ReplySpeechStream } from "@/features/chat/lib/reply-speech-stream";
 import type { SpeechCapabilities } from "@/shared/api/speech";
 import { useOptionalAuthSession } from "@/shared/auth/auth-session-context";
 import { refreshSpeechCapabilities, useSpeechCapabilities } from "@/shared/hooks/use-speech-capabilities";
@@ -45,10 +46,18 @@ export function useChatSpeechPlayback(conversationID: string | null, draftScope:
     const output = provider ? { provider, voice, speed, style, model, configurationVersion, maxWeightedCharacters, maxTextBytes } : undefined;
     configureSpeechPlayback({ scope, user, token, output, refreshOutput });
   }, [scope, user, token, provider, voice, speed, style, model, configurationVersion, maxWeightedCharacters, maxTextBytes, refreshOutput]);
-  React.useEffect(() => subscribeResponseCompletion((event) => {
-    const value = latest.current;
-    if (!value.autoReadEnabled || event.conversationID !== (value.conversationID ?? value.scope) || document.hidden) return;
-    void playSpeech(event.messageID, event.content, (reason) => toast.error(value.t(reason)), { autoRead: true });
-  }), []);
+  React.useEffect(() => {
+    const attempted = new WeakSet<ReplySpeechStream>();
+    function read(conversationID: string, messageID: string, content: string, stream?: ReplySpeechStream) {
+      const value = latest.current;
+      if (!value.autoReadEnabled || conversationID !== (value.conversationID ?? value.scope) || document.hidden) return;
+      if (stream && attempted.has(stream)) return;
+      if (stream) attempted.add(stream);
+      void playSpeech(messageID, content, (reason) => toast.error(value.t(reason)), { autoRead: true, stream });
+    }
+    const stopLive = subscribeLiveReplySpeech((id, stream) => read(id, stream.id, "", stream));
+    const stopCompleted = subscribeResponseCompletion((event) => read(event.conversationID, event.speechStream?.id ?? event.messageID, event.content, event.speechStream));
+    return () => { stopLive(); stopCompleted(); };
+  }, []);
   React.useEffect(() => () => stopSpeechPlayback(), []);
 }

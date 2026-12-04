@@ -9,7 +9,8 @@ import type { ChatSubmitTask } from "@/features/chat/model/chat-task";
 import { buildMediaImagePreviewMarkdown } from "@/features/chat/model/media-image-preview";
 import { mergeProcessTraceSnapshot, toPendingProcessTrace } from "@/features/chat/model/message-submit";
 import { settleCompletedExchange } from "@/features/chat/model/message-submit-exchange";
-import { publishResponseCompletion } from "@/features/chat/lib/response-completion";
+import { publishLiveReplySpeech, publishResponseCompletion } from "@/features/chat/lib/response-completion";
+import { registerReplySpeechStream } from "@/features/chat/lib/reply-speech-stream";
 import { recoverSubmittedRun, SubmissionRecoveryError } from "@/features/chat/model/message-submit-recovery";
 import {
   resolveMediaStatusLabel,
@@ -117,6 +118,8 @@ export function useChatRunStream({
     }): Promise<SendMessageResult> => {
       let terminalStreamError: Extract<StreamMessageEvent, { type: "error" }> | null = null;
       let recovered = false;
+      const speech = submitTask === "chat" ? registerReplySpeechStream(clientRunID) : undefined;
+      const notifySpeech = () => { if (speech && shouldNotify()) publishLiveReplySpeech(conversationID, speech); };
       const streamOptions: ConversationStreamOptions = {
         signal,
         onTerminal: () => {
@@ -172,6 +175,7 @@ export function useChatRunStream({
           }));
         },
         onProcessUpdate: (event) => {
+          speech?.process(event);
           updatePendingExchange(exchangeKey, (current) => ({
             ...current,
             assistantFileProc: false,
@@ -181,10 +185,13 @@ export function useChatRunStream({
               : current.assistantProcessTrace,
           }));
         },
+        onToolTurnStarted: speech?.toolStarted,
         onUpstreamThinkDelta: (event) => {
           enqueueUpstreamThinkDelta(exchangeKey, event);
         },
         onDelta: (delta) => {
+          speech?.append(delta);
+          notifySpeech();
           // Always clear assistantFileProc so batched React updates cannot keep the file_proc spinner alive.
           updatePendingExchange(exchangeKey, (current) =>
             current.assistantFileProc
@@ -194,6 +201,8 @@ export function useChatRunStream({
           enqueueStreamText(exchangeKey, delta);
         },
         onTextSnapshot: (content) => {
+          speech?.replace(content);
+          notifySpeech();
           setStreamTextSnapshot(exchangeKey, content);
         },
         onUsage: (event) => {
@@ -217,6 +226,7 @@ export function useChatRunStream({
           }));
         },
         onModerationBlocked: (event) => {
+          speech?.discard();
           const categories = Array.isArray(event.categories) ? event.categories : [];
           updatePendingExchange(exchangeKey, (current) => ({
             ...current,
@@ -313,7 +323,7 @@ export function useChatRunStream({
             : await streamImageEdit(token, conversationID, mediaPayload, streamOptions);
       }
       } catch (error) {
-        if (!(error instanceof ConversationStreamDisconnectedError) || signal.aborted) throw error;
+        if (!(error instanceof ConversationStreamDisconnectedError) || signal.aborted) { speech?.settle(); throw error; }
         const recovery = await recoverSubmittedRun({
           accepted: error.accepted,
           signal,
@@ -328,8 +338,8 @@ export function useChatRunStream({
           }),
           isTerminalError: (recoveryError) => recoveryError instanceof ConversationStreamServerError ||
             (recoveryError instanceof ApiError && recoveryError.errorCode === "content_moderation.blocked"),
-        });
-        if (recovery.kind !== "completed") throw new SubmissionRecoveryError(recovery, { cause: error });
+        }).catch((failure) => { speech?.settle(); throw failure; });
+        if (recovery.kind !== "completed") { speech?.settle(); throw new SubmissionRecoveryError(recovery, { cause: error }); }
         completed = recovery.result;
         recovered = true;
       }
@@ -345,8 +355,10 @@ export function useChatRunStream({
           t,
         }),
       );
-      if (!recovered && !signal.aborted && !terminalStreamError && shouldNotify() && (completed.assistantMessage.status || "success") === "success") {
-        publishResponseCompletion({ conversationID, messageID: completed.assistantMessage.publicID, content: completed.assistantMessage.content });
+      const status = completed.assistantMessage.status || "success";
+      speech?.settle(status === "success" && !terminalStreamError ? completed.assistantMessage.content : undefined);
+      if (!recovered && !signal.aborted && !terminalStreamError && shouldNotify() && status === "success") {
+        publishResponseCompletion({ conversationID, messageID: completed.assistantMessage.publicID, content: completed.assistantMessage.content, speechStream: speech });
       }
       return completed;
     },

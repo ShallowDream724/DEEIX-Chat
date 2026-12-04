@@ -1,9 +1,11 @@
 import { authedFetch } from "@/shared/api/authed-client";
 import { ApiError, ApiNetworkError } from "@/shared/api/http-client";
-import { getSpeechSynthesis, synthesizeSpeech, type SpeechSynthesis, type SpeechSynthesisOptions } from "@/shared/api/speech";
+import { getSpeechSynthesis, streamSpeechSynthesis, synthesizeSpeech, type SpeechSynthesis, type SpeechSynthesisOptions, type SpeechSynthesisStream } from "@/shared/api/speech";
 import { isRecordingActive } from "@/shared/lib/media-activity";
 import { normalizeSpeechContent } from "@/features/chat/lib/speech-text";
 import { createSpeechPlaybackLifecycle } from "@/features/chat/lib/speech-playback-lifecycle";
+import { createReplySpeechStream, createSpeechSegmentQueue, type ReplySpeechStream } from "@/features/chat/lib/reply-speech-stream";
+import { splitNormalizedSpeech, type SpeechSegmentLimits } from "@/features/chat/lib/speech-segments";
 
 export type SpeechPlaybackState = { messageID: string; status: "idle" | "loading" | "playing" | "paused" | "error" };
 type SpeechPlaybackError = "configurationChanged" | "failed" | "generationInterrupted" | "networkError" | "serviceUnavailable" | "tooLong";
@@ -16,7 +18,7 @@ const listeners = new Set<() => void>();
 type SynthesisEntry = { requestID: string; retry: boolean; pending?: Promise<SpeechSynthesis>; pendingSignal?: AbortSignal; result?: SpeechSynthesis; error?: unknown };
 const cache = new Map<string, SynthesisEntry>();
 let config: SpeechPlaybackConfig | undefined;
-let active: (ReturnType<typeof createSpeechPlaybackLifecycle> & { identity: string; text: string; output?: SpeechPlaybackOutput }) | null = null;
+let active: (ReturnType<typeof createSpeechPlaybackLifecycle> & { identity: string; text: string; stream?: ReplySpeechStream; cursor?: number; output?: SpeechPlaybackOutput }) | null = null;
 export function subscribeSpeechPlayback(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
 export function getSpeechPlaybackState() { return state; }
 export function getServerSpeechPlaybackState() { return idle; }
@@ -41,43 +43,10 @@ export function normalizeSpeechText(text: string) {
 }
 export function stopSpeechPlaybackForMessage(messageID: string) { if (state.messageID === messageID) stopSpeechPlayback(); }
 export function reconcileSpeechPlaybackMessage(messageID: string, text: string, disabled = false) {
-  if (state.messageID === messageID && active && (disabled || active.text !== normalizeSpeechText(text))) stopSpeechPlayback();
+  if (state.messageID === messageID && active && (disabled || !active.stream && active.text !== normalizeSpeechText(text))) stopSpeechPlayback();
 }
-export function splitSpeechText(text: string, limits: { maxWeightedCharacters?: number; maxTextBytes?: number } = {}) {
-  return splitNormalizedSpeechText(normalizeSpeechText(text), limits);
-}
-function splitNormalizedSpeechText(normalized: string, limits: { maxWeightedCharacters?: number; maxTextBytes?: number }) {
-  if (!normalized) return [];
-  const budget = (value: number | undefined, fallback: number) => typeof value === "number" && Number.isFinite(value) && value >= 1 ? Math.min(Math.floor(value), fallback) : fallback;
-  const maxWeight = budget(limits.maxWeightedCharacters, 1800);
-  const maxBytes = budget(limits.maxTextBytes, 65536);
-  const sentenceWeight = Math.max(1, Math.floor(maxWeight * 2 / 3));
-  const sentenceBytes = Math.max(1, Math.floor(maxBytes * 2 / 3));
-  const parts: string[] = [];
-  let totalWeight = 0;
-  let totalBytes = 0;
-  let start = 0;
-  let offset = 0;
-  let currentWeight = 0;
-  let currentBytes = 0;
-  const flush = () => {
-    if (offset > start) parts.push(normalized.slice(start, offset));
-    start = offset; currentWeight = 0; currentBytes = 0;
-  };
-  for (const character of normalized) {
-    const characterWeight = /\p{Script=Han}/u.test(character) ? 2 : 1;
-    const codepoint = character.codePointAt(0) ?? 0;
-    const characterBytes = codepoint <= 0x7f ? 1 : codepoint <= 0x7ff ? 2 : codepoint <= 0xffff ? 3 : 4;
-    totalWeight += characterWeight; totalBytes += characterBytes;
-    if (totalWeight > 100000 || totalBytes > 262144 || characterWeight > maxWeight || characterBytes > maxBytes) throw new Error("tooLong");
-    if (currentWeight + characterWeight > maxWeight || currentBytes + characterBytes > maxBytes) flush();
-    currentWeight += characterWeight; currentBytes += characterBytes; offset += character.length;
-    if (/[。！？.!?]/u.test(character) && (currentWeight >= sentenceWeight || currentBytes >= sentenceBytes)) {
-      flush();
-    }
-  }
-  flush();
-  return parts;
+export function splitSpeechText(text: string, limits: SpeechSegmentLimits = {}) {
+  return splitNormalizedSpeech(normalizeSpeechText(text), limits);
 }
 function controlsKey(output: SpeechPlaybackOutput) { return JSON.stringify([output.provider, output.model, output.configurationVersion, "wav", output.voice, output.speed, output.style]); }
 function outputChanged(previous: SpeechPlaybackOutput | undefined, next: SpeechPlaybackOutput | undefined) {
@@ -96,11 +65,11 @@ function assertSynthesisAvailable(result: SpeechSynthesis | undefined): asserts 
   if (result?.status === "uncertain") throw new UncertainSynthesisError();
   if (!result || ["failed", "cancelled", "expired"].includes(result.status)) throw new Error("synthesisFailed");
 }
-async function synthesis(text: string, snapshot: SpeechPlaybackSnapshot, manual: boolean, signal: AbortSignal, reconcileTransport = false) {
+async function synthesis(text: string, snapshot: SpeechPlaybackSnapshot, manual: boolean, signal: AbortSignal, reconcileTransport = false): Promise<SpeechSynthesisStream> {
   if (signal.aborted) throw abortError();
   const key = synthesisKey(text, snapshot);
   let entry = cache.get(key);
-  const terminalStatus = entry?.result?.status;
+  const terminalStatus = entry?.result?.status ?? (entry?.error instanceof ApiError && entry.error.errorCode === "speech.uncertain" ? "uncertain" : undefined);
   if (entry && manual && ["expired", "cancelled", "failed", "uncertain"].includes(terminalStatus ?? "")) {
     // An explicit retry creates a new paid attempt; expiry is a fresh synthesis, not a retry of uncertainty.
     entry = undefined;
@@ -117,12 +86,21 @@ async function synthesis(text: string, snapshot: SpeechPlaybackSnapshot, manual:
     if (signal.aborted) throw abortError();
   }
   if (entry.error && !manual && (!reconcileTransport || entry.retry || !isTransientTransportError(entry.error))) throw entry.error;
+  let audio: Response | undefined;
   if (!entry.result && !entry.pending) {
     const attempt = entry;
     // A transport failure keeps its request identity. A later manual click safely reconciles that same attempt.
     const { provider, voice, speed, style, configurationVersion } = snapshot;
+    const controls = { provider, voice, speed, style, configurationVersion };
+    const request = reconcileTransport || attempt.error
+      ? synthesizeSpeech(snapshot.token, text, controls, attempt.requestID, attempt.retry, signal)
+      : streamSpeechSynthesis(snapshot.token, text, controls, attempt.requestID, attempt.retry, signal).then((opened) => {
+        if (signal.aborted) { void opened.audio?.body?.cancel().catch(() => {}); throw abortError(); }
+        audio = opened.audio;
+        return opened.result;
+      });
     attempt.pendingSignal = signal;
-    attempt.pending = abortable(synthesizeSpeech(snapshot.token, text, { provider, voice, speed, style, configurationVersion }, attempt.requestID, attempt.retry, signal), signal).then((result) => {
+    attempt.pending = abortable(request, signal).then((result) => {
       attempt.pending = undefined; attempt.pendingSignal = undefined; attempt.error = undefined; attempt.result = result; return result;
     }, (error: unknown) => { attempt.pending = undefined; attempt.pendingSignal = undefined; attempt.error = signal.aborted ? undefined : error; throw error; });
   }
@@ -135,7 +113,7 @@ async function synthesis(text: string, snapshot: SpeechPlaybackSnapshot, manual:
     assertSynthesisAvailable(result);
     if (!result.media_url) throw new Error("synthesisFailed");
   }
-  return result;
+  return { result, audio };
 }
 function abortError() { return new DOMException("Aborted", "AbortError"); }
 function isTransientTransportError(error: unknown) {
@@ -189,7 +167,7 @@ async function readWav(response: Response, playback: NonNullable<typeof active>,
   let dataOffset = 0;
   let dataBytes = 0;
   let sampleRate = 24000;
-  let cursor: number | undefined;
+  let cursor = playback.cursor;
   let frames = 0;
   let byteCount = 0;
   let interrupted = false;
@@ -287,6 +265,7 @@ async function readWav(response: Response, playback: NonNullable<typeof active>,
         playback.ownSource(source);
         source.start(cursor);
         cursor += buffer.duration;
+        playback.cursor = cursor;
         playback.markPlaying();
         offset += count * 2;
       }
@@ -296,34 +275,29 @@ async function readWav(response: Response, playback: NonNullable<typeof active>,
       }
       if (done) break;
     }
-    // Commit only frames that the audio clock has actually played. A reconnect
-    // then skips those samples without interrupting or duplicating queued audio.
-    while (cursor !== undefined && cursor > playback.context.currentTime) {
-      await playback.waitUntilRunning();
-      await playback.waitForClock(50);
-    }
     ensureActive();
     const incomplete = interrupted || !dataOffset || frames === 0 || pendingBytes !== 0 || frames < (position?.frames ?? 0);
     return { position: dataOffset && frames >= (position?.frames ?? 0) ? { frames, sampleRate, dataOffset } : position, byteCount, incomplete };
   } finally { playback.releaseReader(reader); void reader.cancel().catch(() => {}); try { reader.releaseLock(); } catch {} }
 }
-export async function playSpeech(messageID: string, text: string, onError: (reason: SpeechPlaybackError) => void, options: { manual?: boolean; autoRead?: boolean } = {}) {
+export async function playSpeech(messageID: string, text: string, onError: (reason: SpeechPlaybackError) => void, options: { manual?: boolean; autoRead?: boolean; stream?: ReplySpeechStream } = {}) {
   const start = config;
   if (!start?.output || !start.token || isRecordingActive()) return;
-  const normalized = normalizeSpeechText(text);
-  const identity = JSON.stringify([start.scope, start.user, messageID, normalized]);
-  if (active && active.identity === identity) {
+  const normalized = options.stream ? "" : normalizeSpeechText(text);
+  const identity = JSON.stringify([start.scope, start.user, messageID, options.stream ? null : normalized]);
+  if (active && state.messageID === messageID && active.stream && options.autoRead) return;
+  if (active && (active.identity === identity || active.stream && state.messageID === messageID)) {
     if (options.autoRead) return;
     if (state.status === "loading") return;
     if (state.status === "playing") { await active.pause(); return; }
     if (state.status === "paused") { await active.resume(true); return; }
   }
   stopSpeechPlayback();
-  if (!normalized) return;
+  if (!normalized && !options.stream) return;
   const context = new AudioContext();
   const playback: NonNullable<typeof active> = {
     ...createSpeechPlaybackLifecycle(context, messageID, (status) => { if (active === playback && state.status !== status) update({ messageID, status }); }, () => { if (active === playback) stopSpeechPlayback(); }),
-    identity, text: normalized,
+    identity, text: normalized, stream: options.stream,
   };
   active = playback;
   update({ messageID, status: "loading" });
@@ -336,9 +310,9 @@ export async function playSpeech(messageID: string, text: string, onError: (reas
     if (!output || (options.autoRead && !output.autoReadEnabled)) { stopSpeechPlayback(); return; }
     playback.output = output;
     const snapshot = { ...output, scope: start.scope, user: start.user, token: config?.token ?? start.token };
-    let parts: string[];
-    try { parts = splitNormalizedSpeechText(normalized, output); }
-    catch { stopSpeechPlayback(); onError("tooLong"); return; }
+    const source = options.stream ?? createReplySpeechStream(messageID);
+    if (!options.stream) source.finish(text);
+    const queue = createSpeechSegmentQueue(source, output, signal, stopSpeechPlayback);
     let recoveries = options.autoRead ? 2 : 0;
     const ensureActive = () => { if (active !== playback || config?.scope !== snapshot.scope || signal.aborted || isRecordingActive()) throw abortError(); };
     const recover = async () => {
@@ -357,24 +331,54 @@ export async function playSpeech(messageID: string, text: string, onError: (reas
         return read();
       }
     };
-    for (const [index, textPart] of parts.entries()) {
+    const drain = async () => {
+      while (playback.cursor !== undefined && playback.cursor > playback.context.currentTime) {
+        await playback.waitUntilRunning();
+        await playback.waitForClock(50);
+      }
+      ensureActive();
+    };
+    const submit = (part: string) => {
+      snapshot.token = config?.token ?? snapshot.token;
+      return synthesis(part, snapshot, Boolean(options.manual), signal);
+    };
+    let index = 0;
+    let canPrefetch = false;
+    let ahead: { part: string; result: Promise<SpeechSynthesisStream> } | undefined;
+    // Rejection is consumed when this part reaches the head; cancellation can
+    // dispose the entire queue before either response is used.
+    const prefetch = () => {
+      const part = queue.peek();
+      if (!part || !canPrefetch || ahead || signal.aborted || state.status === "paused") return;
+      const result = submit(part);
+      void result.catch(() => {});
+      ahead = { part, result };
+    };
+    queue.onAvailable(prefetch);
+    for (let textPart = await queue.next(); textPart !== undefined; textPart = await queue.next(), index++) {
       await playback.waitUntilRunning();
       ensureActive();
-      snapshot.token = config?.token ?? snapshot.token;
-      let result: SpeechSynthesis;
-      try { result = await synthesis(textPart, snapshot, Boolean(options.manual), signal); }
+      const submitted = ahead?.part === textPart ? ahead.result : submit(textPart);
+      ahead = undefined;
+      canPrefetch = index === 0;
+      prefetch();
+      let opened: SpeechSynthesisStream;
+      try { opened = await submitted; }
       catch (error) {
         if (!index || !isTransientTransportError(error) || !await recover()) throw error;
         // Reconcile only this segment's original request ID after a confirmed preceding segment.
-        result = await synthesis(textPart, snapshot, false, signal, true);
+        opened = await synthesis(textPart, snapshot, false, signal, true);
       }
+      canPrefetch = true;
+      prefetch();
+      let { result, audio } = opened;
       let position: WavPosition | undefined;
       let replacedExpired = false;
       while (true) {
         ensureActive();
         let response: Response;
         try {
-          response = await retryableRead(() => abortable(authedFetch(new URL(result.media_url, window.location.origin).pathname, { accessToken: snapshot.token, signal }).then((response) => {
+          response = audio ?? await retryableRead(() => abortable(authedFetch(new URL(result.media_url, window.location.origin).pathname, { accessToken: snapshot.token, signal }).then((response) => {
             if (active !== playback || signal.aborted || isRecordingActive()) { void response.body?.cancel().catch(() => {}); throw abortError(); }
             return response;
           }), signal));
@@ -389,9 +393,10 @@ export async function playSpeech(messageID: string, text: string, onError: (reas
           if (!options.manual || replacedExpired || position) throw error;
           replacedExpired = true;
           ensureActive();
-          result = await synthesis(textPart, snapshot, true, signal);
+          ({ result, audio } = await synthesis(textPart, snapshot, true, signal));
           continue;
         }
+        audio = undefined;
         const wav = await readWav(response, playback, snapshot.scope, Boolean(options.autoRead), position);
         await playback.waitUntilRunning();
         ensureActive();
@@ -405,16 +410,21 @@ export async function playSpeech(messageID: string, text: string, onError: (reas
         const finished = settled.status === "complete" || (result.status === "complete" && settled.status === "expired");
         // A proxy can end the HTTP stream cleanly before the completed WAV is delivered.
         if (finished && !wav.incomplete && (!expected || wav.byteCount === expected)) break;
+        // Commit scheduled frames on the clock before reconnecting at this position.
+        await drain();
         if ((settled.status !== "complete" && settled.status !== "pending") || (expected && wav.byteCount > expected) || !await recover()) throw new Error("incompleteAudio");
         result = confirmed;
         position = wav.position;
       }
+      canPrefetch = false;
     }
+    queue.dispose();
+    await drain();
     if (active === playback) stopSpeechPlayback();
   } catch (error) {
     if (active === playback) {
       stopSpeechPlayback(); update({ messageID, status: "error" });
-      if (!(error instanceof DOMException && error.name === "AbortError")) onError(playbackErrorReason(error));
+      if (!(error instanceof DOMException && error.name === "AbortError")) onError(error instanceof Error && error.message === "tooLong" ? "tooLong" : playbackErrorReason(error));
     }
   } finally { playback.dispose(); }
 }
