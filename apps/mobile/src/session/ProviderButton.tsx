@@ -1,7 +1,8 @@
 import { resolveIdentityProviderIconKey, resolveIdentityProviderIconScale, resolveSafeIdentityProviderIconURL, shouldInvertIdentityProviderIcon } from "@deeix/core/auth/provider-icons";
 import { useState } from "react";
-import { Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType } from "react-native";
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType } from "react-native";
 import { SvgUri } from "react-native-svg";
+import copy from "../../../web/i18n/messages/zh-CN/login.json";
 import { useMobileTheme } from "../theme/mobile-theme";
 
 const icons: Record<string, ImageSourcePropType> = {
@@ -35,23 +36,37 @@ export function ProviderIcon({ provider, origin, color }: { provider: Provider; 
   return <Image source={source} style={{ width: size, height: size, tintColor: shouldInvertIdentityProviderIcon(name, slug) ? color : undefined }} resizeMode="contain" />;
 }
 
-export function ProviderButton({ provider, origin, register, disabled, onPress }: {
-  provider: Provider; origin: string; register: boolean; disabled: boolean; onPress: () => void;
+export function ProviderButton({ provider, origin, register, disabled, busy, onPress }: {
+  provider: Provider; origin: string; register: boolean; disabled: boolean; busy: boolean; onPress: () => void;
 }) {
-  const { colors } = useMobileTheme();
-  const label = `使用 ${provider.name} ${register ? "注册" : "登录"}`;
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled}
-    style={({ pressed }) => [styles.button, { backgroundColor: colors.bubble, opacity: disabled ? 0.55 : pressed ? 0.78 : 1 }]} onPress={onPress}>
-    <View accessible={false} importantForAccessibility="no-hide-descendants" style={styles.icon}>
-      <ProviderIcon provider={provider} origin={origin} color={colors.foreground} />
-    </View>
-    <Text style={[styles.label, { color: colors.foreground }]}>{label}</Text>
-  </Pressable>;
+  const { colors, controlAccent, focusRing } = useMobileTheme();
+  const [focused, setFocused] = useState(false);
+  const label = register ? `使用 ${provider.name} 注册` : copy.providerLogin.replace("{provider}", () => provider.name);
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, busy }}
+      disabled={disabled} onPress={onPress} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+      style={styles.button}>
+      {({ pressed }) => (
+        <View style={[styles.face, {
+          backgroundColor: controlAccent, borderColor: focused ? focusRing : "transparent",
+          opacity: disabled && !busy ? .55 : pressed ? .78 : 1,
+        }]}>
+          <View accessible={false} importantForAccessibility="no-hide-descendants" style={styles.icon}>
+            {busy ? <ActivityIndicator size="small" color={colors.foreground} />
+              : <ProviderIcon provider={provider} origin={origin} color={colors.foreground} />}
+          </View>
+          <Text style={[styles.label, { color: colors.foreground }]}>{label}</Text>
+        </View>
+      )}
+    </Pressable>
+  );
 }
 
 const styles = StyleSheet.create({
-  button: { minHeight: 46, marginTop: 9, paddingHorizontal: 13, paddingVertical: 9, borderRadius: 10, flexDirection: "row", gap: 8, alignItems: "center", justifyContent: "center" },
+  button: { minHeight: 44, paddingVertical: 4, justifyContent: "center" },
+  face: { minHeight: 36, paddingHorizontal: 12, paddingVertical: 5, borderRadius: 8, borderWidth: 1,
+    flexDirection: "row", gap: 8, alignItems: "center", justifyContent: "center" },
   icon: { width: 20, height: 20, alignItems: "center", justifyContent: "center" },
-  label: { flexShrink: 1, fontSize: 15, lineHeight: 23, fontWeight: "600", textAlign: "center", paddingHorizontal: 2 },
+  label: { flexShrink: 1, fontSize: 14, lineHeight: 20, fontWeight: "600", textAlign: "center" },
   initial: { fontSize: 14, fontWeight: "600" },
 });

@@ -1,22 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
-import {
-	ActivityIndicator,
-	Image,
-	Keyboard,
-	KeyboardAvoidingView,
-	Linking,
-	Platform,
-	Pressable,
-	ScrollView,
-	StyleSheet,
-	Text,
-	TextInput,
-	View,
-} from "react-native";
-import type { TextInputProps } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useEffect, useRef, useState } from "react";
+import { Keyboard, Linking, StyleSheet, Text, type TextInput, View } from "react-native";
 import type { LoginOptionsResponse, LoginResponse } from "@deeix/api-contract";
-import { ArrowLeft, Eye, EyeOff } from "lucide-react-native";
+import { Eye, EyeOff } from "lucide-react-native";
+import copy from "../../../web/i18n/messages/zh-CN/login.json";
 import {
 	DEFAULT_ORIGIN,
 	type SessionHost,
@@ -26,6 +12,7 @@ import {
 import { providerLogin } from "./oauth";
 import { ProviderButton } from "./ProviderButton";
 import { useMobileTheme } from "../theme/mobile-theme";
+import { AuthBrand, AuthFeedback, AuthField, AuthIconAction, AuthPrimary, AuthScreen, AuthTextAction } from "./auth-ui";
 
 type Mode = "login" | "register" | "reset" | "domain";
 type Props = {
@@ -35,14 +22,7 @@ type Props = {
 };
 
 export function LoginScreen({ host, onOrigin, initialError = "" }: Props) {
-	const { dark, colors } = useMobileTheme();
-	const {
-		background: paper,
-		foreground: ink,
-		muted,
-		border: line,
-		surface: fieldBg,
-	} = colors;
+	const { colors } = useMobileTheme();
 	const [mode, setMode] = useState<Mode>("login");
 	const [options, setOptions] = useState<LoginOptionsResponse>();
 	const [account, setAccount] = useState(""),
@@ -52,15 +32,15 @@ export function LoginScreen({ host, onOrigin, initialError = "" }: Props) {
 		[domain, setDomain] = useState(host.origin);
 	const [challenge, setChallenge] = useState<LoginResponse>(),
 		[emailFactor, setEmailFactor] = useState(false);
-	const [busy, setBusy] = useState(false),
+	const [pending, setPending] = useState<string>(),
 		[notice, setNotice] = useState(""),
 		[error, setError] = useState(initialError);
+	const busy = pending !== undefined;
 	const [cooldown, setCooldown] = useState(0),
 		[query, setQuery] = useState(0);
 	const alive = useRef(true),
 		inFlight = useRef(false);
 	const passwordField = useRef<TextInput>(null);
-	const [focused, setFocused] = useState("");
 	useEffect(() => {
 		alive.current = true;
 		const controller = new AbortController();
@@ -99,10 +79,10 @@ export function LoginScreen({ host, onOrigin, initialError = "" }: Props) {
 		setRevealed(false);
 		if (next === "domain") setDomain(host.origin);
 	}
-	async function run(work: () => Promise<void>) {
+	async function run(work: () => Promise<void>, source = "submit") {
 		if (inFlight.current) return;
 		inFlight.current = true;
-		setBusy(true);
+		setPending(source);
 		setError("");
 		setNotice("");
 		try {
@@ -114,7 +94,7 @@ export function LoginScreen({ host, onOrigin, initialError = "" }: Props) {
 				);
 		} finally {
 			inFlight.current = false;
-			if (alive.current) setBusy(false);
+			if (alive.current) setPending(undefined);
 		}
 	}
 	async function accept(result: LoginResponse | null) {
@@ -188,76 +168,15 @@ export function LoginScreen({ host, onOrigin, initialError = "" }: Props) {
 				);
 			setNotice("验证码已发送，请查看邮箱");
 			setCooldown(60);
-		});
-	const action = (label: string, onPress: () => void, disabled = false) => (
-		<Pressable
-			accessibilityRole="button"
-			disabled={disabled || busy}
-			onPress={onPress}
-			style={({ pressed }) => [
-				styles.link,
-				{ opacity: disabled ? 0.45 : pressed ? 0.6 : 1 },
-			]}
-		>
-			<Text style={{ fontSize: 14, color: muted, fontWeight: "500" }}>
-				{label}
-			</Text>
-		</Pressable>
-	);
-	function input(
-		label: string,
-		props: TextInputProps,
-		accessory?: React.ReactNode,
-	) {
-		return (
-			<View style={styles.field}>
-				<Text style={[styles.label, { color: ink }]}>{label}</Text>
-				<View
-					style={[
-						styles.inputRow,
-						{
-							borderColor: focused === label ? muted : line,
-							backgroundColor: fieldBg,
-						},
-					]}
-				>
-					<TextInput
-						{...props}
-						ref={
-							props.secureTextEntry !== undefined ? passwordField : undefined
-						}
-						accessibilityLabel={label}
-						autoCapitalize="none"
-						autoCorrect={false}
-						editable={!busy}
-						onFocus={() => setFocused(label)}
-						onBlur={() => setFocused("")}
-						placeholderTextColor={muted}
-						selectionColor={dark ? "#e1a78c" : "#a45132"}
-						underlineColorAndroid="transparent"
-						style={[styles.input, { color: ink }]}
-					/>
-					{accessory}
-				</View>
-			</View>
-		);
-	}
+		}, "code");
 	const isEmailFlow = mode === "register" || mode === "reset";
 	const useCode =
 		!!challenge ||
 		mode === "reset" ||
 		(mode === "register" && options?.emailVerificationEnabled);
 	const sendEmail = challenge ? emailFactor : isEmailFlow;
-	const label =
-		mode === "domain"
-			? "保存域名"
-			: challenge
-				? "验证并登录"
-				: mode === "register"
-					? "注册"
-					: mode === "reset"
-						? "重设密码"
-						: "登录";
+	const isDomain = mode === "domain";
+	const isLogin = mode === "login" && !challenge;
 	const passwordLogin =
 		!options || options.emailEnabled || options.usernameEnabled;
 	const primary =
@@ -270,291 +189,145 @@ export function LoginScreen({ host, onOrigin, initialError = "" }: Props) {
 				: !!account.trim() &&
 					password.length > 0 &&
 					(!useCode || code.trim().length >= 6);
+	const [submitLabel, pendingLabel] = isDomain ? ["保存域名", "正在验证域名"]
+		: challenge ? [copy.verifyAndSignIn, copy.signingIn]
+		: mode === "register" ? [copy.register, copy.registering]
+		: mode === "reset" ? [copy.resetPassword, copy.resettingPassword]
+		: [copy.signIn, copy.signingIn];
+	const heading = isDomain ? "切换域名" : challenge ? "验证身份" : mode === "register" ? "注册账号" : copy.resetPassword;
+	const accountLabel = isEmailFlow || (options?.emailEnabled && !options.usernameEnabled) ? copy.email
+		: options?.emailEnabled && options.usernameEnabled ? copy.account : copy.username;
+	const accountPlaceholder = accountLabel === copy.account ? copy.emailOrUsername : accountLabel;
+	const authenticatorCode = !!challenge && !emailFactor;
+	const alternateFactor = challenge?.verificationMethods?.includes("two_factor") && challenge.verificationMethods.includes("email");
+	const providers = (mode === "login" || mode === "register") && !challenge && options?.providerAuthBridge?.enabled
+		? options.providers.filter((provider) => mode === "register" ? provider.registrationEnabled : provider.loginEnabled)
+		: [];
+	const backToLogin = () => changeMode("login");
+	const submitFromKeyboard = () => { if (canSubmit) void submit(); };
+
 	return (
-		<SafeAreaView style={[styles.page, { backgroundColor: paper }]}>
-			<KeyboardAvoidingView
-				style={styles.page}
-				behavior={Platform.OS === "ios" ? "padding" : undefined}
-			>
-				<ScrollView
-					keyboardShouldPersistTaps="handled"
-					contentContainerStyle={styles.scroll}
-				>
-					<View style={styles.form}>
-						{(mode !== "login" || challenge) && (
-							<Pressable
-								accessibilityRole="button"
-								accessibilityLabel="返回登录"
-								disabled={busy}
-								onPress={() => changeMode("login")}
-								style={styles.back}
-							>
-								<ArrowLeft size={20} color={muted} />
-							</Pressable>
-						)}
-						{mode === "login" && !challenge ? (
-							<Image
-								accessible
-								accessibilityLabel="DEEIX Chat"
-								resizeMode="contain"
-								source={require("../../assets/login-logo.png")}
-								style={[styles.logo, { tintColor: ink }]}
-							/>
-						) : (
-							<Text
-								accessibilityRole="header"
-								style={[styles.heading, { color: ink }]}
-							>
-								{mode === "domain"
-									? "切换域名"
-									: challenge
-										? "验证身份"
-										: mode === "register"
-											? "注册账号"
-											: "找回密码"}
-							</Text>
-						)}
-						{mode === "domain" ? (
-							input("域名", {
-								value: domain,
-								onChangeText: setDomain,
-								keyboardType: "url",
-								returnKeyType: "go",
-								onSubmitEditing: submit,
-								selectTextOnFocus: true,
-								placeholder: DEFAULT_ORIGIN,
-							})
-						) : (
+		<AuthScreen maxWidth={400} screenKey={challenge ? "verification" : mode}>
+			<View style={isLogin ? styles.brand : styles.headingGroup}>
+				<AuthBrand compact={!isLogin} />
+				{!isLogin && <Text accessibilityRole="header" style={[styles.title, { color: colors.foreground }]}>{heading}</Text>}
+			</View>
+			<View style={styles.fields}>
+				{isDomain ? (
+					<AuthField label="域名" value={domain} onChangeText={setDomain} keyboardType="url"
+						returnKeyType="go" onSubmitEditing={submitFromKeyboard} selectTextOnFocus placeholder={DEFAULT_ORIGIN} editable={!busy} />
+				) : (
+					<>
+						{!challenge && primary && (
 							<>
-								{!challenge &&
-									primary &&
-									input(
-										isEmailFlow
-											? "邮箱"
-											: options?.emailEnabled && options?.usernameEnabled
-												? "邮箱或用户名"
-												: options?.emailEnabled
-													? "邮箱"
-													: "用户名",
-										{
-											value: account,
-											onChangeText: setAccount,
-											keyboardType: isEmailFlow ? "email-address" : "default",
-											autoComplete: isEmailFlow ? "email" : "username",
-											returnKeyType: "next",
-											onSubmitEditing: () => passwordField.current?.focus(),
-										},
+								<AuthField label={accountLabel} placeholder={accountPlaceholder} value={account} onChangeText={setAccount}
+									keyboardType={isEmailFlow ? "email-address" : "default"} autoComplete={isEmailFlow ? "email" : "username"}
+									editable={!busy} returnKeyType="next" onSubmitEditing={() => passwordField.current?.focus()} />
+								<AuthField inputRef={passwordField} label={mode === "reset" ? copy.newPassword : copy.password}
+									placeholder={isEmailFlow ? copy.newPasswordPlaceholder : copy.password}
+									value={password} onChangeText={setPassword} secureTextEntry={!revealed}
+									autoComplete={isEmailFlow ? "new-password" : "current-password"} editable={!busy}
+									returnKeyType="done" onSubmitEditing={submitFromKeyboard}
+									labelAction={isLogin && options?.passwordResetEnabled && (
+										<AuthTextAction label={copy.forgotPassword} onPress={() => changeMode("reset")} disabled={busy} />
 									)}
-								{!challenge &&
-									primary &&
-									input(
-										mode === "reset" ? "新密码" : "密码",
-										{
-											value: password,
-											onChangeText: setPassword,
-											secureTextEntry: !revealed,
-											autoComplete: isEmailFlow
-												? "new-password"
-												: "current-password",
-											returnKeyType: "done",
-											onSubmitEditing: () => {
-												if (canSubmit) void submit();
-											},
-										},
-										<Pressable
-											accessibilityRole="button"
-											accessibilityLabel={revealed ? "隐藏密码" : "显示密码"}
-											onPress={() => setRevealed(!revealed)}
-											style={styles.eye}
-										>
-											{revealed ? (
-												<EyeOff size={18} color={muted} />
-											) : (
-												<Eye size={18} color={muted} />
-											)}
-										</Pressable>,
-									)}
-								{useCode &&
-									input(
-										challenge && !emailFactor
-											? "身份验证码或恢复码"
-											: "邮箱验证码",
-										{
-											value: code,
-											onChangeText: setCode,
-											autoComplete: "one-time-code",
-											keyboardType:
-												challenge && !emailFactor ? "default" : "number-pad",
-											returnKeyType: "done",
-											onSubmitEditing: () => {
-												if (canSubmit) void submit();
-											},
-										},
-										sendEmail
-											? action(
-													cooldown ? cooldown + " 秒" : "发送验证码",
-													sendCode,
-													cooldown > 0 || (!challenge && !account.trim()),
-												)
-											: undefined,
-									)}
-								{challenge?.verificationMethods?.includes("two_factor") &&
-									challenge.verificationMethods.includes("email") &&
-									action(emailFactor ? "使用验证器" : "使用邮箱验证", () => {
-										setEmailFactor(!emailFactor);
-										setCode("");
-										setError("");
-									})}
+									accessory={(
+										<AuthIconAction label={revealed ? "隐藏密码" : "显示密码"} onPress={() => setRevealed(!revealed)} disabled={busy}>
+											{revealed ? <EyeOff size={17} color={colors.subtle} accessible={false} />
+												: <Eye size={17} color={colors.subtle} accessible={false} />}
+										</AuthIconAction>
+									)} />
 							</>
 						)}
-						{error ? (
-							<Text
-								accessibilityRole="alert"
-								style={[
-									styles.feedback,
-									{ color: dark ? "#f6a08a" : "#a53d31" },
-								]}
-							>
-								{error}
-							</Text>
-						) : null}
-						{notice ? (
-							<Text style={[styles.feedback, { color: muted }]}>{notice}</Text>
-						) : null}
-						{primary && (
-							<Pressable
-								accessibilityRole="button"
-								accessibilityLabel={label}
-								disabled={!canSubmit || busy}
-								onPress={submit}
-								style={({ pressed }) => [
-									styles.primary,
-									{
-										backgroundColor: ink,
-										opacity: !canSubmit ? 0.45 : pressed ? 0.8 : 1,
-									},
-								]}
-							>
-								{busy ? (
-									<ActivityIndicator color={paper} />
-								) : (
-									<Text style={[styles.primaryText, { color: paper }]}>
-										{label}
-									</Text>
-								)}
-							</Pressable>
+						{useCode && (
+							<AuthField label={authenticatorCode ? copy.twoFactorCode : copy.verificationCode}
+								placeholder={authenticatorCode ? copy.twoFactorPlaceholder : copy.verificationCodePlaceholder}
+								value={code} onChangeText={setCode} autoComplete="one-time-code" editable={!busy}
+								keyboardType={authenticatorCode ? "default" : "number-pad"} returnKeyType="done" onSubmitEditing={submitFromKeyboard}
+								accessory={sendEmail && (
+									<AuthTextAction label={pending === "code" ? copy.sending : cooldown
+										? copy.resendIn.replace("{seconds}", String(cooldown)) : copy.send}
+										onPress={sendCode} disabled={busy || cooldown > 0 || (!challenge && !account.trim())} style={styles.sendCode} />
+								)} />
 						)}
-						{mode === "domain" &&
-							domain !== DEFAULT_ORIGIN &&
-							action("恢复默认域名", () => setDomain(DEFAULT_ORIGIN))}
-						{mode === "login" && !challenge && (
-							<View style={styles.secondary}>
-								{options?.emailRegistrationEnabled &&
-									action("注册账号", () => {
-										if (options.turnstileRegistrationEnabled)
-											void Linking.openURL(host.origin + "/login");
-										else changeMode("register");
-									})}
-								{options?.passwordResetEnabled &&
-									action("忘记密码", () => changeMode("reset"))}
-							</View>
-						)}
-						{(mode === "login" || mode === "register") &&
-							!challenge &&
-							options?.providerAuthBridge?.enabled &&
-							options.providers
-								.filter((p) =>
-									mode === "register" ? p.registrationEnabled : p.loginEnabled,
-								)
-								.map((provider) => (
-									<ProviderButton
-										key={provider.publicID}
-										origin={host.origin}
-										provider={provider}
-										register={mode === "register"}
-										disabled={busy}
-										onPress={() =>
-											run(async () =>
-												accept(
-													await providerLogin(
-														host,
-														provider.slug,
-														mode === "register" ? "register" : "login",
-																	colors,
-													),
-												),
-											)
-										}
-									/>
-								))}
-						{error &&
-							(!options || initialError) &&
-							mode === "login" &&
-							!challenge &&
-							action("重新连接", () => {
-								void run(async () => {
-									await host.refresh();
-									setQuery((v) => v + 1);
-								});
-							})}
-					</View>
-				</ScrollView>
-				{mode !== "domain" && (
-					<View style={styles.bottom}>
-						{action("切换域名", () => changeMode("domain"))}
-					</View>
+					</>
 				)}
-			</KeyboardAvoidingView>
-		</SafeAreaView>
+				{error ? <AuthFeedback error>{error}</AuthFeedback> : notice ? <AuthFeedback>{notice}</AuthFeedback> : null}
+				{primary && <AuthPrimary label={submitLabel} busyLabel={pendingLabel} onPress={submit}
+					busy={pending === "submit"} disabled={!canSubmit || busy} />}
+			</View>
+			{providers.length > 0 && (
+				<View style={[styles.providers, primary && styles.afterPrimary]}>
+					{providers.map((provider) => {
+						const source = "provider:" + provider.publicID;
+						return (
+							<ProviderButton key={provider.publicID} origin={host.origin} provider={provider}
+								register={mode === "register"} disabled={busy} busy={pending === source}
+								onPress={() => run(async () => accept(await providerLogin(
+									host, provider.slug, mode === "register" ? "register" : "login", colors,
+								)), source)} />
+						);
+					})}
+				</View>
+			)}
+			{isLogin && options?.emailRegistrationEnabled && (
+				<View style={styles.centeredLinks}>
+					<Text style={[styles.hint, { color: colors.subtle }]}>{copy.noAccount}</Text>
+					<AuthTextAction label={options.turnstileRegistrationEnabled ? copy.registerInBrowser : copy.register} disabled={busy} emphasized
+						onPress={() => {
+							if (options.turnstileRegistrationEnabled) void run(async () => { await Linking.openURL(host.origin + "/login"); }, "register");
+							else changeMode("register");
+						}} />
+				</View>
+			)}
+			{isEmailFlow && !challenge && (
+				<View style={styles.centeredLinks}>
+					<Text style={[styles.hint, { color: colors.subtle }]}>{mode === "register" ? copy.alreadyHaveAccount : copy.rememberPassword}</Text>
+					<AuthTextAction label={copy.signIn} disabled={busy} emphasized onPress={backToLogin} />
+				</View>
+			)}
+			{challenge && (
+				<View style={styles.verificationLinks}>
+					{alternateFactor && (
+						<AuthTextAction label={emailFactor ? copy.useTwoFactorVerification : copy.useEmailVerification} disabled={busy}
+							onPress={() => { setEmailFactor(!emailFactor); setCode(""); setError(""); }} />
+					)}
+					<AuthTextAction label={passwordLogin ? copy.backToPasswordLogin : copy.backToLoginMethods} disabled={busy} onPress={backToLogin} />
+				</View>
+			)}
+			<View style={styles.footer}>
+				{isDomain ? (
+					<>
+						<AuthTextAction label={copy.backToLogin} disabled={busy} onPress={backToLogin} />
+						{domain !== DEFAULT_ORIGIN && (
+							<AuthTextAction label="恢复默认域名" disabled={busy} onPress={() => setDomain(DEFAULT_ORIGIN)} style={styles.endLink} />
+						)}
+					</>
+				) : (
+					<>
+						{isLogin && (pending === "refresh" || (error && (!options || initialError))) && (
+							<AuthTextAction label={pending === "refresh" ? "正在连接" : "重新连接"} disabled={busy}
+								onPress={() => void run(async () => { await host.refresh(); setQuery((value) => value + 1); }, "refresh")} />
+						)}
+						<AuthTextAction label="切换域名" disabled={busy} onPress={() => changeMode("domain")} style={styles.endLink} />
+					</>
+				)}
+			</View>
+		</AuthScreen>
 	);
 }
 
 const styles = StyleSheet.create({
-	page: { flex: 1 },
-	scroll: {
-		flexGrow: 1,
-		justifyContent: "center",
-		alignItems: "center",
-		padding: 26,
-		paddingVertical: 36,
-	},
-	form: { width: "100%", maxWidth: 350 },
-	logo: { width: 120, height: 38, alignSelf: "center", marginBottom: 33 },
-	heading: { fontSize: 23, fontWeight: "600", marginBottom: 22 },
-	back: { height: 44, width: 44, justifyContent: "center", marginBottom: 10 },
-	field: { marginBottom: 16 },
-	label: { fontSize: 14, fontWeight: "500", marginBottom: 7 },
-	inputRow: {
-		borderWidth: 1,
-		borderRadius: 11,
-		flexDirection: "row",
-		alignItems: "center",
-		minHeight: 48,
-	},
-	input: {
-		flex: 1,
-		minWidth: 0,
-		paddingHorizontal: 13,
-		paddingVertical: 10,
-		fontSize: 16,
-		includeFontPadding: false,
-	},
-	eye: {
-		width: 44,
-		height: 44,
-		alignItems: "center",
-		justifyContent: "center",
-	},
-	primary: {
-		minHeight: 48,
-		borderRadius: 11,
-		alignItems: "center",
-		justifyContent: "center",
-		marginTop: 5,
-	},
-	primaryText: { fontSize: 16, fontWeight: "600" },
-	secondary: { flexDirection: "row", justifyContent: "space-between" },
-	link: { minHeight: 44, justifyContent: "center", paddingHorizontal: 6 },
-	bottom: { alignItems: "flex-end", paddingRight: 17, paddingBottom: 3 },
-	feedback: { fontSize: 14, lineHeight: 20, marginBottom: 8 },
+	brand: { marginBottom: 24 },
+	headingGroup: { gap: 16, marginBottom: 16 },
+	title: { fontSize: 23, fontWeight: "600" },
+	fields: { gap: 11 },
+	sendCode: { paddingHorizontal: 10 },
+	providers: { gap: 1 },
+	afterPrimary: { marginTop: 12 },
+	centeredLinks: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", alignItems: "center", marginTop: 7 },
+	verificationLinks: { alignItems: "center", marginTop: 4 },
+	hint: { fontSize: 13 },
+	footer: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", marginTop: 4, marginHorizontal: -6 },
+	endLink: { marginLeft: "auto" },
 });
