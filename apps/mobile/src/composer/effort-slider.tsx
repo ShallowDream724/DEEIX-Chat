@@ -11,6 +11,20 @@ const railHeight = 24;
 const thumbSize = 26;
 const inset = thumbSize / 2;
 const tickSize = 3;
+// A touch that travels less than this is a tap on a stop, not a drag.
+const tapSlop = 6;
+// How firmly each stop holds the thumb while dragging: 0 is a plain rail, 1 would stall it on the stop.
+const detent = 0.45;
+
+// Slows the thumb near each stop and speeds it up between stops. Both halves meet at the midpoint, so the
+// thumb never jumps, and the curve keeps rising, so it never runs backwards against the finger.
+export function withDetents(offset: number, step: number) {
+  if (step <= 0) return offset;
+  const half = step / 2;
+  const stop = Math.round(offset / step) * step;
+  const t = (offset - stop) / half;
+  return stop + half * (t - detent * Math.sin(Math.PI * t) / Math.PI);
+}
 const colorStops = [0, 0.2, 0.48, 0.72, 1];
 const tints = {
   light: [0x697485, 0x526d8c, 0x2e639e, 0x464eae, 0x7836e8],
@@ -213,8 +227,11 @@ export function EffortSlider({ control, value, color, onChange }: {
   const [width, setWidth] = useState(0);
   const [reduceMotion, setReduceMotion] = useState(true);
   const travel = Math.max(0, width - thumbSize);
-  const drag = useRef<{ id: string; pageX: number; origin: number; index: number } | null>(null);
+  const step = travel / Math.max(1, last);
+  const drag = useRef<{ id: string; pageX: number; origin: number; index: number; dragging: boolean } | null>(null);
   const [position] = useState(() => new Animated.Value(0));
+  // Where the thumb rests or is gliding to, so a value that catches up with the glide does not cut it short.
+  const target = useRef<number | null>(null);
   const picked = preview ?? index;
   const selected = preview !== null || value !== null;
   const strength = selected ? strengthAt(levels, picked) : 0;
@@ -231,28 +248,38 @@ export function EffortSlider({ control, value, color, onChange }: {
     return () => { initial = false; listener.remove(); };
   }, []);
   useLayoutEffect(() => {
-    if (!drag.current) position.setValue(travel * index / Math.max(1, last));
-  }, [index, last, position, travel]);
+    const at = step * index;
+    if (drag.current || target.current === at) return;
+    target.current = at;
+    position.setValue(at);
+  }, [index, position, step]);
   const shadeX = useMemo(() => Animated.add(position, inset), [position]);
-  const moveTo = (x: number) => {
-    if (!drag.current) return;
-    const offset = Math.max(0, Math.min(travel, x));
-    position.setValue(offset);
-    const next = Math.round(offset * last / Math.max(1, travel));
-    if (drag.current.index !== next) {
-      drag.current.index = next;
-      setPreview(next);
-    }
+  const settle = (stop: number) => {
+    target.current = step * stop;
+    if (reduceMotion) position.setValue(target.current);
+    else Animated.timing(position, { toValue: target.current, duration: 140, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
   };
   const move = (event: GestureResponderEvent) => {
     const gesture = drag.current;
     const touch = event.nativeEvent.changedTouches.find((item) => item.identifier === gesture?.id);
-    if (gesture && touch) moveTo(gesture.origin + touch.pageX - gesture.pageX);
+    if (!gesture || !touch) return;
+    const dx = touch.pageX - gesture.pageX;
+    if (!gesture.dragging && Math.abs(dx) < tapSlop) return;
+    gesture.dragging = true;
+    // The thumb follows the finger from where it stood, so a drag that starts off the thumb does not leap to it.
+    const offset = Math.max(0, Math.min(travel, gesture.origin + dx));
+    target.current = null;
+    position.setValue(withDetents(offset, step));
+    const next = Math.round(offset / Math.max(1, step));
+    if (gesture.index !== next) {
+      gesture.index = next;
+      setPreview(next);
+    }
   };
   const finish = (commit: boolean) => {
     const next = commit && drag.current ? drag.current.index : index;
     drag.current = null;
-    position.setValue(travel * next / Math.max(1, last));
+    settle(next);
     setPreview(null);
     if (commit && levels[next]) onChange(levels[next].value);
   };
@@ -294,12 +321,14 @@ export function EffortSlider({ control, value, color, onChange }: {
       <View collapsable={false} accessible={false} style={StyleSheet.absoluteFill}
         onStartShouldSetResponder={() => true} onResponderTerminationRequest={() => false}
         onResponderGrant={({ nativeEvent: touch }) => {
-          const x = touch.locationX - inset;
-          const current = travel * index / last;
-          const origin = Math.abs(x - current) <= inset ? current : x;
-          drag.current = { id: touch.identifier, pageX: touch.pageX, origin, index: selected ? index : -1 };
+          const x = Math.max(0, Math.min(travel, touch.locationX - inset));
+          const onThumb = selected && Math.abs(x - step * index) <= inset;
+          // A press beside the thumb goes straight to the nearest stop; dragging from there moves on smoothly.
+          const stop = onThumb ? index : Math.round(x / Math.max(1, step));
+          drag.current = { id: touch.identifier, pageX: touch.pageX, origin: step * stop, index: stop, dragging: false };
           setFocused(null);
-          moveTo(origin);
+          setPreview(stop);
+          if (!onThumb) settle(stop);
         }}
         onResponderMove={move} onResponderRelease={(e) => { move(e); finish(true); }} onResponderTerminate={() => finish(false)}
       />
