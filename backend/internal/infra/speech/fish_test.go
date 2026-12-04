@@ -90,7 +90,7 @@ func TestFishAudioDefaults(t *testing.T) {
 	audio := &mimoTrackedBody{Reader: bytes.NewReader([]byte{1, 2})}
 	client := &http.Client{Transport: mimoTestTransport(func(r *http.Request) (*http.Response, error) {
 		requests++
-		if r.URL.String() != "https://api.fish.audio/v1/tts" || r.Header.Get("model") != "s2.1-pro-free" {
+		if r.URL.String() != "https://api.fish.audio/v1/tts" || r.Header.Get("model") != "s3-pro-free" {
 			t.Errorf("incorrect default endpoint or model: %s, %q", r.URL, r.Header.Get("model"))
 		}
 		var body map[string]json.RawMessage
@@ -244,7 +244,7 @@ func TestFishAudioErrorClassification(t *testing.T) {
 
 func TestFishAudioCacheIdentityUsesUpstreamParameters(t *testing.T) {
 	const endpoint = "https://api.fish.audio"
-	base := NewFishAudio(ProviderConfig{BaseURL: endpoint, APIKey: "new-key", Model: "s2.1-pro-free"}, nil).CacheIdentity("tts")
+	base := NewFishAudio(ProviderConfig{BaseURL: endpoint, APIKey: "new-key", Model: "s3-pro-free"}, nil).CacheIdentity("tts")
 	equivalent := NewFishAudio(ProviderConfig{BaseURL: endpoint + "/v1/tts", APIKey: "new-key"}, nil).CacheIdentity("tts")
 	if base != equivalent {
 		t.Fatal("equivalent upstream settings gave different cache identities")
@@ -312,5 +312,52 @@ func TestFishAudioSearchVoiceResponseLimit(t *testing.T) {
 	provider := NewFishAudio(ProviderConfig{BaseURL: server.URL, APIKey: "test-only"}, server.Client())
 	if _, err := provider.SearchVoices(t.Context(), ""); !errors.Is(err, domain.ErrUnavailable) {
 		t.Fatalf("oversized catalog was accepted: %v", err)
+	}
+}
+
+func TestFishAudioSpeedSteps(t *testing.T) {
+	want := map[string]float64{"x-slow": 0.7, "slow": 0.85, "normal": 1, "fast": 1.2, "x-fast": 1.5}
+	speeds := NewFishAudio(ProviderConfig{APIKey: "test-only"}, nil).TTSCapability().Speeds
+	if len(speeds) != len(want) {
+		t.Fatalf("Fish speeds = %+v", speeds)
+	}
+	for _, speed := range speeds {
+		got, ok := fishSpeedMultiplier(speed.ID)
+		if !ok || got != want[speed.ID] {
+			t.Errorf("%s multiplier = %g, %v; want %g", speed.ID, got, ok, want[speed.ID])
+		}
+	}
+	if len(domain.TTSSpeeds()) != 3 {
+		t.Fatal("outer speed steps must stay Fish-only")
+	}
+	for _, speed := range []string{" X-FAST ", "x-slow"} {
+		if NewFishAudio(ProviderConfig{DefaultSpeed: speed}, nil).TTSCapability().DefaultSpeed != strings.ToLower(strings.TrimSpace(speed)) {
+			t.Errorf("site default %q was not accepted", speed)
+		}
+	}
+}
+
+func TestFishAudioNeverSendsControlSyntax(t *testing.T) {
+	const input = "[Na+] 与 A[1]<|speaker:2|>，<Whisper>悄悄</whisper><|phoneme_start|>ni3<|phoneme_end|>。3 < 5 > 2"
+	client := &http.Client{Transport: mimoTestTransport(func(r *http.Request) (*http.Response, error) {
+		var body struct {
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Text != " Na+  与 A 1  ， 悄悄  ni3 。3 < 5 > 2" {
+			t.Errorf("text sent to Fish = %q", body.Text)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader([]byte{1, 2})), Header: http.Header{"Content-Type": {"application/octet-stream"}}}, nil
+	})}
+	provider := NewFishAudio(ProviderConfig{APIKey: "test-only"}, client)
+	stream, _, err := provider.Synthesize(t.Context(), domain.Synthesis{Text: input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stream.Close()
+	if _, _, err := provider.Synthesize(t.Context(), domain.Synthesis{Text: "<|speaker:1|>[]"}); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatalf("control-only text: %v", err)
 	}
 }

@@ -18,7 +18,7 @@ import {
 } from './AdminConfigLayout';
 import { AdminEPayEditor, AdminInputLimitsEditor, parseEPayMethods } from './AdminStructuredConfig';
 import { AdminServiceRuntimeField, serviceFields } from './AdminServiceRuntime';
-import { AdminFishModelField, AdminFishVoiceField } from './AdminSpeechConfig';
+import { AdminFishVoiceField } from './AdminSpeechConfig';
 import {
   configConditionMatches, getConfigGroups, getConfigNamespaces, isAvailableChatModel, modelDefaults, multiChoices,
   resolveConfigGroups, selectChoices,
@@ -276,9 +276,6 @@ function ConfigEditor({ session, section, slots, onNavigate, hasImageAttachmentT
           disabled={saving.busy} onChange={(value) => update(field, value)} />;
       }
       if (field.id === 'speech.fish_audio_voice') return <AdminFishVoiceField key={field.id} {...speechProps} />;
-      if (field.id === 'speech.fish_audio_model' && isOfficialEndpoint(liveValue('speech.fish_audio_base_url'), 'api.fish.audio')) {
-        return <AdminFishModelField key={field.id} {...speechProps} />;
-      }
       if (service) return <AdminServiceRuntimeField key={field.id + serviceRevision} session={session} name={service.name}
         label={t(...field.label)} detail={field.detail && t(...field.detail)} value={valueFor(field)}
         placeholder={localText(field.placeholder, t)} dirty={Boolean(draft[field.id])}

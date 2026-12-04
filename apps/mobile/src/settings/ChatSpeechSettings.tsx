@@ -51,7 +51,7 @@ export function ChatSpeechSettings({ session, loading }: { session: SessionHost;
     label: provider === 'deepseek' && (id === 'stella' || id === 'tide') ? text[id] : name,
   })) ?? [];
   const speeds = capability?.speeds?.map(({ id, name }) => ({ value: id,
-    label: id === 'slow' || id === 'normal' || id === 'fast' ? text.speeds[id] : name,
+    label: id in text.speeds ? text.speeds[id as keyof typeof text.speeds] : name,
   })) ?? [];
 
   const savePreference = async (change: SpeechPreferences) => {

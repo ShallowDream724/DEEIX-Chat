@@ -8,13 +8,11 @@ import { Button } from "@/components/ui/button";
 import { SettingsFieldEditor } from "@/features/admin/components/shared/settings-runtime-panel";
 import { useAdminSpeechSettings } from "@/features/admin/hooks/use-admin-speech-settings";
 import {
-  FISH_AUDIO_MODELS,
   MAX_MIMO_STYLE_CHARACTERS,
   SPEECH_INPUT_PROVIDERS,
   SPEECH_OUTPUT_PROVIDERS,
   SPEECH_SETTINGS_FIELDS,
   deepSeekTTSUsesOfficialEndpoint,
-  fishAudioUsesOfficialEndpoint,
   isSpeechSettingsFieldVisible,
   speechCredentialsSourceKey,
   speechCredentialsSourceOptions,
@@ -47,7 +45,6 @@ export function AdminSpeechPage() {
   const tPlayback = useTranslations("settings.chatPage.speech");
   const settings = useAdminSpeechSettings();
   const disabled = settings.loading || settings.saving || Boolean(settings.error);
-  const officialFishAudio = fishAudioUsesOfficialEndpoint(settings.values);
   const groups = GROUPS.map((group) => ({ group, blocks: fieldBlocks(SPEECH_SETTINGS_FIELDS.filter((field) => {
     if (field.group !== group || !isSpeechSettingsFieldVisible(field.key, settings.values)) return false;
     const role = credentialSourceRole(field);
@@ -87,7 +84,6 @@ export function AdminSpeechPage() {
         description: !officialDeepSeekModel && t.has(descriptionKey) ? t(descriptionKey) : "",
         placeholder: officialDeepSeekModel ? t("deepSeekOfficialModel") : field.useDefaultWhenBlank ? field.defaultValue : undefined,
         options,
-        suggestions: field.key === "fish_audio_model" && officialFishAudio ? FISH_AUDIO_MODELS : undefined,
         valueSuffix: field.key === "max_recording_seconds" ? t("seconds") : undefined,
       }}
       value={officialDeepSeekModel ? "" : draft}

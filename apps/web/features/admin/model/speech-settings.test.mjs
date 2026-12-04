@@ -258,7 +258,7 @@ test("Fish Audio saves its model and connection in the output section and masks 
   const items = [{ key: "fish_audio_api_key", configured: true, value: "masked-value" }];
   const saved = flattenSpeechSettings(items);
   assert.equal(saved.fish_audio_base_url, "https://api.fish.audio");
-  assert.equal(saved.fish_audio_model, "s2.1-pro-free");
+  assert.equal(saved.fish_audio_model, "s3-pro-free");
   assert.equal(saved.fish_audio_api_key, "");
   assert.equal(isSpeechSettingsFieldVisible("fish_audio_model", saved), false);
   assert.equal(isSpeechSettingsFieldVisible("fish_audio_model", { ...saved, tts_provider: "fish-audio" }), false);
@@ -294,7 +294,7 @@ test("Fish Audio accepts custom model IDs on every endpoint and checks the heade
 });
 
 test("clearing MiMo or custom Fish Audio models resets their defaults on save", () => {
-  for (const [key, defaultValue] of [["mimo_model", "mimo-v2.5-tts"], ["fish_audio_model", "s2.1-pro-free"]]) {
+  for (const [key, defaultValue] of [["mimo_model", "mimo-v2.5-tts"], ["fish_audio_model", "s3-pro-free"]]) {
     const saved = { ...flattenSpeechSettings([]), [key]: "gateway/premium" };
     const current = { ...saved, [key]: " " };
     const patches = buildSpeechSettingsPatch(current, saved);

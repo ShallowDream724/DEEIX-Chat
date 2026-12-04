@@ -238,7 +238,7 @@ const groups: Record<string, readonly ConfigGroup[]> = {
       ["speech.mimo_voice", ["默认音色","Default voice"], undefined, { inset: "mimo", when: {"all":[["speech.deepseek_tts_enabled","true"],["speech.tts_provider","mimo"],{"not":["speech.mimo_model","mimo-v2.5-tts-voicedesign"]}]} }],
       ["speech.mimo_speed", ["默认语速","Default speed"], undefined, { inset: "mimo", when: {"all":[["speech.deepseek_tts_enabled","true"],["speech.tts_provider","mimo"]]} }],
       ["speech.mimo_style", ["默认朗读风格","Default reading style"], ["最多 500 个字符。清空后不附加风格指令。","Up to 500 characters. Clear the field to omit style instructions."], { kind: "textarea", inset: "mimo", when: {"all":[["speech.deepseek_tts_enabled","true"],["speech.tts_provider","mimo"]]} }],
-      ["speech.fish_audio_model", ["默认模型","Default model"], undefined, { inset: "fish-audio", when: {"all":[["speech.deepseek_tts_enabled","true"],["speech.tts_provider","fish-audio"]]}, placeholder: "DEFAULT_FISH_AUDIO_MODEL" }],
+      ["speech.fish_audio_model", ["默认模型","Default model"], undefined, { inset: "fish-audio", when: {"all":[["speech.deepseek_tts_enabled","true"],["speech.tts_provider","fish-audio"]]}, placeholder: "s3-pro-free" }],
       ["speech.fish_audio_base_url", ["服务地址","Service URL"], undefined, { inset: "fish-audio", when: {"all":[["speech.deepseek_tts_enabled","true"],["speech.tts_provider","fish-audio"]]} }],
       ["speech.fish_audio_api_key", ["API Key","API Key"], undefined, { inset: "fish-audio", when: {"all":[["speech.deepseek_tts_enabled","true"],["speech.tts_provider","fish-audio"]]} }],
       ["speech.fish_audio_voice", ["默认音色","Default voice"], undefined, { inset: "fish-audio", when: {"all":[["speech.deepseek_tts_enabled","true"],["speech.tts_provider","fish-audio"]]}, placeholder: "default" }],
@@ -338,7 +338,8 @@ export function configConditionMatches(rule: ConfigCondition, value: (field: str
 
 type Choice = readonly [value: string, ...label: Localized];
 const sources: Choice[] = [['external', '外部服务', 'External service'], ['managed', '平台管理', 'Managed by platform']];
-const speeds: Choice[] = [['slow', '较慢', 'Slow'], ['normal', '正常', 'Normal'], ['fast', '较快', 'Fast']];
+const speeds: Choice[] = [['slow', '较慢', 'Slower'], ['normal', '标准', 'Standard'], ['fast', '较快', 'Faster']];
+const fishSpeeds: Choice[] = [['x-slow', '超慢 🐢', 'Slowest 🐢'], ...speeds, ['x-fast', '超快 ⚡', 'Fastest ⚡']];
 export const selectChoices: Record<string, readonly Choice[]> = {
   'billing.mode': [['self', '自用', 'Self-hosted'], ['period', '周期计费', 'Recurring'], ['usage', '按量计费', 'Usage-based']],
   'billing.display_currency': [['USD', '美元（USD）', 'US dollars (USD)'], ['CNY', '人民币（CNY）', 'Chinese yuan (CNY)']],
@@ -357,7 +358,7 @@ export const selectChoices: Record<string, readonly Choice[]> = {
   'speech.deepseek_tts_voice': [['stella', '海星', 'Stella'], ['tide', '暗潮', 'Tide']],
   'speech.mimo_voice': [['冰糖', '冰糖', 'Bingtang'], ['茉莉', '茉莉', 'Moli'], ['苏打', '苏打', 'Soda'], ['白桦', '白桦', 'Baihua'], ...['Mia', 'Chloe', 'Milo', 'Dean'].map((name): Choice => [name, name, name])],
   'speech.mimo_speed': speeds,
-  'speech.fish_audio_speed': speeds,
+  'speech.fish_audio_speed': fishSpeeds,
 };
 
 export const multiChoices: Record<string, { options: readonly Choice[]; empty: string }> = {

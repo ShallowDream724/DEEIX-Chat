@@ -39,7 +39,7 @@ func speechSettingSpecs() []settingSpec {
 		{Namespace: "speech", Key: "fish_audio_voice", ValueType: "string", Default: domainspeech.DefaultFishAudioTTSVoice, Description: "Fish Audio 默认朗读音色", Validate: validateFishAudioTTSVoice, Apply: func(c *config.Config, value string) {
 			c.Speech.FishAudioVoice = strings.ToLower(strings.TrimSpace(value))
 		}},
-		{Namespace: "speech", Key: "fish_audio_speed", ValueType: "string", Default: domainspeech.DefaultFishAudioTTSSpeed, Description: "Fish Audio 默认朗读语速", Validate: speechControl(domainspeech.TTSSpeeds()), Apply: applyField(func(c *config.Config) *string { return &c.Speech.FishAudioSpeed }, trimmedText)},
+		{Namespace: "speech", Key: "fish_audio_speed", ValueType: "string", Default: domainspeech.DefaultFishAudioTTSSpeed, Description: "Fish Audio 默认朗读语速", Validate: speechControl(domainspeech.FishTTSSpeeds()), Apply: applyField(func(c *config.Config) *string { return &c.Speech.FishAudioSpeed }, trimmedText)},
 		{Namespace: "speech", Key: "auto_read_replies_default", ValueType: "bool", Default: "false", Description: "自动朗读回复的站点默认设置", Validate: boolValue(), Apply: applyField(func(c *config.Config) *bool { return &c.Speech.AutoReadRepliesDefault }, toBool)},
 		{Namespace: "speech", Key: "charge_asr", ValueType: "bool", Default: "false", Description: "向用户收取语音输入费用", Validate: boolValue(), Apply: applyField(func(c *config.Config) *bool { return &c.Speech.ChargeASR }, toBool)},
 		{Namespace: "speech", Key: "charge_tts", ValueType: "bool", Default: "false", Description: "向用户收取朗读费用", Validate: boolValue(), Apply: applyField(func(c *config.Config) *bool { return &c.Speech.ChargeTTS }, toBool)},

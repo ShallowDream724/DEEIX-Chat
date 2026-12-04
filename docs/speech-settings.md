@@ -8,13 +8,13 @@
 | --- | --- | --- |
 | DeepSeek | 官方朗读接口未提供模型 ID，模型输入框只读。兼容网关支持 `model` 时可直接填写 | 默认海星，可选暗潮 |
 | MiMo | 默认 `mimo-v2.5-tts`，可填写其他兼容模型。声音设计版 `mimo-v2.5-tts-voicedesign` 使用文本描述，声音克隆版需要参考录音，当前朗读设置不接收录音 | 标准版默认冰糖，支持预设音色。声音设计版通过朗读风格描述声音 |
-| Fish Audio | 默认 `s2.1-pro-free`。官方地址和兼容网关都可直接填写模型 ID | 初始由 Fish Audio 选择音色。可选普通话、英语、日语常用音色或指定 32 位音色 ID；用户还可搜索公共音色库 |
+| Fish Audio | 默认免费模型 `s3-pro-free`。官方地址和兼容网关都可直接填写其他模型 ID | 初始由 Fish Audio 选择音色。可选 12 种语言的常用音色或指定 32 位音色 ID；用户还可搜索公共音色库 |
 
-Fish Audio 的三款常用音色均由 Fish Official 发布。普通话「语彤 Yutong」是吐字清晰的年轻女声，英语「Sarah」是适合旁白的柔和女声，日语「じん Jin」是适合叙述的温和男声。管理员可选其中任意一款作为站点默认，用户可以跟随站点或覆盖自己的选择。[语彤](https://fish.audio/m/74c6aba5cbf94a15bbdc547ffce5cb38/) · [Sarah](https://fish.audio/m/933563129e564b19a115bedd57b7406a/) · [Jin](https://fish.audio/app/m/d738c70d206149e69f8e3b6fc8af9d96/)
+Fish Audio 的常用音色均由 Fish Official 发布，每种语言一款：普通话「语彤」、台湾华语「詩涵」、粤语「詠詩」、英语「Sarah」、日语「じん Jin」、韩语「하윤 Hayoon」、俄语「Артём Artyom」、西班牙语「Carmen」、法语「Manon」、德语「Leon」、葡萄牙语「Beatriz」和阿拉伯语「فاطمة Fatima」。管理员可以选其中一款，也可以填写公共音色库中任意音色的 32 位 ID 作为站点默认；用户可以跟随站点或覆盖自己的选择。
 
-Fish 语速分为较慢（0.85×）、标准（1.0×）和较快（1.2×）。自动朗读会在回复完成后开始，音频随合成进度流式播放。本站不向正文插入情绪标签，语气由模型自然处理；语言随文本识别，选择日语音色不会把原文翻译为日语。[流式合成](https://docs.fish.audio/features/realtime-streaming) · [语气控制](https://docs.fish.audio/developer-guide/core-features/emotions)
+Fish 语速分为超慢（0.7×）、较慢（0.85×）、标准（1.0×）、较快（1.2×）和超快（1.5×）。超慢和超快只有 Fish Audio 提供，其他渠道仍是三档。自动朗读会在回复完成后开始，音频随合成进度流式播放。本站不向正文插入情绪标签，语气由模型自然处理；语言随文本识别，选择日语音色不会把原文翻译为日语。S3 控制语法和维护事项见 [speech-fish-s3.md](speech-fish-s3.md)。[流式合成](https://docs.fish.audio/features/realtime-streaming) · [语气控制](https://docs.fish.audio/developer-guide/core-features/emotions)
 
-接入 Fish Audio 时，开启「朗读回复」，选择 Fish Audio，填入专用 API Key 并保存。要使用免费模型，模型 ID 填 `s2.1-pro-free`。本站将模型 ID 原样放入 `model` 请求头，指定的音色 ID 放入正文 `reference_id`。Fish 官方对无法识别的型号会回落到付费的 `s2.1-pro`。供应商按输入文本的 UTF-8 字节计价，本站向用户收费遵从管理员的朗读费率与开关。[官方接口](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech) · [官方定价](https://docs.fish.audio/developer-guide/models-pricing/pricing-and-rate-limits)
+接入 Fish Audio 时，开启「朗读回复」，选择 Fish Audio，填入专用 API Key 并保存。模型留空或保持默认即使用免费的 `s3-pro-free`。本站将模型 ID 原样放入 `model` 请求头，指定的音色 ID 放入正文 `reference_id`。Fish 官方对无法识别的型号会回落到付费的 `s2.1-pro`。旧免费型号 `s2.1-pro-free` 已由 Fish 转到 `s3-pro-free`，后端启动时会把保存的旧值改写为新默认值。供应商按输入文本的 UTF-8 字节计价，本站向用户收费遵从管理员的朗读费率与开关。[官方接口](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech) · [官方定价](https://docs.fish.audio/developer-guide/models-pricing/pricing-and-rate-limits)
 
 合成请求由后端连接供应商。如果服务器需要代理才能访问 Fish Audio，在启动后端的进程环境中设置 `HTTPS_PROXY`，用 `NO_PROXY` 指定需要直连的服务。更改后重启后端；仅修改浏览器代理不会改变合成请求的出口。
 
@@ -70,8 +70,8 @@ DeepSeek 官方当前没有合成语速参数，使用官方默认速度。官�
 | `mimo_model` | `mimo-v2.5-tts` | MiMo 朗读模型 ID |
 | `mimo_voice` / `mimo_speed` | 冰糖 / `fast` | MiMo 默认预设音色和语速 |
 | `mimo_style` | 自然、明亮的中英文朗读 | MiMo 默认风格全文可在面板编辑或清空 |
-| `fish_audio_model` | `s2.1-pro-free` | Fish Audio 合成模型 ID |
-| `fish_audio_voice` / `fish_audio_speed` | `default` / `normal` | Fish 默认音色或 32 位音色 ID，以及默认语速 |
+| `fish_audio_model` | `s3-pro-free` | Fish Audio 合成模型 ID |
+| `fish_audio_voice` / `fish_audio_speed` | `default` / `normal` | Fish 默认音色或 32 位音色 ID，以及默认语速 `x-slow`、`slow`、`normal`、`fast`、`x-fast` |
 | `fish_audio_base_url` / `fish_audio_api_key` | `https://api.fish.audio` / 空 | Fish Audio 服务地址和独立加密密钥 |
 | `deepseek_asr_credentials_source` | `own` | 输入连接：独立 `own` 或引用朗读 `tts` |
 | `deepseek_tts_credentials_source` | `own` | 朗读连接：独立 `own` 或引用输入 `asr` |

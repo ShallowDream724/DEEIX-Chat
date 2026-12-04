@@ -11,13 +11,7 @@ import { normalizeSpeechVoiceID, normalizeSpeechVoiceName } from "@/features/cha
 import { useSettingsSpeechVoices } from "@/features/settings/hooks/use-settings-speech-voices";
 import { SITE_DEFAULT_SPEECH_OPTION } from "@/features/settings/utils/speech-preferences";
 import type { SpeechVoice } from "@/shared/api/speech";
-import { FISH_VOICE_PRESETS } from "@/shared/lib/fish-voice-presets";
-
-const LANGUAGE_ALIASES = {
-  zh: ["Chinese", "Mandarin", "中文", "普通话", "普通話", "汉语", "漢語", "中国語"],
-  en: ["English", "英语", "英語", "英文"],
-  ja: ["Japanese", "日语", "日語", "日文", "日本語"],
-};
+import { FISH_VOICE_LANGUAGE_ALIASES, FISH_VOICE_PRESETS } from "@/shared/lib/fish-voice-presets";
 
 type FishVoicePreset = SpeechVoice & (typeof FISH_VOICE_PRESETS)[number];
 
@@ -79,7 +73,7 @@ export function SpeechVoicePicker({ accessToken, provider, defaultVoice, voices,
   const localMatches = [...pinned.values()].filter((voice) => {
     if (!query) return true;
     const preset = presets.get(voice.id);
-    const names = preset ? [voice.name, preset.locale, t(`fishVoiceLanguages.${preset.locale}`), ...LANGUAGE_ALIASES[preset.locale]] : [voice.name, voice.id];
+    const names = preset ? [voice.name, preset.locale, t(`fishVoiceLanguages.${preset.locale}`), ...FISH_VOICE_LANGUAGE_ALIASES[preset.locale]] : [voice.name, voice.id];
     return names.some((name) => normalizeVoiceQuery(name).includes(normalizedQuery));
   });
   const options = pastedVoice

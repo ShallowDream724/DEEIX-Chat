@@ -98,3 +98,16 @@ func (s *Service) migrateSpeechCacheRetention(ctx context.Context, rows []domain
 	}
 	return nil
 }
+
+// Fish Audio retired the s2.1-pro-free offer and now routes that ID to
+// s3-pro-free (changelog 2026-12-02). Rewriting it, even when saved explicitly,
+// keeps the same free choice: an ID Fish stops recognizing would otherwise
+// fall back to paid s2.1-pro.
+func (s *Service) migrateFishAudioFreeModel(ctx context.Context, rows []domainsettings.SystemSetting) error {
+	for _, row := range rows {
+		if row.Namespace == "speech" && row.Key == "fish_audio_model" && strings.TrimSpace(row.Value) == "s2.1-pro-free" {
+			return s.resetToRegistryDefault(ctx, "speech", "fish_audio_model")
+		}
+	}
+	return nil
+}

@@ -44,7 +44,7 @@ export function ChatSpeechSettings({
   const voices = capability?.voices;
   const speeds = capability?.speeds;
   const labelVoice = (id: string, name: string) => capability?.id === "deepseek" && (id === "stella" || id === "tide") ? t(id) : name;
-  const labelSpeed = (id: string, name: string) => ["slow", "normal", "fast"].includes(id) ? t(`speeds.${id}`) : name;
+  const labelSpeed = (id: string, name: string) => t.has(`speeds.${id}`) ? t(`speeds.${id}`) : name;
   const defaultVoice = voices?.find(({ id }) => id === defaults?.voice);
   const defaultSpeed = speeds?.find(({ id }) => id === defaults?.speed);
   const autoRead = getSpeechAutoReadPreference(userSettings.settings["chat.auto_read_replies"]);

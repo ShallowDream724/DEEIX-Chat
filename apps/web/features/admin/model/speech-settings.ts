@@ -16,13 +16,13 @@ export type SpeechSettingsField = {
 };
 
 const DEFAULT_DEEPSEEK_URL = "https://api.deepseek.com";
-const DEFAULT_FISH_AUDIO_MODEL = "s2.1-pro-free";
+const DEFAULT_FISH_AUDIO_MODEL = "s3-pro-free";
 const DEFAULT_MIMO_STYLE = "自然、明亮、轻盈地朗读，亲切有活力。专业术语吐字清楚，保持自然流畅。忠实朗读原文，不增删内容。中文用普通话，英文按英文发音。";
 const SPEED_OPTIONS = ["slow", "normal", "fast"] as const;
+const FISH_SPEED_OPTIONS = ["x-slow", ...SPEED_OPTIONS, "x-fast"] as const;
 export const MAX_MIMO_STYLE_CHARACTERS = 500;
 export const SPEECH_INPUT_PROVIDERS = ["browser", "doubao-ime", "wetype", "deepseek"] as const;
 export const SPEECH_OUTPUT_PROVIDERS = ["deepseek", "mimo", "fish-audio"] as const;
-export const FISH_AUDIO_MODELS = [DEFAULT_FISH_AUDIO_MODEL, "s2.1-pro", "s2-pro", "drama-3", "s3-pro", "s1"] as const;
 
 export const SPEECH_SETTINGS_FIELDS: readonly SpeechSettingsField[] = [
   { key: "input_provider", type: "select", defaultValue: "browser", group: "input" },
@@ -48,7 +48,7 @@ export const SPEECH_SETTINGS_FIELDS: readonly SpeechSettingsField[] = [
   { key: "fish_audio_base_url", type: "string", defaultValue: "https://api.fish.audio", group: "output", subgroupKey: "fish-audio" },
   { key: "fish_audio_api_key", type: "password", defaultValue: "", group: "output", subgroupKey: "fish-audio" },
   { key: "fish_audio_voice", type: "string", defaultValue: "default", group: "output", subgroupKey: "fish-audio", outputProvider: "fish-audio", useDefaultWhenBlank: true },
-  { key: "fish_audio_speed", type: "select", defaultValue: "normal", group: "output", subgroupKey: "fish-audio", outputProvider: "fish-audio", options: SPEED_OPTIONS },
+  { key: "fish_audio_speed", type: "select", defaultValue: "normal", group: "output", subgroupKey: "fish-audio", outputProvider: "fish-audio", options: FISH_SPEED_OPTIONS },
   { key: "charge_asr", type: "bool", defaultValue: "false", group: "pricing" },
   { key: "asr_cny_per_hour", type: "string", defaultValue: "0.39", group: "pricing" },
   { key: "charge_tts", type: "bool", defaultValue: "false", group: "pricing" },
@@ -88,10 +88,6 @@ function isOfficialSpeechEndpoint(value: string | undefined, host: string): bool
   try {
     return new URL(value.trim()).hostname.toLowerCase().replace(/\.$/, "") === host;
   } catch { return false; }
-}
-
-export function fishAudioUsesOfficialEndpoint(values: Record<string, string>): boolean {
-  return isOfficialSpeechEndpoint(values.fish_audio_base_url, "api.fish.audio");
 }
 
 export function deepSeekTTSUsesOfficialEndpoint(values: Record<string, string>): boolean {

@@ -24,3 +24,8 @@ func MiMoTTSVoices() []Voice {
 func TTSSpeeds() []Voice {
 	return []Voice{{ID: "slow", Name: "较慢"}, {ID: "normal", Name: "标准"}, {ID: "fast", Name: "较快"}}
 }
+
+// FishTTSSpeeds adds the outer steps only Fish Audio's numeric prosody speed can express.
+func FishTTSSpeeds() []Voice {
+	return []Voice{{ID: "x-slow", Name: "超慢"}, {ID: "slow", Name: "较慢"}, {ID: "normal", Name: "标准"}, {ID: "fast", Name: "较快"}, {ID: "x-fast", Name: "超快"}}
+}

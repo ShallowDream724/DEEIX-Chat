@@ -2,18 +2,12 @@ import type { Voice } from '@deeix/api-contract';
 import { Check, ChevronsUpDown, Search } from 'lucide-react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { FISH_VOICE_PRESETS } from '../../../web/shared/lib/fish-voice-presets';
+import { FISH_VOICE_LANGUAGE_ALIASES, FISH_VOICE_PRESETS } from '../../../web/shared/lib/fish-voice-presets';
 import type { SessionHost } from '../session/host';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { settingRequest } from './api';
 import { useSettingsMessages } from './messages';
 import { colorOpacity, SettingsButton, SettingsPopover, SettingsTextInput } from './settings-layout';
-
-const languageAliases = {
-  zh: ['Chinese', 'Mandarin', '中文', '普通话', '普通話', '汉语', '漢語', '中国語'],
-  en: ['English', '英语', '英語', '英文'],
-  ja: ['Japanese', '日语', '日語', '日文', '日本語'],
-};
 
 type Preset = typeof FISH_VOICE_PRESETS[number];
 type VoiceDirectory = { query: string; voices?: Voice[] };
@@ -86,7 +80,7 @@ export function ChatSpeechVoicePicker({ session, provider, defaultVoice, voices 
   const normalizedQuery = normalizeVoiceQuery(query);
   const localMatches = [...pinned.values()].filter((voice) => {
     const preset = presets.get(voice.id);
-    const searchable = preset ? [voice.name, preset.locale, text.fishVoiceLanguages[preset.locale], ...languageAliases[preset.locale]] : [voice.name, voice.id];
+    const searchable = preset ? [voice.name, preset.locale, text.fishVoiceLanguages[preset.locale], ...FISH_VOICE_LANGUAGE_ALIASES[preset.locale]] : [voice.name, voice.id];
     return !query || searchable.some((name) => normalizeVoiceQuery(name).includes(normalizedQuery));
   });
   const options: Voice[] = pastedVoice ? [known.get(pastedVoice) ?? (selected.id === pastedVoice ? selected : { id: pastedVoice, name: pastedVoice })]

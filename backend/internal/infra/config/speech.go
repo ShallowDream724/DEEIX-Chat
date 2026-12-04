@@ -2,7 +2,7 @@ package config
 
 const (
 	DefaultMiMoTTSModel      = "mimo-v2.5-tts"
-	DefaultFishAudioTTSModel = "s2.1-pro-free"
+	DefaultFishAudioTTSModel = "s3-pro-free"
 	DefaultFishAudioBaseURL  = "https://api.fish.audio"
 )
 

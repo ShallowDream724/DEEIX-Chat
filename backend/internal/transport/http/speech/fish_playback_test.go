@@ -30,7 +30,7 @@ func TestFishVoiceSelectionPlaybackAndReuse(t *testing.T) {
 			var body struct {
 				Voice string `json:"reference_id"`
 			}
-			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Voice != voiceID || r.Header.Get("model") != "s2.1-pro-free" {
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Voice != voiceID || r.Header.Get("model") != "s3-pro-free" {
 				t.Error("synthesis did not use the selected voice and free model")
 			}
 			w.Header().Set("Content-Type", "audio/pcm")

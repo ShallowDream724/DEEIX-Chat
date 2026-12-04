@@ -32,7 +32,7 @@ func TestSpeechSettingsRejectInvalidPricesLimitsAndEndpoints(t *testing.T) {
 		"fish_audio_model":          {"", "\x01model-id"},
 		"deepseek_tts_voice":        {"", "milo"},
 		"mimo_voice":                {"", "stella"},
-		"mimo_speed":                {"", "1.5"},
+		"mimo_speed":                {"", "1.5", "x-slow", "x-fast"},
 		"mimo_style":                {"无效\x00风格", strings.Repeat("文", domainspeech.MaxMiMoTTSStyleCharacters+1)},
 		"fish_audio_voice":          {"", "g123456789abcdef0123456789abcdef", "voice-123"},
 		"fish_audio_speed":          {"", "1.5"},

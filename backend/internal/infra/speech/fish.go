@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -76,7 +77,7 @@ func (f *FishAudio) TTSCapability() *domain.Capability {
 	return &domain.Capability{
 		ID: "fish-audio", Name: "Fish Audio", Model: f.cfg.Model, Streaming: true, Formats: []string{"wav"}, SampleRate: fishSampleRate,
 		Voices: voices, DefaultVoice: f.cfg.DefaultVoice, SupportsVoiceSearch: true,
-		Speeds: domain.TTSSpeeds(), DefaultSpeed: f.cfg.DefaultSpeed,
+		Speeds: domain.FishTTSSpeeds(), DefaultSpeed: f.cfg.DefaultSpeed,
 		MaxWeightedCharacters: 10000, MaxTextBytes: fishMaxTextBytes,
 	}
 }
@@ -95,15 +96,32 @@ type fishProsody struct {
 
 func fishSpeedMultiplier(speed string) (float64, bool) {
 	switch speed {
+	case "x-slow":
+		return 0.7, true
 	case "slow":
 		return 0.85, true
 	case fishDefaultSpeed:
 		return 1, true
 	case "fast":
 		return 1.2, true
+	case "x-fast":
+		return 1.5, true
 	default:
 		return 0, false
 	}
+}
+
+// S3 performs [text] as a direction instead of speaking it, and treats its
+// scoped tags and <|…|> tokens as controls. Clients already project replies
+// into plain speech; this keeps any client, including older app builds, from
+// silencing bracketed content or injecting controls.
+var (
+	fishBrackets = strings.NewReplacer("[", " ", "]", " ")
+	fishControls = regexp.MustCompile(`(?i:<\|(?:speaker:\d{1,3}|phoneme_start|phoneme_end)\|>|</?(?:emphasis|forceful|stress|slow|fast|soft|whisper)\s*>)`)
+)
+
+func fishSpeechText(text string) string {
+	return fishControls.ReplaceAllString(fishBrackets.Replace(text), " ")
 }
 
 func (f *FishAudio) Synthesize(ctx context.Context, in domain.Synthesis) (io.ReadCloser, string, error) {
@@ -113,8 +131,10 @@ func (f *FishAudio) Synthesize(ctx context.Context, in domain.Synthesis) (io.Rea
 	if !domain.ValidFishAudioModelID(f.cfg.Model) {
 		return nil, "", fmt.Errorf("%w: invalid Fish Audio model ID", domain.ErrInvalid)
 	}
-	if (in.Format != "" && in.Format != "wav") || in.Style != "" ||
-		strings.TrimSpace(in.Text) == "" || !utf8.ValidString(in.Text) || len(in.Text) > fishMaxTextBytes {
+	if (in.Format != "" && in.Format != "wav") || in.Style != "" || !utf8.ValidString(in.Text) || len(in.Text) > fishMaxTextBytes {
+		return nil, "", domain.ErrInvalid
+	}
+	if in.Text = fishSpeechText(in.Text); strings.TrimSpace(in.Text) == "" {
 		return nil, "", domain.ErrInvalid
 	}
 	referenceID := in.Voice
