@@ -38,9 +38,11 @@ export function AdminRefreshScrollView({ children, ...props }: ScrollViewProps) 
     }
   };
 
+  // Keep the RefreshControl mounted and toggle `enabled`: on Android adding or removing it wraps the
+  // ScrollView in a different native parent, which remounts the tables that register here and loops.
   return <AdminRefreshContext.Provider value={register}>
-    <ScrollView {...props} alwaysBounceVertical={refreshable} refreshControl={refreshable ?
-      <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent}
-        colors={[colors.accent]} progressBackgroundColor={colors.surface} /> : undefined}>{children}</ScrollView>
+    <ScrollView {...props} alwaysBounceVertical={refreshable} refreshControl={
+      <RefreshControl enabled={refreshable} refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent}
+        colors={[colors.accent]} progressBackgroundColor={colors.surface} />}>{children}</ScrollView>
   </AdminRefreshContext.Provider>;
 }
