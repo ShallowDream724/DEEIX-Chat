@@ -218,15 +218,21 @@ func (h *Handler) Transcribe(c *gin.Context) {
 // @Failure 503 {object} response.Envelope
 // @Router /speech/tts [post]
 func (h *Handler) Synthesize(c *gin.Context) {
+	c.Writer.Header().Add("Vary", "Accept")
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 66<<10)
 	var in app.TTSInput
 	if err := c.ShouldBindJSON(&in); err != nil {
 		fail(c, domain.ErrInvalid)
 		return
 	}
-	r, err := h.service.Synthesize(c.Request.Context(), middleware.MustUserID(c), in)
+	user := middleware.MustUserID(c)
+	r, err := h.service.Synthesize(c.Request.Context(), user, in)
 	if err != nil {
 		fail(c, err)
+		return
+	}
+	if c.GetHeader("Accept") == "audio/wav" && (in.Format == "" || in.Format == "wav") && r.Status == "pending" && !r.CacheHit {
+		h.writeAudio(c, user, r.ID, true)
 		return
 	}
 	response.Success(c, r)
@@ -234,7 +240,7 @@ func (h *Handler) Synthesize(c *gin.Context) {
 
 // GetTTS godoc
 // @Summary 获取语音合成状态
-// @Description 合成完成后，响应中的 audio_bytes 表示完整音频的字节数。
+// @Description 合成完成后，audio_bytes 表示完整音频的字节数，WAV 可通过 duration_ms 取得完整时长。
 // @Tags speech
 // @Produce json
 // @Security BearerAuth
@@ -253,12 +259,23 @@ func (h *Handler) GetTTS(c *gin.Context) {
 	response.Success(c, r)
 }
 func (h *Handler) Audio(c *gin.Context) {
+	h.writeAudio(c, middleware.MustUserID(c), c.Param("id"), false)
+}
+
+const synthesisIDHeader = "X-Speech-Synthesis-ID"
+
+func (h *Handler) writeAudio(c *gin.Context, user uint, id string, negotiated bool) {
 	started := false
-	err := h.service.Audio(c.Request.Context(), middleware.MustUserID(c), c.Param("id"), c.Writer, func(ct string) {
+	err := h.service.Audio(c.Request.Context(), user, id, c.Writer, func(ct string) {
 		started = true
+		if negotiated {
+			c.Header(synthesisIDHeader, id)
+			c.Writer.Header().Add("Access-Control-Expose-Headers", synthesisIDHeader)
+		}
 		c.Header("Content-Type", ct)
 		c.Header("Cache-Control", "private, no-store")
 		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-Accel-Buffering", "no")
 		c.Status(200)
 	})
 	if err != nil && !started {

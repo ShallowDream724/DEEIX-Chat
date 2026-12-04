@@ -18218,7 +18218,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "合成完成后，响应中的 audio_bytes 表示完整音频的字节数。",
+                "description": "合成完成后，audio_bytes 表示完整音频的字节数，WAV 可通过 duration_ms 取得完整时长。",
                 "produces": [
                     "application/json"
                 ],
@@ -21141,6 +21141,10 @@ const docTemplate = `{
                 "streaming"
             ],
             "properties": {
+                "android_transport": {
+                    "description": "AndroidTransport is explicit for WeType and Doubao: \"direct\" for free\ninput, \"relay\" for metered input. Other providers omit it.",
+                    "type": "string"
+                },
                 "configuration_version": {
                     "type": "string"
                 },
@@ -33333,6 +33337,9 @@ const docTemplate = `{
                 },
                 "cache_hit": {
                     "type": "boolean"
+                },
+                "duration_ms": {
+                    "type": "integer"
                 },
                 "id": {
                     "type": "string"

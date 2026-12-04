@@ -648,6 +648,11 @@ export interface CapabilitiesResponseDoc {
 }
 
 export interface Capability {
+  /**
+   * AndroidTransport is explicit for WeType and Doubao: "direct" for free
+   * input, "relay" for metered input. Other providers omit it.
+   */
+  android_transport?: string;
   configuration_version?: string;
   default_speed?: string;
   default_style?: string;
@@ -4587,6 +4592,7 @@ export interface TTSInput {
 export interface TTSResult {
   audio_bytes?: number;
   cache_hit: boolean;
+  duration_ms?: number;
   id: string;
   media_url: string;
   status: string;
@@ -12306,7 +12312,7 @@ export namespace Speech {
   }
 
   /**
-   * @description 合成完成后，响应中的 audio_bytes 表示完整音频的字节数。
+   * @description 合成完成后，audio_bytes 表示完整音频的字节数，WAV 可通过 duration_ms 取得完整时长。
    * @tags speech
    * @name GetSpeech
    * @summary 获取语音合成状态

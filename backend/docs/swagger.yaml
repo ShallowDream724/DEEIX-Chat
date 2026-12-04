@@ -1582,6 +1582,11 @@ definitions:
     type: object
   Capability:
     properties:
+      android_transport:
+        description: |-
+          AndroidTransport is explicit for WeType and Doubao: "direct" for free
+          input, "relay" for metered input. Other providers omit it.
+        type: string
       configuration_version:
         type: string
       default_speed:
@@ -10206,6 +10211,8 @@ definitions:
         type: integer
       cache_hit:
         type: boolean
+      duration_ms:
+        type: integer
       id:
         type: string
       media_url:
@@ -24331,7 +24338,7 @@ paths:
       - speech
   /speech/tts/{id}:
     get:
-      description: 合成完成后，响应中的 audio_bytes 表示完整音频的字节数。
+      description: 合成完成后，audio_bytes 表示完整音频的字节数，WAV 可通过 duration_ms 取得完整时长。
       parameters:
       - description: 语音合成任务 ID
         in: path

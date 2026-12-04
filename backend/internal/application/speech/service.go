@@ -84,8 +84,26 @@ type session struct {
 }
 type job struct {
 	done    chan struct{}
+	mu      sync.Mutex
 	changed chan struct{}
 }
+
+func (j *job) progress() <-chan struct{} {
+	if j == nil {
+		return nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.changed
+}
+
+func (j *job) notifyProgress() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	close(j.changed)
+	j.changed = make(chan struct{})
+}
+
 type SessionInput struct {
 	Provider           string `json:"provider"`
 	Format             string `json:"format"`
@@ -122,6 +140,7 @@ type TTSResult struct {
 	MediaURL   string `json:"media_url"`
 	CacheHit   bool   `json:"cache_hit"`
 	AudioBytes int64  `json:"audio_bytes,omitempty"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
 }
 type Capabilities struct {
 	AutoReadRepliesDefault bool                `json:"auto_read_replies_default"`
@@ -798,7 +817,7 @@ func (s *Service) Synthesize(ctx context.Context, user uint, in TTSInput) (TTSRe
 		if r.Fingerprint != cacheKey {
 			return TTSResult{}, domain.ErrConflict
 		}
-		return ttsResult(r, r.Status == "complete"), nil
+		return s.ttsResult(ctx, r, r.Status == "complete"), nil
 	} else if !errors.Is(err, domain.ErrNotFound) {
 		return TTSResult{}, err
 	}
@@ -807,7 +826,7 @@ func (s *Service) Synthesize(ctx context.Context, user uint, in TTSInput) (TTSRe
 			if err = s.store.Put(ctx, domain.Record{ID: requestKey, ReferenceID: r.ID, CreatedAt: time.Now()}); err != nil {
 				return TTSResult{}, err
 			}
-			return ttsResult(r, r.Status == "complete"), nil
+			return s.ttsResult(ctx, r, r.Status == "complete"), nil
 		}
 		s.mu.Lock()
 		previous := s.jobs[r.ID]
@@ -842,12 +861,12 @@ func (s *Service) Synthesize(ctx context.Context, user uint, in TTSInput) (TTSRe
 			return TTSResult{}, err
 		}
 	}
-	j := &job{done: make(chan struct{}), changed: make(chan struct{}, 1)}
+	j := &job{done: make(chan struct{}), changed: make(chan struct{})}
 	s.mu.Lock()
 	s.jobs[id] = j
 	s.mu.Unlock()
 	go s.generate(r, synthesis, p, j, release)
-	return ttsResult(r, false), nil
+	return s.ttsResult(ctx, r, false), nil
 }
 
 func normalizeSynthesis(in TTSInput, capability *domain.Capability) (domain.Synthesis, int64, error) {
@@ -928,10 +947,16 @@ func normalizeSynthesis(in TTSInput, capability *domain.Capability) (domain.Synt
 	return result, units, nil
 }
 
-func ttsResult(r domain.Record, hit bool) TTSResult {
+func (s *Service) ttsResult(ctx context.Context, r domain.Record, hit bool) TTSResult {
 	result := TTSResult{ID: r.ID, Status: r.Status, MediaURL: APIBasePath + "/speech/tts/" + r.ID + "/audio", CacheHit: hit}
 	if r.Status == "complete" {
 		result.AudioBytes = r.Bytes
+		if r.ContentType == "audio/wav" {
+			result.DurationMS = r.DurationMS
+			if result.DurationMS == 0 {
+				result.DurationMS = s.storedWAVDuration(ctx, r)
+			}
+		}
 	}
 	return result
 }
@@ -985,10 +1010,7 @@ func (s *Service) generate(r domain.Record, in domain.Synthesis, p domain.Provid
 							we = io.ErrShortWrite
 						}
 						r.Bytes += int64(wn)
-						select {
-						case j.changed <- struct{}{}:
-						default:
-						}
+						j.notifyProgress()
 						if we != nil {
 							err = we
 							break
@@ -1021,6 +1043,9 @@ func (s *Service) generate(r domain.Record, in domain.Synthesis, p domain.Provid
 	if closeErr := w.Close(); err == nil {
 		err = closeErr
 	}
+	if err == nil {
+		r.DurationMS = s.storedWAVDuration(ctx, r)
+	}
 	r.Status = "complete"
 	if err != nil {
 		r.Status = "uncertain"
@@ -1045,7 +1070,7 @@ func (s *Service) GetTTS(ctx context.Context, user uint, id string) (TTSResult, 
 	if r.UserID != user || r.Operation != "tts" {
 		return TTSResult{}, domain.ErrNotFound
 	}
-	return ttsResult(r, r.Status == "complete"), nil
+	return s.ttsResult(ctx, r, r.Status == "complete"), nil
 }
 
 // Audio streams a growing file with bounded memory. A failed generation ends
@@ -1084,6 +1109,7 @@ func (s *Service) Audio(ctx context.Context, user uint, id string, w io.Writer, 
 	}
 	var f io.ReadCloser
 	for {
+		changed := j.progress()
 		r, err = s.store.Get(ctx, id)
 		if err != nil {
 			return err
@@ -1100,7 +1126,7 @@ func (s *Service) Audio(ctx context.Context, user uint, id string, w io.Writer, 
 				if r.Status != "complete" {
 					return domain.ErrUncertain
 				}
-			case <-time.After(25 * time.Millisecond):
+			case <-changed:
 			}
 			continue
 		}
@@ -1125,7 +1151,7 @@ func (s *Service) Audio(ctx context.Context, user uint, id string, w io.Writer, 
 			if r.Status != "complete" {
 				return domain.ErrUncertain
 			}
-		case <-time.After(25 * time.Millisecond):
+		case <-changed:
 		}
 	}
 	defer f.Close()
@@ -1133,6 +1159,7 @@ func (s *Service) Audio(ctx context.Context, user uint, id string, w io.Writer, 
 	onStart(r.ContentType)
 	buf := make([]byte, 32<<10)
 	for {
+		changed := j.progress()
 		n, e := f.Read(buf)
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1165,7 +1192,7 @@ func (s *Service) Audio(ctx context.Context, user uint, id string, w io.Writer, 
 				continue
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(25 * time.Millisecond):
+			case <-changed:
 			}
 		}
 	}

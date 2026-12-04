@@ -91,9 +91,15 @@ MiMo 音色与速度按模型能力校验，省略时使用默认值。可传 `s
 
 只有成功 `finish_reason=stop` 且收到有效音频、正常结束的响应才能完成；截断、`length`、`content_filter`、错误事件与坏音频均不写成功缓存。上游响应 ID 与可选 `usage`（输入、输出、总 tokens）记录在语音操作元数据 `upstream_request_id` / `upstream_usage` 中。`usage=null` 保持缺失，不虚构为零；这些字段不代替站内加权字符计费。
 
-Fish Audio 使用 `POST /v1/tts`，将管理员配置的模型放在 `model` 请求头。请求省略音色或语速时使用该渠道的站点默认值。有效音色为 32 位 ID 时发送 `reference_id`；选择服务默认 `default` 时省略此字段。按有效语速发送 `prosody.speed`，请求 24 kHz 单声道 16 位 PCM，逐块封装为同一 WAV 播放格式。空音频、末尾半个采样和传输错误不写入成功缓存。切换模型或音色生成不同的合成身份。[Fish Audio 流式接口](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech)
+Fish Audio 使用 `POST /v1/tts`，将管理员配置的模型放在 `model` 请求头。请求省略音色或语速时使用该渠道的站点默认值。有效音色为 32 位 ID 时发送 `reference_id`；选择服务默认 `default` 时省略此字段。按有效语速发送 `prosody.speed`：`x-slow` 0.7、`slow` 0.85、`normal` 1.0、`fast` 1.2、`x-fast` 1.5，前后两档仅 Fish 渠道接受。请求 24 kHz 单声道 16 位 PCM，逐块封装为同一 WAV 播放格式。空音频、末尾半个采样和传输错误不写入成功缓存。切换模型或音色生成不同的合成身份。[Fish Audio 流式接口](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech)
 
-响应包含 `id,status,media_url,cache_hit`。完成的结果还提供 `audio_bytes`，表示完整文件字节数（WAV 含文件头）。`GET /api/v1/speech/tts/:id` 查询同样结构；`GET /api/v1/speech/tts/:id/audio` 通过普通身份认证后，以固定 32 KiB 缓冲读取正在增长的音频文件，首块无需等待整段生成结束。PCM 返回 `audio/L16;rate=24000;channels=1`。WAV 允许 RIFF/data 长度为 `FFFFFFFF` 的流式头。播放器在 EOF 后核对最终状态以及可用的完整字节数，以识别正常结束的短传输。
+响应包含 `id,status,media_url,cache_hit`。完成的结果还提供 `audio_bytes`，表示完整文件字节数（WAV 含文件头）。完成的 WAV 提供 `duration_ms`，按已存储 WAV 头的 `byteRate` 和 `data` 长度计算。流式 WAV 的 `FFFFFFFF` 长度按已存储的数据字节数计算。PCM 省略此字段。`GET /api/v1/speech/tts/:id` 查询同样结构。`GET /api/v1/speech/tts/:id/audio` 通过普通身份认证后，以固定 32 KiB 缓冲读取正在增长的音频文件，首块无需等待整段生成结束。PCM 返回 `audio/L16;rate=24000;channels=1`。播放器在 EOF 后核对最终状态以及可用的完整字节数。Android 首段直接播放媒体 URL，若结束位置比完整时长少超过 250 毫秒，则下载同一任务的完整音频，从结束位置前 400 毫秒续读。
+
+WAV 请求可使用 `Accept: audio/wav` 协商流式 POST。新建的待处理合成直接返回 `audio/wav`，`X-Speech-Synthesis-ID` 标识原任务，跨域允许读取该头。缓存命中、终态、普通请求和旧服务端仍返回 JSON，按 `media_url` 读取音频。POST 与 GET 共用鉴权、授权、计费和音频存储；断开只结束当前读取，已受理的合成继续。流结束后仍按任务 ID 核对状态，续播从同一份音频恢复。
+
+本地回环以 60ms 模拟供应商、每种方式测 5 次。注入 80ms / 200ms 用户往返延迟时，请求至首个 PCM 样本中位数分别为旧 POST+GET 182 / 422ms，流式 POST 161 / 282ms，预连接 WebSocket 160 / 280ms，含取票和升级的 WebSocket 325 / 685ms。预连接结果与流式 POST 的区间重叠，生产采用流式 POST。可用 `go test -v ./internal/transport/http/speech -run TestTTSFirstPCMLatency` 复测。
+
+工具轮次开始由聊天 NDJSON 的 `process_update` 工具记录提供。关闭进程轨迹时，本地工具在替换开场文字的轮次发出无负载的 `tool_turn_started`，让当前朗读丢弃尚未释放的开场句。
 
 状态为 `pending`、`complete`、`uncertain`、`expired`、`cancelled`：
 
