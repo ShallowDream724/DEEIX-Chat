@@ -1,12 +1,14 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { useVoiceComposer } from "../media";
-import { insertVoiceText, type VoiceInsertion } from "./voice-draft";
+import type { DraftSelection } from "./draft-selection";
+import { insertVoiceText, reviseVoiceText, type ReleasedVoiceDraft, type VoiceInsertion } from "./voice-draft";
 import type { VoiceHoldAction } from "./voice-hold-overlay";
 
 type Mode = "hold" | "dictate";
 export type ComposerRecording = VoiceInsertion & {
   id: number; scope: string; mode: Mode; released: boolean; lastSnapshot: string;
   keyboardVisible: boolean; fieldFocused: boolean;
+  releasedDraft?: ReleasedVoiceDraft;
 };
 type Options = {
   scope: string; enabled: boolean; draft: string; voice: ReturnType<typeof useVoiceComposer>;
@@ -14,7 +16,7 @@ type Options = {
   insertion: () => VoiceInsertion;
   keyboard: () => { keyboardVisible: boolean; fieldFocused: boolean };
   started: (mode: Mode) => void;
-  commit: (next: string, caret: number, focus: boolean) => void;
+  commit: (next: string, selection: DraftSelection, focus: boolean) => void;
   send: (text: string, current: () => boolean) => Promise<boolean>;
   notice: (text: string) => void;
 };
@@ -28,6 +30,7 @@ export function useComposerSpeechActions(options: Options) {
   const [action, setAction] = useState<VoiceHoldAction>("send");
   const { voice, scope, enabled } = options;
   const attempt = owner.current?.scope === scope ? owner.current : null;
+  const finishingDictation = Boolean(attempt?.releasedDraft);
 
   function detach() {
     owner.current = null;
@@ -39,6 +42,15 @@ export function useComposerSpeechActions(options: Options) {
     detach();
     latest.current.voice.cancel();
   }
+  function cancelFinishingDictation() {
+    if (owner.current?.releasedDraft) cancel();
+  }
+  function takeOverDictation(id: number) {
+    const turn = owner.current;
+    if (turn?.id !== id || turn.mode !== "dictate" || turn.released) return false;
+    cancel();
+    return true;
+  }
   useLayoutEffect(() => {
     setMode(null);
     setAction("send");
@@ -49,14 +61,14 @@ export function useComposerSpeechActions(options: Options) {
   }, [scope, enabled]);
   useLayoutEffect(() => {
     const turn = owner.current;
-    if (turn?.mode === "dictate" && turn.scope === scope && turn.base !== options.draft) cancel();
+    if (turn?.mode === "dictate" && turn.scope === scope && (turn.releasedDraft?.text ?? turn.base) !== options.draft) cancel();
   }, [options.draft, scope]);
 
   function save(turn: ComposerRecording, words: string, edit: boolean) {
     const target = latest.current.insertion();
     if (!words || target.base !== turn.base) return;
     const { text, caret } = insertVoiceText(turn, words);
-    latest.current.commit(text, caret, edit);
+    latest.current.commit(text, { start: caret, end: caret }, edit);
   }
   useLayoutEffect(() => {
     const turn = owner.current;
@@ -68,9 +80,10 @@ export function useComposerSpeechActions(options: Options) {
 
   function begin(kind: Mode) {
     const current = latest.current;
-    if (owner.current || !current.enabled || !current.canStart() || current.voice.status !== "idle") return false;
+    if ((owner.current && !owner.current.releasedDraft) || !current.enabled || !current.canStart()) return false;
     const target = current.insertion();
     if ((kind === "dictate") !== Boolean(target.base.length)) return false;
+    cancelFinishingDictation();
     const turn: ComposerRecording = { ...target, ...current.keyboard(), id: ++sequence.current, scope: current.scope,
       mode: kind, released: false, lastSnapshot: "" };
     // Recognition can retract text and fail in the same native event batch.
@@ -88,17 +101,32 @@ export function useComposerSpeechActions(options: Options) {
     if (outcome === "cancel") { cancel(); return; }
     turn.released = true;
     setAction(outcome);
+    if (turn.mode === "dictate") {
+      const target = latest.current.insertion();
+      if (target.base !== turn.base) { cancel(); return; }
+      const words = turn.lastSnapshot;
+      const { text, caret } = insertVoiceText(turn, words);
+      const selection = words ? { start: caret, end: caret } : target.range;
+      turn.releasedDraft = { text, words, selection };
+      if (words) latest.current.commit(text, selection, false);
+      setMode(null);
+    }
     const current = () => owner.current === turn && latest.current.scope === turn.scope;
     void latest.current.voice.finish({ silentIfPreparing: turn.mode === "dictate" }).then(async (text) => {
       if (!current()) return;
-      if (turn.mode === "dictate" || outcome === "edit") {
-        save(turn, text || turn.lastSnapshot, turn.mode === "hold");
+      if (turn.releasedDraft) {
+        const target = latest.current.insertion();
+        if (target.base !== turn.releasedDraft.text) return;
+        const result = reviseVoiceText(turn, turn.releasedDraft, text || turn.lastSnapshot, target.range);
+        if (result.text !== target.base) latest.current.commit(result.text, result.selection, false);
+      } else if (outcome === "edit") {
+        save(turn, text || turn.lastSnapshot, true);
       } else if (text) {
         const sent = await latest.current.send(text, current);
         if (!sent && current()) {
           const target = latest.current.insertion();
           const result = insertVoiceText({ base: target.base, range: { start: target.base.length, end: target.base.length } }, text);
-          latest.current.commit(result.text, result.caret, false);
+          latest.current.commit(result.text, { start: result.caret, end: result.caret }, false);
           latest.current.notice("语音未发送，转写已保留在草稿中");
         }
       } else if (turn.lastSnapshot) {
@@ -114,5 +142,6 @@ export function useComposerSpeechActions(options: Options) {
   useLayoutEffect(() => {
     if (voice.inputEnded && voice.status === "recording" && owner.current?.mode === "dictate") stopDictation();
   }, [voice.inputEnded, voice.status]);
-  return { attempt, owner, mode: attempt ? mode : null, action, setAction, begin, finish, cancel, stopDictation };
+  return { attempt, owner, mode: attempt ? mode : null, finishingDictation, action, setAction,
+    begin, finish, cancel, cancelFinishingDictation, stopDictation, takeOverDictation };
 }

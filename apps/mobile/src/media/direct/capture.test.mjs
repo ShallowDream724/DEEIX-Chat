@@ -138,6 +138,22 @@ test('a failure on the final audio packet never submits a truncated recording', 
   assert.equal(f.made[0].closed, true);
 });
 
+test('discarding a segment while its encoder flushes drops late tail packets', async (t) => {
+  const f = fixture([succeed]);
+  const flushing = Promise.withResolvers();
+  const tail = Promise.withResolvers();
+  t.mock.method(codec, 'finish', () => { flushing.resolve(); return tail.promise; });
+  const capture = await createDirectCapture(f.options);
+  capture.push(pcm(1, 2));
+  const result = capture.finish();
+  await flushing.promise;
+  const sent = f.made[0].pushes.length;
+  capture.dispose();
+  tail.resolve(Uint8Array.of(1, 0, 42).buffer);
+  assert.equal(await result, '');
+  assert.equal(f.made[0].pushes.length, sent);
+});
+
 test('cancel wins over a late failure during finalization', async () => {
   const pending = Promise.withResolvers();
   const entered = Promise.withResolvers();

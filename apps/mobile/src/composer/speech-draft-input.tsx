@@ -8,13 +8,13 @@ type Props = TextInputProps & {
   field: RefObject<TextInput | null>;
   recording: ComposerRecording | null;
   tint: string;
-  takeOver: (visible?: string) => void;
+  takeOver: (id: number) => boolean;
 };
 
 export function SpeechDraftInput({ field, recording, tint, takeOver, ...input }: Props) {
   const text = useVoicePreview({
     active: Boolean(recording), segmentKey: recording?.id ?? null,
-    snapshot: recording?.lastSnapshot ?? "", immediate: recording?.released,
+    snapshot: recording?.lastSnapshot ?? "",
   });
   const preview = recording && text ? insertVoiceText(recording, text) : undefined;
   const selection = preview ? { start: preview.caret, end: preview.caret } : input.selection;
@@ -23,6 +23,7 @@ export function SpeechDraftInput({ field, recording, tint, takeOver, ...input }:
   const [silentlyFocusedRecording, setSilentlyFocusedRecording] = useState<number>();
   const needsSilentFocus = recording && !recording.fieldFocused && !recording.keyboardVisible;
   useLayoutEffect(() => {
+    handedOffRecording.current = null;
     if (!needsSilentFocus) return;
     acquiredFocus.current = true;
     // A focused native field supplies the caret, including when the soft keyboard started closed.
@@ -32,10 +33,12 @@ export function SpeechDraftInput({ field, recording, tint, takeOver, ...input }:
       acquiredFocus.current = false;
     };
   }, [field, recording?.id, needsSilentFocus]);
-  function handOff(id: number, visible?: string) {
+  function handOff(id: number) {
+    if (handedOffRecording.current === id) return true;
+    if (!takeOver(id)) return false;
     acquiredFocus.current = false;
     handedOffRecording.current = id;
-    takeOver(visible);
+    return true;
   }
   return <TextInput {...input} ref={field} value={preview?.text ?? input.value}
     showSoftInputOnFocus={needsSilentFocus && silentlyFocusedRecording !== recording.id ? false : input.showSoftInputOnFocus}
@@ -49,12 +52,14 @@ export function SpeechDraftInput({ field, recording, tint, takeOver, ...input }:
       input.onFocus?.(event);
     }}
     onPressIn={(event) => {
-      if (recording) handOff(recording.id, preview?.text);
+      if (recording && !handOff(recording.id)) return;
+      if (preview) input.onChangeText?.(preview.text);
       input.onPressIn?.(event);
     }}
     onChangeText={(next) => {
-      if (recording) handOff(recording.id, next);
-      else input.onChangeText?.(next);
+      if (next === (preview?.text ?? input.value)) return;
+      if (recording && !handOff(recording.id)) return;
+      input.onChangeText?.(next);
     }}
     onSelectionChange={(event) => {
       if (recording) {

@@ -353,6 +353,21 @@ test('an existing draft stays a native editor during a normal long press', async
   assert.ok(chat.label('点击说话'));
 });
 
+test('a stale native change cannot clear an existing draft as dictation starts', async (t) => {
+  const chat = await mount(t, { draft: '保留原稿' });
+  await act(async () => {
+    const { props } = chat.input();
+    chat.label('点击说话').props.onPress({ stopPropagation: noop });
+    props.onChangeText('');
+  });
+  assert.equal(chat.input().props.value, '保留原稿');
+  assert.deepEqual(chat.writes, []);
+  const [recording] = chat.captures;
+  assert.ok(recording);
+  await act(async () => recording.snapshot('继续听写'));
+  assert.equal(chat.input().props.value, '保留原稿\n继续听写');
+});
+
 test('holding an empty draft shows the live preview and releases to exactly one send', async (t) => {
   const chat = await mount(t);
   const recording = await chat.hold();
@@ -422,9 +437,10 @@ for (const finishing of [false, true]) {
     assert.equal(chat.input().props.value, '原来的文字\n临时猜测');
     if (finishing) await act(async () => chat.handle.current.stopDictation());
     await act(async () => recording.snapshot(''));
-    assert.equal(chat.input().props.value, '原来的文字');
+    assert.equal(chat.input().props.value, finishing ? '原来的文字\n临时猜测' : '原来的文字');
     await act(async () => recording.fail(new Error('识别中断')));
-    assert.deepEqual(chat.writes, []);
+    assert.equal(chat.input().props.value, '原来的文字');
+    assert.deepEqual(chat.writes, finishing ? ['原来的文字\n临时猜测', '原来的文字'] : []);
     assert.deepEqual(chat.sends, []);
   });
 }
@@ -447,10 +463,11 @@ for (const endedBy of ['duration limit', 'recognizer']) {
     await act(async () => recording.snapshot('这段'));
     await act(async () => endedBy === 'duration limit' ? t.mock.timers.tick(recording.duration + 1) : recording.endInput());
     assert.equal(recording.finishes, 1);
-    assert.ok(chat.label('正在转写'));
+    assert.equal(chat.label('发送').props.disabled, false);
+    assert.deepEqual(chat.writes, ['上段\n这段']);
     await act(async () => { chat.handle.current.stopDictation(); recording.resolve('这段定稿'); });
     assert.equal(recording.finishes, 1);
-    assert.deepEqual(chat.writes, ['上段\n这段定稿']);
+    assert.deepEqual(chat.writes, ['上段\n这段', '上段\n这段定稿']);
     assert.deepEqual(chat.sends, []);
   });
 }
@@ -533,7 +550,7 @@ test('direct dictation can resume at the caret after an interruption saves the s
   await act(async () => next.resolve('续写完成'));
   assert.equal(chat.input().props.value, '甲保留🙂续写完成乙');
   assert.deepEqual(chat.input().props.selection, { start: 9, end: 9 });
-  assert.deepEqual(chat.writes, ['甲保留🙂乙', '甲保留🙂续写完成乙']);
+  assert.deepEqual(chat.writes, ['甲保留🙂乙', '甲保留🙂续写乙', '甲保留🙂续写完成乙']);
   assert.deepEqual(chat.sends, []);
 });
 
@@ -563,12 +580,16 @@ for (const open of [false, true]) {
       assert.equal(chat.handle.current.stopDictation(), true);
       assert.equal(chat.handle.current.stopDictation(), true);
     });
+    assert.equal(chat.input().node, field);
+    assert.equal(chat.input().props.value, '甲新🙂乙');
+    assert.equal(chat.keyboardVisible, open);
+    assert.deepEqual(chat.writes, ['甲新🙂乙']);
     await act(async () => recording.resolve('修正后'));
     assert.equal(recording.finishes, 1);
     assert.equal(chat.input().node, field);
     assert.equal(chat.input().props.value, '甲修正后乙');
     assert.deepEqual(chat.input().props.selection, { start: 4, end: 4 });
-    assert.deepEqual(chat.writes, ['甲修正后乙']);
+    assert.deepEqual(chat.writes, ['甲新🙂乙', '甲修正后乙']);
     assert.deepEqual(chat.sends, []);
     assert.equal(chat.keyboardVisible, open);
   });
@@ -596,25 +617,40 @@ for (const messages of [[], [{ publicID: 'existing', role: 'assistant' }]]) {
       surface.props.onTouchEnd(touch(20, 0, 400));
     });
     assert.equal(recording.finishes, 0);
+    await act(async () => recording.snapshot('空白处停止后的预览'));
     await act(async () => {
       surface.props.onTouchStart(touch(0, 1, 500));
       surface.props.onTouchEnd(touch(2, 0, 600));
     });
     assert.equal(recording.finishes, 1);
-    await act(async () => recording.resolve('空白处停止后的定稿'));
-    assert.deepEqual(chat.writes, ['保留原稿\n空白处停止后的定稿']);
-    assert.equal(chat.keyboardVisible, true);
+    assert.deepEqual(chat.writes, ['保留原稿\n空白处停止后的预览']);
     assert.equal(chat.find(({ onTouchStart, onTouchEnd }) => Boolean(onTouchStart && onTouchEnd)), undefined);
+    await act(async () => recording.resolve('空白处停止后的定稿'));
+    assert.deepEqual(chat.writes, ['保留原稿\n空白处停止后的预览', '保留原稿\n空白处停止后的定稿']);
+    assert.equal(chat.keyboardVisible, true);
   });
 }
 
 test('stopping without any transcript keeps the existing draft untouched', async (t) => {
   const chat = await mount(t, { draft: '原稿' });
   await chat.press('点击说话');
+  assert.equal(chat.input().props.value, '原稿');
   await chat.press('正在倾听，点此结束');
   await act(async () => chat.captures[0].resolve(''));
   assert.equal(chat.input().props.value, '原稿');
   assert.deepEqual(chat.writes, []);
+  assert.deepEqual(chat.sends, []);
+});
+
+test('a final result can fill a stopped dictation with no interim words', async (t) => {
+  const chat = await mount(t, { draft: '原稿' });
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await chat.press('正在倾听，点此结束');
+  assert.equal(chat.input().props.value, '原稿');
+  assert.deepEqual(chat.writes, []);
+  await act(async () => recording.resolve('直接收到定稿'));
+  assert.deepEqual(chat.writes, ['原稿\n直接收到定稿']);
   assert.deepEqual(chat.sends, []);
 });
 
@@ -626,12 +662,110 @@ test('manual editing takes ownership before a pending final result arrives', asy
   await act(async () => recording.snapshot('初步文字'));
   assert.equal(chat.input().props.value, '原稿\n初步文字');
   await chat.press('正在倾听，点此结束');
+  assert.deepEqual(chat.writes, ['原稿\n初步文字']);
+  assert.equal(chat.focused, chat.input().node);
+  assert.equal(chat.keyboardVisible, true);
   await act(async () => chat.input().props.onChangeText('用户修改后的草稿'));
   assert.equal(recording.signal.aborted, true);
   await act(async () => { recording.snapshot('迟到预览'); recording.resolve('迟到定稿'); });
   assert.equal(chat.input().props.value, '用户修改后的草稿');
-  assert.deepEqual(chat.writes, ['用户修改后的草稿']);
+  assert.deepEqual(chat.writes, ['原稿\n初步文字', '用户修改后的草稿']);
   assert.deepEqual(chat.sends, []);
+});
+
+test('a stale native change cannot clear a draft in the same batch as stopping dictation', async (t) => {
+  const chat = await mount(t, { draft: '保留原稿' });
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await act(async () => recording.snapshot('新增语音'));
+  await act(async () => {
+    const { props } = chat.input();
+    chat.handle.current.stopDictation();
+    props.onChangeText('');
+  });
+  assert.equal(chat.input().props.value, '保留原稿\n新增语音');
+  assert.deepEqual(chat.writes, ['保留原稿\n新增语音']);
+  assert.equal(recording.signal.aborted, false);
+  await act(async () => recording.resolve('新增语音定稿'));
+  assert.equal(chat.input().props.value, '保留原稿\n新增语音定稿');
+});
+
+test('typing in the same batch as an editor tap can use the accepted handoff', async (t) => {
+  const chat = await mount(t, { draft: '原稿' });
+  await chat.nativeFocus();
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await act(async () => recording.snapshot('预览'));
+  await act(async () => {
+    const { props } = chat.input();
+    props.onPressIn({});
+    props.onChangeText('原稿\n预览和手动输入');
+  });
+  assert.equal(recording.signal.aborted, true);
+  assert.equal(chat.input().props.value, '原稿\n预览和手动输入');
+  assert.equal(chat.keyboardVisible, true);
+  assert.deepEqual(chat.writes, ['原稿\n预览', '原稿\n预览和手动输入']);
+});
+
+test('the final result only replaces its dictation range and keeps the moved selection', async (t) => {
+  const chat = await mount(t, { draft: '甲旧词乙丁' });
+  await chat.nativeFocus();
+  await chat.selection(1, 3);
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  const changeFromBeforePreview = chat.input().props.onChangeText;
+  await act(async () => recording.snapshot('新🙂'));
+  await act(async () => chat.input().props.onChangeText('甲新🙂乙丁'));
+  assert.equal(recording.signal.aborted, false);
+  assert.deepEqual(chat.writes, []);
+  await chat.press('正在倾听，点此结束');
+  assert.deepEqual(chat.writes, ['甲新🙂乙丁']);
+  await act(async () => {
+    changeFromBeforePreview('甲新🙂乙丁');
+    chat.input().props.onChangeText('甲新🙂乙丁');
+  });
+  assert.equal(recording.signal.aborted, false);
+  await chat.tapEditor();
+  await chat.selection(5, 6);
+  await act(async () => recording.resolve('定稿'));
+  assert.deepEqual(chat.writes, ['甲新🙂乙丁', '甲定稿乙丁']);
+  assert.equal(chat.input().props.value, '甲定稿乙丁');
+  assert.deepEqual(chat.input().props.selection, { start: 4, end: 5 });
+  assert.equal(chat.keyboardVisible, true);
+});
+
+test('starting another dictation retains the first draft and drops its late final result', async (t) => {
+  const chat = await mount(t, { draft: '原稿', direct: true });
+  await chat.press('点击说话');
+  const [previous] = chat.captures;
+  await act(async () => previous.snapshot('第一段'));
+  const previousChange = chat.input().props.onChangeText;
+  await chat.press('正在倾听，点此结束');
+  assert.deepEqual(chat.writes, ['原稿\n第一段']);
+  await chat.press('点击说话');
+  const next = chat.captures[1];
+  assert.ok(next);
+  assert.equal(previous.signal.aborted, true);
+  await act(async () => { previousChange(''); previous.resolve('上一段的过期定稿'); next.snapshot('第二段'); });
+  assert.equal(chat.input().props.value, '原稿\n第一段\n第二段');
+  await chat.press('正在倾听，点此结束');
+  await act(async () => next.resolve('第二段定稿'));
+  assert.deepEqual(chat.writes, ['原稿\n第一段', '原稿\n第一段\n第二段', '原稿\n第一段\n第二段定稿']);
+  assert.deepEqual(chat.sends, []);
+});
+
+test('the send button can send the visible draft while its final result is pending', async (t) => {
+  const chat = await mount(t, { draft: '原稿' });
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await act(async () => recording.snapshot('可以发送'));
+  await chat.press('正在倾听，点此结束');
+  await chat.press('发送');
+  assert.equal(recording.signal.aborted, true);
+  await act(async () => recording.resolve('过期的定稿'));
+  assert.equal(chat.input().props.value, '');
+  assert.deepEqual(chat.sends, ['原稿\n可以发送']);
+  assert.deepEqual(chat.writes, ['原稿\n可以发送', '']);
 });
 
 test('the native keyboard submit stops dictation and a later submit sends the committed draft', async (t) => {
@@ -648,7 +782,7 @@ test('the native keyboard submit stops dictation and a later submit sends the co
   assert.equal(recording.finishes, 1);
   assert.deepEqual(chat.sends, []);
   await act(async () => recording.resolve('定稿'));
-  assert.deepEqual(chat.writes, ['原稿\n定稿']);
+  assert.deepEqual(chat.writes, ['原稿\n初稿', '原稿\n定稿']);
   assert.deepEqual(chat.sends, []);
   await submit();
   assert.deepEqual(chat.sends, ['原稿\n定稿']);
@@ -707,7 +841,7 @@ test('an externally replaced draft cancels dictation within the same conversatio
   assert.equal(recording.signal.aborted, true);
   await act(async () => recording.resolve('旧草稿定稿'));
   assert.equal(chat.input().props.value, '已替换的新草稿');
-  assert.deepEqual(chat.writes, []);
+  assert.deepEqual(chat.writes, ['旧草稿\n旧草稿预览']);
   assert.deepEqual(chat.sends, []);
 });
 
@@ -726,7 +860,7 @@ for (const scope of [{ accountKey: 'account-b' }, { sessionID: 'session-b' }, { 
       recording.snapshot('迟到预览');
     });
     assert.equal(chat.input().props.value, '相同草稿');
-    assert.deepEqual(chat.writes, []);
+    assert.deepEqual(chat.writes, ['相同草稿\n旧会话预览']);
     assert.deepEqual(chat.sends, []);
   });
 }

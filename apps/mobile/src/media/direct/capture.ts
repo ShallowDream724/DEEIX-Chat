@@ -205,6 +205,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     clearTimeout(readyTimer);
     if (disposed) return;
     for (const frame of packets(await codec.finish(options.sessionID))) {
+      if (disposed) return;
       try {
         send(frame);
       } catch (cause) {

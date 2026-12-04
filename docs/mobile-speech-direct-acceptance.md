@@ -42,6 +42,8 @@
 node --test apps/mobile/src/media/direct/failure-mapping.test.mjs apps/mobile/src/media/direct/capture.test.mjs apps/mobile/src/media/useVoiceComposer.test.mjs apps/mobile/src/composer/chat-composer-speech.test.mjs
 ```
 
+同组用例覆盖原生启动尚未返回时交付首个音频回调、单次编码返回 25 帧时按序发送、编码器持续阻塞时限制未处理 PCM，以及听写停止后的即时编辑。停麦后若用户取消该段，迟到的编码尾包会被丢弃。站内转发的 `TestStreamQueueRecoversFromTemporaryUpstreamStall` 验证暂停消费 2 秒后仍按序收齐 60 个 Opus 包。
+
 握手阶段的上游拒绝触发身份更换；权限、断网和超时不触发。现行失败处理以[语音服务契约](speech-api.md#android-直连)和下方 2.G 为准。
 
 ## 2. 你只需要验这几件事
@@ -68,7 +70,7 @@ node --test apps/mobile/src/media/direct/failure-mapping.test.mjs apps/mobile/sr
 
 ### D. 录音设备与体感（交接文档第 4 节第四行）
 
-至少一台手机，分别用内置麦克风和可用耳机。分开记录「按下到首个本机音频帧」「上游就绪」「松手到定稿」三个耗时。
+至少一台手机，分别用内置麦克风和可用耳机。记录按下、首个本机音频帧、识别连接就绪、首个可见文字、松手和定稿的时间。冷启动与连续录第二段分别测量。
 
 ### E. 管理开关
 

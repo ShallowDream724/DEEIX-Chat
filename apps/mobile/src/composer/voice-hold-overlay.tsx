@@ -39,8 +39,8 @@ const recordingActions = [
   { name: "editRecording", label: "结束录音并编辑转写" },
 ];
 
-export function VoiceSurface({ label, color, disabled, held, handlesTouch, accessible, centerInset, onTap, onStart, onEnd, onActionChange }: {
-  label: string; color: string; disabled: boolean; held: boolean; handlesTouch: boolean; accessible: boolean; centerInset?: number;
+export function VoiceSurface({ label, color, disabled, held, handlesTouch, accessible, showLabel = accessible, centerInset, onTap, onStart, onEnd, onActionChange }: {
+  label: string; color: string; disabled: boolean; held: boolean; handlesTouch: boolean; accessible: boolean; showLabel?: boolean; centerInset?: number;
   onTap?: () => void; onStart: () => boolean; onEnd: (action: VoiceHoldAction) => void; onActionChange: (action: VoiceHoldAction) => void;
 }) {
   const track = useRef<VoiceHold | null>(null);
@@ -128,7 +128,7 @@ export function VoiceSurface({ label, color, disabled, held, handlesTouch, acces
       onResponderRelease={({ nativeEvent }) => finish(nativeEvent)} onResponderTerminate={() => finish()} onTouchCancel={() => finish()}
       onResponderTerminationRequest={() => !track.current?.began}
       style={[styles.surface, centerInset === undefined ? undefined : [styles.centered, { paddingStart: textInset + centerInset }]]}>
-      {accessible ? <Text pointerEvents="none" numberOfLines={1} style={[styles.label, !onTap && styles.bold, { color }]}>{label}</Text> : null}
+      {showLabel ? <Text pointerEvents="none" numberOfLines={1} style={[styles.label, !onTap && styles.bold, { color }]}>{label}</Text> : null}
     </View>
   );
 }
@@ -256,7 +256,7 @@ export function VoiceHoldOverlay({ action, tint, label, palette, holding, live, 
 const styles = StyleSheet.create({
   surface: { ...StyleSheet.absoluteFill, flexDirection: "row", alignItems: "center", paddingStart: textInset, paddingEnd: textInset },
   centered: { justifyContent: "center" },
-  label: { flexShrink: 1, fontSize: 15, includeFontPadding: false },
+  label: { flexShrink: 1, fontSize: 15, lineHeight: 22, includeFontPadding: false },
   bold: { fontWeight: "600", fontSize: 14 },
   overlay: { ...StyleSheet.absoluteFill, zIndex: 5 },
   raised: { elevation: 3 },
