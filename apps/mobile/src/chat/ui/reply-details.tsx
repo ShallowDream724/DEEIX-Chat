@@ -8,7 +8,7 @@ import type { MobileSession } from '../../session/types';
 import type { ChatMessage } from '../runtime/types';
 import { requestData } from './chat-web-api';
 import { ModelPopover } from '../../composer/model-popover';
-import { effortLabel } from '../../composer/effort-label';
+import { effortLabel } from '../../composer/effort-levels';
 import type { ChatDisplay } from '../../settings/display';
 import { generationDuration } from './message-row';
 import { ModelMark } from '../../composer/model-controls';

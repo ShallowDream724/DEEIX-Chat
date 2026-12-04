@@ -1,14 +1,16 @@
 import { Brain } from "lucide-react-native";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
-import Svg, { Circle, Defs, G, LinearGradient, RadialGradient, Rect, Stop } from "react-native-svg";
+import Svg, { Circle, Defs, G, Line, LinearGradient, RadialGradient, Rect, Stop } from "react-native-svg";
 import type { ControlValue } from "./composer-contract";
 import { controlValueLabel, type ModelControl } from "./composer-model";
+import { effortStrength as strengthAt } from "./effort-levels";
 import type { ComposerPalette } from "./composer-theme";
 
 const railHeight = 24;
 const thumbSize = 26;
 const inset = thumbSize / 2;
+const tickSize = 3;
 const colorStops = [0, 0.2, 0.48, 0.72, 1];
 const tints = {
   light: [0x697485, 0x526d8c, 0x2e639e, 0x464eae, 0x7836e8],
@@ -30,18 +32,6 @@ const railTints = {
     [0x204bde, 0x8972ff, 0x7558f8],
   ],
 };
-
-function strengthAt(levels: ModelControl["options"], index: number) {
-  const last = levels.length - 1;
-  if (index < 0 || !levels.length) return 0;
-  const firstIsMinimal = /^(none|off|minimal)$/i.test(levels[0].value);
-  if (index === 0 && firstIsMinimal) return 0;
-  if (last === 0) return ({ low: 0.2, medium: 0.55 }[levels[0].value.toLowerCase()] ?? 1);
-  if (index === last) return 1;
-  const first = firstIsMinimal ? 1 : 0;
-  const baseline = levels[first].value.toLowerCase() === "low" ? 0.2 : 0.36;
-  return baseline + (1 - baseline) * (index - first) / (last - first);
-}
 
 function tintRange(strength: number) {
   const end = colorStops.findIndex((value) => value >= strength);
@@ -65,13 +55,15 @@ export function effortTint(levels: ModelControl["options"], index: number, dark:
   return mixTint(colors[start], colors[end], fraction);
 }
 
-const stars: Array<{ x: number; y: number; radius: number; opacity: number; phase?: number }> = [
-  { x: 0.094, y: 7.8, radius: 1.05, opacity: 0.73, phase: 0.06 },
-  { x: 0.704, y: 6.7, radius: 1.25, opacity: 0.85, phase: 0.78 },
+type Star = { x: number; y: number; radius: number; opacity: number };
+
+const stars: Star[] = [
+  { x: 0.094, y: 7.8, radius: 1.05, opacity: 0.73 },
+  { x: 0.704, y: 6.7, radius: 1.25, opacity: 0.85 },
   { x: 0.289, y: 18.4, radius: 0.72, opacity: 0.52 },
   { x: 0.563, y: 16.4, radius: 0.73, opacity: 0.61 },
-  { x: 0.423, y: 13.8, radius: 1.13, opacity: 0.79, phase: 0.34 },
-  { x: 0.904, y: 10.2, radius: 0.92, opacity: 0.75, phase: 0.57 },
+  { x: 0.423, y: 13.8, radius: 1.13, opacity: 0.79 },
+  { x: 0.904, y: 10.2, radius: 0.92, opacity: 0.75 },
   { x: 0.475, y: 8.6, radius: 0.68, opacity: 0.52 },
   { x: 0.072, y: 16, radius: 0.55, opacity: 0.44 },
   { x: 0.646, y: 18.3, radius: 0.76, opacity: 0.55 },
@@ -89,9 +81,85 @@ const stars: Array<{ x: number; y: number; radius: number; opacity: number; phas
   { x: 0.933, y: 17.2, radius: 0.61, opacity: 0.47 },
 ];
 
-const EffortFill = memo(function EffortFill({ width, span, strength, dark, reduceMotion }: {
+const driftingStars: Star[] = [
+  { x: 0.175, y: 10.2, radius: 0.66, opacity: 0.68 },
+  { x: 0.673, y: 15.6, radius: 0.80, opacity: 0.72 },
+  { x: 0.365, y: 17.8, radius: 0.63, opacity: 0.63 },
+  { x: 0.875, y: 7.1, radius: 0.56, opacity: 0.68 },
+  { x: 0.037, y: 15.3, radius: 0.76, opacity: 0.74 },
+  { x: 0.525, y: 6.8, radius: 0.57, opacity: 0.58 },
+  { x: 0.761, y: 12.8, radius: 0.65, opacity: 0.56 },
+  { x: 0.253, y: 5.8, radius: 0.59, opacity: 0.55 },
+  { x: 0.943, y: 16.1, radius: 0.71, opacity: 0.62 },
+];
+
+const passingStars: Star[] = [
+  { x: 0.295, y: 11.3, radius: 1.07, opacity: 0.92 },
+  { x: 0.743, y: 15.7, radius: 0.86, opacity: 0.87 },
+  { x: 0.097, y: 15.8, radius: 0.95, opacity: 0.88 },
+  { x: 0.562, y: 7.5, radius: 0.86, opacity: 0.78 },
+  { x: 0.876, y: 10.6, radius: 1.08, opacity: 0.90 },
+  { x: 0.448, y: 15.2, radius: 0.88, opacity: 0.76 },
+];
+
+const starColor = "#faf5ff";
+
+function DriftingStars({ width, particles, count, speed, trail = 0, reduceMotion }: {
   width: number;
-  span: number;
+  particles: Star[];
+  count: number;
+  speed: number;
+  trail?: number;
+  reduceMotion: boolean;
+}) {
+  const [phase] = useState(() => new Animated.Value(0));
+  const translateX = useMemo(() => phase.interpolate({
+    inputRange: [0, 1], outputRange: [0, -width],
+  }), [phase, width]);
+  const duration = Math.round(1000 * width / speed);
+  useEffect(() => {
+    if (reduceMotion) return;
+    let active = true;
+    const sweep = (time: number) => Animated.timing(phase, {
+      toValue: 1, duration: time, easing: Easing.linear, useNativeDriver: true, isInteraction: false,
+    });
+    const loop = () => {
+      phase.setValue(0);
+      Animated.loop(sweep(duration)).start();
+    };
+    // Finish the current tile at the new speed before resuming the native loop.
+    phase.stopAnimation((value) => {
+      if (!active) return;
+      if (value <= 0 || value >= 1) {
+        loop();
+        return;
+      }
+      phase.setValue(value);
+      sweep(Math.round(duration * (1 - value))).start(({ finished }) => {
+        if (finished && active) loop();
+      });
+    });
+    return () => { active = false; phase.stopAnimation(); };
+  }, [duration, phase, reduceMotion]);
+
+  const tile = <Svg width={width} height={railHeight}>
+    <G fill={starColor}>
+      {particles.slice(0, count).map(({ x, y, radius, opacity }) => {
+        const cx = x * width;
+        return <G key={x}>
+          {trail > 0 && !reduceMotion && <Line x1={cx} x2={cx + trail} y1={y} y2={y}
+            stroke={starColor} strokeWidth={radius} strokeLinecap="round" opacity={opacity * 0.29} />}
+          <Circle cx={cx} cy={y} r={radius} opacity={opacity} />
+        </G>;
+      })}
+    </G>
+  </Svg>;
+  return reduceMotion ? <View style={styles.particles}>{tile}</View>
+    : <Animated.View style={[styles.particles, { width: width * 2, transform: [{ translateX }] }]}>{tile}{tile}</Animated.View>;
+}
+
+const EffortSky = memo(function EffortSky({ width, strength, dark, reduceMotion }: {
+  width: number;
   strength: number;
   dark: boolean;
   reduceMotion: boolean;
@@ -99,91 +167,38 @@ const EffortFill = memo(function EffortFill({ width, span, strength, dark, reduc
   const { start, end, fraction } = tintRange(strength);
   const colors = railTints[dark ? "dark" : "light"];
   const [left, glow, right] = colors[start].map((color, i) => mixTint(color, colors[end][i], fraction));
-  const origin = width - inset - span;
-  const count = Math.min(3 + Math.round(strength * 8), Math.round(span / 15));
-  return <><Svg width={width} height={railHeight}>
-    <Defs>
-      <LinearGradient id="effort-fill" x1={`${origin / width * 100}%`} x2={`${(width - inset / 2) / width * 100}%`}
-        y1="58%" y2="46%">
-        <Stop offset="0%" stopColor={left} />
-        <Stop offset="52%" stopColor={glow} />
-        <Stop offset="100%" stopColor={right} />
-      </LinearGradient>
-    </Defs>
-    <Rect width={width} height={railHeight} fill="url(#effort-fill)" />
-    <G fill="#faf5ff">
-      {stars.slice(0, count).map(({ x, y, radius, opacity }) => (
-        <Circle key={x} cx={origin + x * span} cy={y} r={radius * 0.9} opacity={opacity} />
-      ))}
-    </G>
-  </Svg>
-    {!reduceMotion && count > 0 && <EffortTwinkles span={span} origin={origin} count={count} drift={Math.min(24, span * 0.15)} />}
-  </>;
-});
-
-function EffortTwinkles({ span, origin = inset, count = stars.length, drift = 0 }: {
-  span: number; origin?: number; count?: number; drift?: number;
-}) {
-  const clock = useRef(new Animated.Value(0)).current;
-  const nodes = useMemo(() => stars.slice(0, count).flatMap(({ x, y, radius, phase }) => {
-    if (phase === undefined) return [];
-    const pulse = Animated.modulo(Animated.add(clock, phase), 1);
-    const opacity = pulse.interpolate({
-      inputRange: [0, 0.08, 0.22, 0.39, 0.55, 1],
-      outputRange: [0, 0, 0.82, 0.26, 0, 0],
-    });
-    const translateX = drift ? pulse.interpolate({ inputRange: [0, .55, 1], outputRange: [0, -drift * x, -drift * x] }) : 0;
-    return [{ x, y, radius, opacity, translateX }];
-  }), [clock, count, drift]);
-  useEffect(() => {
-    const loop = Animated.loop(Animated.timing(clock, {
-      toValue: 1, duration: 5100, easing: Easing.linear, useNativeDriver: true, isInteraction: false,
-    }));
-    loop.start();
-    return () => loop.stop();
-  }, [clock]);
-  return nodes.map(({ x, y, radius, opacity, translateX }) => <Animated.View key={x} style={[styles.star, {
-    left: origin + x * span - radius, top: y - radius, width: radius * 2, height: radius * 2, borderRadius: radius, opacity,
-    transform: [{ translateX }],
-  }]} />);
-}
-
-const EffortSky = memo(function EffortSky({ width, reduceMotion }: { width: number; reduceMotion: boolean }) {
-  const span = Math.max(0, width - inset);
+  const flow = strength * strength;
   return <>
     <Svg width={width} height={railHeight}>
       <Defs>
-        <LinearGradient id="effort-sky" x1="0%" x2="100%" y1="0%" y2="0%">
-          <Stop offset="0%" stopColor="#204bde" />
-          <Stop offset="11%" stopColor="#3c52e4" />
-          <Stop offset="23%" stopColor="#6660f8" />
-          <Stop offset="40%" stopColor="#8972ff" />
-          <Stop offset="56%" stopColor="#9968ff" />
-          <Stop offset="69%" stopColor="#9b59fd" />
-          <Stop offset="84%" stopColor="#7b50f2" />
-          <Stop offset="100%" stopColor="#7558f8" />
+        <LinearGradient id="effort-sky" x1="0%" x2="100%" y1="54%" y2="43%">
+          <Stop offset="0%" stopColor={left} />
+          <Stop offset="47%" stopColor={glow} />
+          <Stop offset="100%" stopColor={right} />
         </LinearGradient>
         <RadialGradient id="effort-blue-glow" cx="4%" cy="-47%" rx="49%" ry="138%">
-          <Stop offset="0%" stopColor="#88bbff" stopOpacity={0.32} />
+          <Stop offset="0%" stopColor="#88bbff" stopOpacity={0.29 * strength} />
           <Stop offset="100%" stopColor="#88bbff" stopOpacity={0} />
         </RadialGradient>
         <RadialGradient id="effort-violet-glow" cx="50%" cy="87%" rx="40%" ry="159%">
-          <Stop offset="0%" stopColor="#d6b5ff" stopOpacity={0.35} />
-          <Stop offset="57%" stopColor="#c4abff" stopOpacity={0.20} />
+          <Stop offset="0%" stopColor="#d6b5ff" stopOpacity={0.35 * strength} />
+          <Stop offset="57%" stopColor="#c4abff" stopOpacity={0.20 * strength} />
           <Stop offset="100%" stopColor="#c4abff" stopOpacity={0} />
         </RadialGradient>
       </Defs>
-      <Rect x={inset} width={span} height={railHeight} fill="url(#effort-sky)" />
-      <Rect x={inset} width={span} height={railHeight} fill="url(#effort-blue-glow)" />
-      <Rect x={inset} width={span} height={railHeight} fill="url(#effort-violet-glow)" />
-      <G fill="#faf5ff">
-        {stars.map(({ x, y, radius, opacity, phase }) => <G key={x}>
-          {phase !== undefined && <Circle cx={inset + x * span} cy={y} r={radius + 0.85} opacity={0.12} />}
-          <Circle cx={inset + x * span} cy={y} r={radius} opacity={opacity} />
-        </G>)}
+      <Rect width={width} height={railHeight} fill="url(#effort-sky)" />
+      <Rect width={width} height={railHeight} fill="url(#effort-blue-glow)" />
+      <Rect width={width} height={railHeight} fill="url(#effort-violet-glow)" />
+      <G fill={starColor} opacity={0.48 + 0.52 * strength}>
+        {stars.slice(0, 4 + Math.round(strength * 17)).map(({ x, y, radius, opacity }) => (
+          <Circle key={x} cx={x * width} cy={y} r={radius} opacity={opacity} />
+        ))}
       </G>
     </Svg>
-    {!reduceMotion && <EffortTwinkles span={span} />}
+    <DriftingStars width={width} particles={driftingStars} count={2 + Math.round(strength * 7)}
+      speed={5 + strength * 10 + flow * 20} reduceMotion={reduceMotion} />
+    {strength >= 0.4 && <DriftingStars width={width} particles={passingStars} count={Math.floor(strength * 6)}
+      speed={12 + flow * 68} trail={Math.max(0, (strength - 0.44) * 14)} reduceMotion={reduceMotion} />}
   </>;
 });
 
@@ -199,23 +214,26 @@ export function EffortSlider({ control, value, color, onChange }: {
   const [reduceMotion, setReduceMotion] = useState(true);
   const travel = Math.max(0, width - thumbSize);
   const drag = useRef<{ id: string; pageX: number; origin: number; index: number } | null>(null);
-  const position = useRef(new Animated.Value(0)).current;
+  const [position] = useState(() => new Animated.Value(0));
   const picked = preview ?? index;
-  const strength = strengthAt(levels, picked);
-  const highest = strength === 1;
-  const tint = effortTint(levels, picked, color.dark);
-  const label = controlValueLabel(control, levels[picked]?.value ?? value);
+  const selected = preview !== null || value !== null;
+  const strength = selected ? strengthAt(levels, picked) : 0;
+  const tint = effortTint(levels, selected ? picked : -1, color.dark);
+  const label = controlValueLabel(control, preview === null ? value : levels[picked]?.value ?? value);
   const adjustable = last > 0 && !control.locked;
   useEffect(() => {
-    let active = true;
-    void AccessibilityInfo.isReduceMotionEnabled().then((enabled) => { if (active) setReduceMotion(enabled); }, () => {});
-    const listener = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduceMotion);
-    return () => { active = false; listener.remove(); };
+    let initial = true;
+    const listener = AccessibilityInfo.addEventListener("reduceMotionChanged", (enabled) => {
+      initial = false;
+      setReduceMotion(enabled);
+    });
+    void AccessibilityInfo.isReduceMotionEnabled().then((enabled) => { if (initial) setReduceMotion(enabled); }, () => {});
+    return () => { initial = false; listener.remove(); };
   }, []);
   useLayoutEffect(() => {
     if (!drag.current) position.setValue(travel * index / Math.max(1, last));
   }, [index, last, position, travel]);
-  const fillX = useMemo(() => Animated.subtract(position, width - inset), [position, width]);
+  const shadeX = useMemo(() => Animated.add(position, inset), [position]);
   const moveTo = (x: number) => {
     if (!drag.current) return;
     const offset = Math.max(0, Math.min(travel, x));
@@ -246,32 +264,27 @@ export function EffortSlider({ control, value, color, onChange }: {
     </View>
     {adjustable && <View style={styles.area} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
       accessible accessibilityRole="adjustable" accessibilityLabel="推理强度"
-      accessibilityValue={{ min: 0, max: last, now: picked, text: label }}
+      accessibilityValue={{ min: 0, max: last, now: selected ? picked : undefined, text: label }}
       accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
       onAccessibilityAction={(e) => {
         const delta = e.nativeEvent.actionName === "increment" ? 1 : -1;
-        onChange(levels[Math.max(0, Math.min(last, index + delta))].value);
+        const next = selected ? Math.max(0, Math.min(last, index + delta)) : 0;
+        onChange(levels[next].value);
       }}>
       <View pointerEvents="none" style={[styles.rail, { backgroundColor: color.chip }]}>
-        {width > 0 && <Animated.View style={[styles.fill, { width, backgroundColor: tint, transform: [{ translateX: fillX }] }]}>
-          {highest ? <EffortSky width={width} reduceMotion={reduceMotion} />
-            : strength > 0 && <EffortFill width={width} span={travel * picked / last} strength={strength} dark={color.dark} reduceMotion={reduceMotion} />}
-        </Animated.View>}
-        {picked === 0 && strength > 0 && travel > 0 && <Svg width={72} height={railHeight} style={StyleSheet.absoluteFill}>
-          <G fill={tint}>
-            <Circle cx={32} cy={8} r={1.05} opacity={0.76} />
-            <Circle cx={48} cy={16.7} r={0.75} opacity={0.67} />
-            <Circle cx={64} cy={6.5} r={0.64} opacity={0.55} />
-          </G>
-        </Svg>}
+        {width > 0 && strength > 0 && <>
+          <EffortSky width={Math.ceil(width)} strength={strength} dark={color.dark} reduceMotion={reduceMotion} />
+          <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: color.chip,
+            opacity: 0.7, transform: [{ translateX: shadeX }] }]} />
+        </>}
         <View style={[styles.outline, { borderColor: color.line }]} />
       </View>
       <View style={styles.stops} pointerEvents="none">
-        {levels.map((level, i) => <View key={level.value} style={[styles.dot, { left: inset - 2 + travel * i / last,
-          backgroundColor: i < picked ? (color.dark ? "#4d3d66" : "#e6e3f4") : color.muted }]} />)}
-        <Animated.View style={[styles.thumb, { borderColor: color.edge, backgroundColor: color.dark ? "#f6f3ff" : "#fff", transform: [{ translateX: position }] }]}>
-          <View style={[styles.center, { backgroundColor: color.dark ? "#725987" : tint }]} />
-        </Animated.View>
+        {levels.map((level, i) => (!selected || i > picked) && <View key={level.value} style={[styles.dot, {
+          left: inset - tickSize / 2 + travel * i / last, backgroundColor: color.muted,
+        }]} />)}
+        {selected && <Animated.View style={[styles.thumb, { borderColor: color.edge, backgroundColor: color.dark ? "#f6f3ff" : "#fff",
+          transform: [{ translateX: position }] }]} />}
       </View>
       <View style={styles.keyboardStops} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
         {levels.map((level, i) => <Pressable key={level.value} accessible={false} focusable tabIndex={0}
@@ -284,7 +297,7 @@ export function EffortSlider({ control, value, color, onChange }: {
           const x = touch.locationX - inset;
           const current = travel * index / last;
           const origin = Math.abs(x - current) <= inset ? current : x;
-          drag.current = { id: touch.identifier, pageX: touch.pageX, origin, index };
+          drag.current = { id: touch.identifier, pageX: touch.pageX, origin, index: selected ? index : -1 };
           setFocused(null);
           moveTo(origin);
         }}
@@ -301,13 +314,11 @@ const styles = StyleSheet.create({
   area: { height: 42, justifyContent: "center", marginHorizontal: 2 },
   rail: { height: railHeight, borderRadius: railHeight / 2, overflow: "hidden" },
   outline: { ...StyleSheet.absoluteFill, borderWidth: StyleSheet.hairlineWidth, borderRadius: railHeight / 2 },
-  fill: { position: "absolute", left: 0, height: railHeight },
-  star: { position: "absolute", backgroundColor: "#fff" },
+  particles: { position: "absolute", left: 0, top: 0, flexDirection: "row" },
   stops: { position: "absolute", left: 0, right: 0, height: thumbSize, justifyContent: "center" },
-  dot: { position: "absolute", width: 4, height: 4, borderRadius: 2 },
+  dot: { position: "absolute", width: tickSize, height: tickSize, borderRadius: tickSize / 2, opacity: 0.58 },
   thumb: { position: "absolute", left: 0, width: thumbSize, height: thumbSize, borderRadius: inset, borderWidth: StyleSheet.hairlineWidth,
-    alignItems: "center", justifyContent: "center", shadowColor: "#141321", shadowOpacity: 0.2, shadowRadius: 2, shadowOffset: { width: 0, height: 1 }, elevation: 2 },
-  center: { width: 4, height: 4, borderRadius: 2 },
+    shadowColor: "#141321", shadowOpacity: 0.2, shadowRadius: 2, shadowOffset: { width: 0, height: 1 }, elevation: 2 },
   keyboardStops: { ...StyleSheet.absoluteFill, flexDirection: "row" },
   key: { flex: 1, borderRadius: 8 },
 });

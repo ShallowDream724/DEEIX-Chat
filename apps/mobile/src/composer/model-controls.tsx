@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import { SvgUri } from "react-native-svg";
 import { EffortSlider, effortTint } from "./effort-slider";
+import { orderEffortOptions } from "./effort-levels";
 import { ModelPopover } from "./model-popover";
 import { ModelPrice } from "./model-price";
 import { SwitchIndicator } from "../theme/mobile-switch";
@@ -87,7 +88,10 @@ export function ModelControls({ model, models, recent, pins, selections, tools, 
   }, [models]);
   const groups = useMemo(() => modelGroups(models), [models]);
   const recentModels = recent.flatMap((id) => models.filter((entry) => entry.platformModelName === id));
-  const reasoning = model?.controls?.find((control) => control.kind === "reasoning");
+  const reasoning = useMemo(() => {
+    const control = model?.controls?.find((entry) => entry.kind === "reasoning");
+    return control && { ...control, options: orderEffortOptions(control.options) };
+  }, [model?.controls]);
   const parameters: Parameter[] = [
     ...(model?.controls ?? []).filter((control) => control.kind !== "reasoning").map((control) => ({
       id: control.id, label: controlLabel(control), icon: control.icon, placement: control.placement, control,

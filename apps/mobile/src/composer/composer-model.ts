@@ -1,7 +1,7 @@
 import type { NativeToolDefinitionResponse, PublicModelControlResponse } from "@deeix/api-contract";
 import labels from "@deeix/core/model-controls/zh-CN.json";
 import { displayControlName } from "@deeix/core/model-controls/labels";
-import { effortLabel } from "./effort-label";
+import { effortLabel } from "./effort-levels";
 import type { ComposerModel, ControlSelections, ControlValue } from "./composer-contract";
 
 export type ModelControl = PublicModelControlResponse;
