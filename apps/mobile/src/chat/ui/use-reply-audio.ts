@@ -1,5 +1,5 @@
 import type { Capability, SpeechCapabilities, TTSInput, TTSResult } from '@deeix/api-contract';
-import { createAudioPlayer, createAudioPlaylist, setAudioModeAsync, type AudioSource } from 'expo-audio';
+import { createAudioPlayer, setAudioModeAsync, type AudioSource } from 'expo-audio';
 import { randomUUID } from 'expo-crypto';
 import * as Speech from 'expo-speech';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -12,11 +12,11 @@ import type { ChatMessage } from '../runtime/types';
 import { cacheResponse, clearCacheFile } from './cache-file';
 import { requestData, resolveHttpURL } from './chat-web-api';
 import { isReplyAudioTruncated, replyAudioResumeStart } from './reply-audio-resume';
+import { createReplyPlaylist } from './reply-playlist';
 
 type Preferences = Record<string, string | undefined>;
 type Run = { id: string; controller: AbortController };
 type Attempt = { requestID: string; retry: boolean; result?: TTSResult; terminalStatus?: 'uncertain' | 'expired' };
-type AudioFile = Awaited<ReturnType<typeof cacheResponse>>;
 
 function playSystem(text: string, locale: string | undefined, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -62,53 +62,6 @@ async function playRemote(source: AudioSource, signal: AbortSignal, onProgress: 
   } finally {
     player.remove();
   }
-}
-
-function createReplyPlaylist() {
-  const playlist = createAudioPlaylist({ updateInterval: 150 });
-  const tracks = new Map<number, { file: AudioFile; finish: () => void }>();
-  let drained = true;
-  let rejectPlayback!: (error: Error) => void;
-  const failure = new Promise<never>((_, reject) => { rejectPlayback = reject; });
-  const finish = (index: number) => {
-    const track = tracks.get(index);
-    if (!track) return;
-    clearCacheFile(track.file);
-    track.finish();
-    tracks.delete(index);
-  };
-  const changed = playlist.addListener('trackChanged', ({ previousIndex, currentIndex }) => {
-    if (currentIndex > previousIndex) finish(previousIndex);
-  });
-  const status = playlist.addListener('playlistStatusUpdate', (state) => {
-    if ('error' in state) rejectPlayback(new Error('无法播放语音'));
-    if (state.didJustFinish) {
-      drained = true;
-      finish(state.currentIndex);
-    }
-  });
-  return {
-    failure,
-    add(file: AudioFile, startImmediately = true) {
-      const index = playlist.trackCount;
-      const played = new Promise<void>((resolve) => tracks.set(index, { file, finish: resolve }));
-      playlist.add(file.uri);
-      const start = () => {
-        if (!drained || !tracks.has(index)) return;
-        drained = false;
-        if (index) playlist.skipTo(index);
-        playlist.play();
-      };
-      if (startImmediately) start();
-      return { played, start };
-    },
-    dispose() {
-      changed.remove();
-      status.remove();
-      playlist.release();
-      for (const index of tracks.keys()) finish(index);
-    },
-  };
 }
 
 function providerOptions(capability: Capability, settings: Preferences): Pick<TTSInput, 'provider' | 'configuration_version' | 'voice' | 'speed' | 'style'> {
