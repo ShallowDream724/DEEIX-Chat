@@ -57,8 +57,8 @@ export type DirectCaptureOptions = {
   signal: AbortSignal;
   origin: string;
   userID: string;
-  /** Called once with the final text; failures go through here too. */
-  fail: (error: Error) => void;
+  /** Stops recording. Any partial text is for the draft only. */
+  fail: (error: Error, partial?: string) => void;
   /** At most one snapshot per distinct cumulative text. */
   onSnapshot?: (text: string) => void;
 };
@@ -79,7 +79,11 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
 
   const identity = withCache(directIdentityStore(options));
   const startupController = new AbortController();
-  const shared: DirectOptions = { sessionID: options.sessionID, signal: startupController.signal, randomBytes, scope: `${options.provider}|${options.origin}|${options.userID}` };
+  const shared: DirectOptions = {
+    sessionID: options.sessionID, signal: startupController.signal, randomBytes,
+    scope: `${options.provider}|${options.origin}|${options.userID}`,
+    onInterrupted: failCapture,
+  };
 
   let closed = false;
   let ready = false;
@@ -87,6 +91,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   let cancelled = false;
   let failure: Error | undefined;
   let latestSnapshot = '';
+  let transport: DirectTransport;
   const pendingPCM: Uint8Array[] = [];
   const queue: Uint8Array[] = [];
   let totalFrames = 0;
@@ -125,7 +130,10 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     }
   };
   const transportOpen = openWithRetry().then((value) => {
-    if (abandoned || options.signal.aborted) value.close();
+    if (abandoned || options.signal.aborted) {
+      value.close();
+      throw failure ?? new Error('录音已取消');
+    }
     return value;
   }, (cause) => { throw mapHandshakeError(cause, options.signal); });
   let readyTimer: ReturnType<typeof setTimeout>;
@@ -136,20 +144,20 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   const codecTimeout = new Promise<never>((_, reject) => {
     codecTimer = setTimeout(() => reject(new Error('设备编码器启动超时，请重试')), READY_TIMEOUT_MS);
   });
-  let transport: DirectTransport;
   try {
     if (options.signal.aborted) onAbort();
     [transport] = await Promise.all([
       Promise.race([transportOpen, handshakeTimeout]).finally(() => clearTimeout(readyTimer)),
       Promise.race([codecOpen, codecTimeout]).finally(() => clearTimeout(codecTimer)),
     ]);
+    if (failure) throw failure;
     if (options.signal.aborted) throw new Error('录音已取消');
   } catch (cause) {
     abandoned = true;
     startupController.abort();
     closeCodec();
-    void transportOpen.then((value) => value.close(), () => {});
-    throw cause;
+    void transportOpen.then(value => value.close(), () => {});
+    throw failure ?? cause;
   } finally {
     clearTimeout(readyTimer!);
     clearTimeout(codecTimer!);
@@ -201,16 +209,17 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     }
   };
 
-  const failCapture = (cause: unknown) => {
-    if (disposed) return;
+  function failCapture(cause: unknown, partial = latestSnapshot) {
+    if (disposed || abandoned || options.signal.aborted) return;
     disposed = true;
     failure = cause instanceof Error ? cause : new Error('语音识别失败，请重试');
     options.signal.removeEventListener('abort', onAbort);
-    clearTimeout(readyTimer);
-    transport.close();
-    void codec.close(options.sessionID).catch(() => {});
-    if (!(failure instanceof IncompleteAudioError && latestSnapshot)) options.fail(failure);
-  };
+    onAbort();
+    transport?.close();
+    pendingPCM.length = 0;
+    queue.length = 0;
+    options.fail(failure, partial);
+  }
 
   /** Waits until the encoder pipeline is drained, then flushes the tail. */
   const settle = async () => {
@@ -257,22 +266,19 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
       // The composer only stops feeding; recording length stays authoritative.
     },
     async finish() {
-      if (!pcmBytes) throw new Error('录音太短，请再说一次');
       try {
-        try { await settle(); } catch (cause) {
-          if (!(cause instanceof IncompleteAudioError && latestSnapshot)) throw cause;
-        }
-        if (cancelled || options.signal.aborted) return '';
-        if (failure instanceof IncompleteAudioError && latestSnapshot) return `${latestSnapshot}（转写可能不完整）`;
         if (failure) throw failure;
-        if (disposed) return '';
+        if (!pcmBytes) throw new Error('录音太短，请再说一次');
+        await settle();
+        if (failure) throw failure;
+        if (disposed || options.signal.aborted) return '';
         if (!totalFrames) throw new Error('音频编码未产生可转写的录音');
-        return await finishOnce();
+        const text = await finishOnce();
+        if (failure) throw failure;
+        return cancelled || options.signal.aborted ? '' : text;
       } catch (error) {
         if (cancelled || options.signal.aborted) return '';
-        if (failure instanceof IncompleteAudioError && latestSnapshot) return `${latestSnapshot}（转写可能不完整）`;
-        if (failure) throw failure;
-        throw error;
+        throw failure ?? error;
       } finally {
         closed = true;
         disposed = true;

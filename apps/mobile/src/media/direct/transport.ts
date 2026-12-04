@@ -37,6 +37,8 @@ export type DirectOptions = {
   sessionID: string;
   signal: AbortSignal;
   randomBytes: (length: number) => Uint8Array;
+  /** Reports an established session's failure once with its latest cumulative transcript. */
+  onInterrupted?: (error: Error, partial: string) => void;
   /**
    * Provider plus account. Only identifies which warmed connection may be
    * borrowed, so it must not contain anything that varies per attempt.

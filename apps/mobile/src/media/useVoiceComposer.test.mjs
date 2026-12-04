@@ -527,6 +527,31 @@ test('a direct failure reports the upstream message and keeps later attempts usa
   } finally { current.unmount(); }
 });
 
+test('a direct interruption stops the microphone and preserves the supplied text before a retry', async () => {
+  const current = mount({ user: 'direct-interrupted', policy: network() });
+  const previews = [];
+  try {
+    await nextTurn();
+    assert.equal(current.start((text) => previews.push(text)), true);
+    await nextTurn();
+    const interrupted = current.direct;
+    interrupted.onSnapshot('临时预览');
+    interrupted.fail(new Error('语音连接已中断'), '已保留的片段');
+    assert.deepEqual(previews, ['临时预览', '已保留的片段']);
+    assert.equal(interrupted.signal.aborted, true);
+    assert.deepEqual(current.events.slice(-2), ['mic:stop', 'direct:dispose']);
+    assert.ok(current.state.includes('idle'));
+    assert.ok(current.state.includes('语音连接已中断'));
+
+    assert.equal(current.start(), true);
+    await nextTurn();
+    interrupted.fail(new Error('旧连接中断'), '迟到片段');
+    assert.deepEqual(previews, ['临时预览', '已保留的片段']);
+    assert.equal(current.direct.signal.aborted, false);
+    assert.equal(await current.finish(), 'direct transcript');
+  } finally { current.unmount(); }
+});
+
 test('a direct channel marked unavailable falls back to the relay path', async () => {
   const current = mount({ user: 'direct-relay', policy: relay('wetype') });
   try {

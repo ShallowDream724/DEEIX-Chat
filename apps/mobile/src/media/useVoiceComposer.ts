@@ -307,7 +307,12 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
           warmOwner = current;
           capture = await route.createCapture({
             sessionID: randomUUID(), duration, signal, origin, userID,
-            fail: reportError,
+            fail: (error, partial) => {
+              if (current.current !== attempt || signal.aborted) return;
+              // Preserve the last revision for the draft even if the user just released.
+              if (partial !== undefined) onPreview?.(partial);
+              reportError(error);
+            },
             onSnapshot: reportSnapshot,
           });
         } else {

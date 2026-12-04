@@ -53,6 +53,14 @@ const noListener = () => ({ remove: noop });
 const hostProps = new WeakMap();
 let fixture;
 
+function recognitionAttempt(duration, signal, snapshot, fail, endInput) {
+  const result = Promise.withResolvers();
+  const attempt = { duration, signal, snapshot, fail, endInput, resolve: result.resolve, finishes: 0,
+    finish() { attempt.finishes++; return result.promise; }, dispose: noop };
+  fixture.captures.push(attempt);
+  return attempt;
+}
+
 function host(name) {
   return function NativeHost({ ref, children, ...props }) {
     const node = useRef(null);
@@ -148,18 +156,20 @@ const mocks = {
   './model-popover': hosts('ModelPopover'),
   './model-price': hosts('ModelPrice'),
   '../theme/mobile-theme': { useMobileTheme: () => ({ dark: fixture.dark, input: '#888', colors: themeColors }) },
-  './android-direct-capture': { androidDirectCaptureFor: assert.fail, releaseWarmedDirect: () => {} },
+  './android-direct-capture': {
+    androidDirectCaptureFor(provider) {
+      assert.equal(provider, 'doubao-ime');
+      return async ({ duration, signal, onSnapshot, fail }) => recognitionAttempt(duration, signal, onSnapshot, fail);
+    },
+    releaseWarmedDirect: noop,
+  },
   './speech-capture': { createStreamingCapture: assert.fail, createWaveCapture: assert.fail },
   './speech-input-hint': { createSpeechInputHint: () => ({ remember: noop, restore: async () => false }) },
   './system-recognition': { async createSystemRecognition(duration, signal, fail, _level, snapshot, endInput) {
-    const result = Promise.withResolvers();
-    const attempt = { duration, signal, snapshot, fail, endInput, resolve: result.resolve, finishes: 0,
-      finish() { attempt.finishes++; return result.promise; }, dispose: noop };
-    fixture.captures.push(attempt);
-    return attempt;
+    return recognitionAttempt(duration, signal, snapshot, fail, endInput);
   } },
 };
-const microphone = { start: assert.fail, stop: assert.fail };
+const microphone = { start: () => assert.equal(fixture.direct, true), stop: noop };
 const themeColors = { foreground: '#111', muted: '#555', subtle: '#666', surface: '#fff',
   bubble: '#eee', border: '#ddd', accent: '#159', accentSurface: '#add', inverse: '#fff', danger: '#811' };
 const defaultDraftKey = 'new-chat';
@@ -233,34 +243,42 @@ const origin = 'https://offline.invalid';
 const model = { platformModelName: '本地测试模型' };
 const fetcher = async (url) => {
   assert.equal(new URL(url, origin).pathname, '/api/v1/speech/capabilities');
-  return { ok: true, json: async () => ({ data: { selected_input_provider: 'browser' } }) };
+  const data = fixture.direct
+    ? { selected_input_provider: 'doubao-ime', asr: [{ id: 'doubao-ime', android_transport: 'direct', max_duration_ms: 8000 }] }
+    : { selected_input_provider: 'browser' };
+  return { ok: true, json: async () => ({ data }) };
 };
 
 function contact(x = 0, touches = 1) {
   return { nativeEvent: { pageX: 140 + x, pageY: 620, identifier: 1, touches: Array.from({ length: touches }) } };
 }
 
-async function mount(t, { draft = '', dark = false, messages } = {}) {
+async function mount(t, { draft = '', dark = false, direct = false, messages } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const document = makeDocument();
   t.mock.method(globalThis, 'fetch', () => assert.fail('The test must stay offline'));
   globalThis.window = document.defaultView;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.requestAnimationFrame = noop;
   const root = createRoot(document.body);
-  const state = { dark, document, captures: [], writes: [], sends: [], dismissals: 0, focused: null, focusSoftInput: [],
+  const state = { dark, direct, document, captures: [], writes: [], sends: [], dismissals: 0, focused: null, focusSoftInput: [],
     keyboardVisible: false, keyboardListeners: new Set(), accountKey: 'account-a', sessionID: 'session-a',
     conversationKey: 'chat-a', handle: createRef(), initialDraft: draft, scrollContent: {} };
   const session = { origin, request: fetcher, sessionID: state.sessionID, user: { publicID: state.accountKey } };
-  state.chatRuntime = { messages, models: [model], selectedModel: model.platformModelName, send: assert.fail };
+  state.chatRuntime = { messages, models: [model], selectedModel: model.platformModelName,
+    send: async ({ content }) => { state.sends.push(content); return true; } };
   fixture = state;
   let setDraft;
   function Parent() {
     const [value, update] = useState(draft);
+    const speechSession = React.useMemo(() => direct
+      ? { ...session, sessionID: state.sessionID, user: { publicID: state.accountKey } }
+      : undefined, [state.accountKey, state.sessionID]);
     setDraft = update;
     return createElement(ChatComposer, { value, onChangeText: (next) => { state.writes.push(next); update(next); },
       onSend: async (input) => { state.sends.push(input.text); return true; }, origin, fetcher,
       models: [model], accountKey: state.accountKey, sessionID: state.sessionID,
-      conversationKey: state.conversationKey, ref: state.handle });
+      conversationKey: state.conversationKey, session: speechSession, ref: state.handle });
   }
   const render = () => root.render(messages ? createElement(ChatScreen, { session, onWorkspace: noop, onLogout: noop }) : createElement(Parent));
   t.after(async () => {
@@ -268,6 +286,7 @@ async function mount(t, { draft = '', dark = false, messages } = {}) {
     finally {
       delete globalThis.window;
       delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+      delete globalThis.requestAnimationFrame;
     }
   });
   await act(async () => render());
@@ -307,10 +326,11 @@ async function mount(t, { draft = '', dark = false, messages } = {}) {
     selection: (start, end = start) => act(async () => state.input().props.onSelectionChange({ nativeEvent: { selection: { start, end } } })),
     scope: (props, nextValue) => act(async () => { Object.assign(state, props); setDraft(nextValue); render(); }),
     hold: async () => {
+      const count = state.captures.length;
       await act(async () => state.surface().props.onResponderGrant(contact()));
       await act(async () => t.mock.timers.tick(250));
-      assert.equal(state.captures.length, 1);
-      return state.captures[0];
+      assert.equal(state.captures.length, count + 1);
+      return state.captures.at(-1);
     },
     move: (x) => act(async () => state.surface().props.onResponderMove(contact(x))),
     release: (x) => act(async () => state.surface().props.onResponderRelease(contact(x, 0))),
@@ -351,9 +371,10 @@ test('holding an empty draft shows the live preview and releases to exactly one 
   assert.equal(chat.text('实时预览'), undefined);
 });
 
-test('a left swipe cancels the hold and drops late recognition', async (t) => {
-  const chat = await mount(t, { dark: true });
+test('a left swipe cancels direct recognition without affecting the next hold-to-send', async (t) => {
+  const chat = await mount(t, { dark: true, direct: true, messages: [] });
   const recording = await chat.hold();
+  await act(async () => recording.snapshot('已取消的预览'));
   assert.ok(chat.find(({ stopColor }) => stopColor === '#76baff'));
   await chat.move(-64);
   assert.ok(chat.text('松手取消'));
@@ -361,10 +382,20 @@ test('a left swipe cancels the hold and drops late recognition', async (t) => {
   await chat.release(-64);
   assert.equal(recording.signal.aborted, true);
   assert.equal(recording.finishes, 0);
-  await act(async () => { recording.snapshot('过期预览'); recording.resolve('过期结果'); });
+  const next = await chat.hold();
+  await act(async () => {
+    recording.snapshot('过期预览');
+    recording.fail(new Error('旧连接中断'), '过期片段');
+    recording.resolve('过期结果');
+  });
   assert.deepEqual(chat.sends, []);
   assert.deepEqual(chat.writes, []);
   assert.equal(chat.text('过期预览'), undefined);
+  assert.equal(chat.text('过期片段'), undefined);
+  await chat.release(0);
+  await act(async () => next.resolve('新录音定稿'));
+  assert.deepEqual(chat.sends, ['新录音定稿']);
+  assert.deepEqual(chat.writes, []);
 });
 
 test('a right swipe inserts the final text, focuses typing and leaves sending to the user', async (t) => {
@@ -454,6 +485,57 @@ for (const interruption of ['recognition error', 'empty final result']) {
     assert.deepEqual(chat.sends, []);
   });
 }
+
+for (const [scenario, released, partial] of [
+  ['while holding saves the available words', false, '已保留的片段'],
+  ['after release saves the available words', true, '已保留的片段'],
+  ['without recoverable words leaves the draft empty', true, ''],
+]) {
+  test(`direct interruption ${scenario}`, async (t) => {
+    const chat = await mount(t, { direct: true, messages: [] });
+    const recording = await chat.hold();
+    await act(async () => recording.snapshot('录音中的临时预览'));
+    if (released) await chat.release(0);
+    const finishCount = released ? 1 : 0;
+    assert.equal(recording.finishes, finishCount);
+
+    await act(async () => recording.fail(new Error('语音连接已中断'), partial));
+    assert.equal(recording.signal.aborted, true);
+    assert.equal(chat.text('录音中的临时预览'), undefined);
+    if (partial) assert.ok(chat.label('点击说话'));
+    assert.equal(chat.input().props.value, partial);
+    if (!released) await chat.release(0);
+    await act(async () => recording.resolve('迟到的定稿'));
+    assert.equal(recording.finishes, finishCount);
+    assert.deepEqual(chat.writes, partial ? [partial] : []);
+    assert.deepEqual(chat.sends, []);
+  });
+}
+
+test('direct dictation can resume at the caret after an interruption saves the selected replacement', async (t) => {
+  const chat = await mount(t, { draft: '甲旧词乙', direct: true, messages: [] });
+  await chat.nativeFocus();
+  await chat.selection(1, 3);
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await act(async () => recording.snapshot('临时预览'));
+  await act(async () => recording.fail(new Error('语音连接已中断'), '保留🙂'));
+  assert.equal(chat.input().props.value, '甲保留🙂乙');
+  assert.deepEqual(chat.input().props.selection, { start: 5, end: 5 });
+  assert.deepEqual(chat.writes, ['甲保留🙂乙']);
+
+  await chat.press('点击说话');
+  assert.equal(chat.captures.length, 2);
+  const next = chat.captures[1];
+  await act(async () => next.snapshot('续写'));
+  assert.equal(chat.input().props.value, '甲保留🙂续写乙');
+  await chat.press('正在倾听，点此结束');
+  await act(async () => next.resolve('续写完成'));
+  assert.equal(chat.input().props.value, '甲保留🙂续写完成乙');
+  assert.deepEqual(chat.input().props.selection, { start: 9, end: 9 });
+  assert.deepEqual(chat.writes, ['甲保留🙂乙', '甲保留🙂续写完成乙']);
+  assert.deepEqual(chat.sends, []);
+});
 
 for (const open of [false, true]) {
   test(`dictation reuses the input and ${open ? 'keeps' : 'does not open'} the keyboard`, async (t) => {
@@ -630,15 +712,19 @@ test('an externally replaced draft cancels dictation within the same conversatio
 });
 
 for (const scope of [{ accountKey: 'account-b' }, { sessionID: 'session-b' }, { conversationKey: 'chat-b' }]) {
-  test(`switching ${Object.keys(scope)[0]} drops a late final even if the new draft matches`, async (t) => {
-    const chat = await mount(t, { draft: '相同草稿' });
+  test(`switching ${Object.keys(scope)[0]} drops late direct recognition even if the new draft matches`, async (t) => {
+    const chat = await mount(t, { draft: '相同草稿', direct: true });
     await chat.press('点击说话');
     const [recording] = chat.captures;
     await act(async () => recording.snapshot('旧会话预览'));
     await chat.press('正在倾听，点此结束');
     await chat.scope(scope, '相同草稿');
     assert.equal(recording.signal.aborted, true);
-    await act(async () => { recording.resolve('旧会话定稿'); recording.snapshot('迟到预览'); });
+    await act(async () => {
+      recording.fail(new Error('旧连接中断'), '迟到片段');
+      recording.resolve('旧会话定稿');
+      recording.snapshot('迟到预览');
+    });
     assert.equal(chat.input().props.value, '相同草稿');
     assert.deepEqual(chat.writes, []);
     assert.deepEqual(chat.sends, []);

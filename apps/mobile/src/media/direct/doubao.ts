@@ -34,14 +34,16 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
   const sessionID = options.sessionID;
   const socket = await openSocket(deviceID, options.signal);
 
-  let live = true;
   let closed = false;
   let started = 0;
   let frameIndex = 0;
-  let text = '';
   let lastSnapshot = '';
-  let settled: ((outcome: Outcome) => void) | undefined;
-  const final = new Promise<Outcome>((resolve) => { settled = resolve; });
+  let outcome: Outcome | undefined;
+  let resolveFinal!: (result: Outcome) => void;
+  const final = new Promise<Outcome>((resolve) => { resolveFinal = resolve; });
+  let finishing: Promise<string> | undefined;
+  let tail: 'idle' | 'writing' | 'written' = 'idle';
+  let pendingFinal: string | undefined;
 
   // Sentence buffers stay separate so a later correction only replaces its own
   // sentence; the aggregate is recomputed on demand.
@@ -53,33 +55,47 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
     const next = render();
     if (!next || next === lastSnapshot) return;
     lastSnapshot = next;
-    text = next;
     transport.onSnapshot(next);
   };
 
-  const finishRead = (outcome: Outcome) => {
-    if (!live) return;
-    live = false;
-    settled?.(outcome);
+  const settle = (result: Outcome) => {
+    if (outcome) return;
+    outcome = result;
+    options.signal.removeEventListener('abort', close);
+    resolveFinal(result);
+    socket.close();
+  };
+
+  const interrupt = (error: Error) => {
+    if (outcome) return;
+    settle({ error });
+    options.onInterrupted?.(error, render());
   };
 
   // Consumes both control events and audio frames until a terminal event.
   const receive = async () => {
-    for (;;) {
+    while (!outcome) {
       const inbound = await socket.receive(READ_TIMEOUT_MS);
-      if (!inbound.binary) {
-        const control = inbound.event as Control;
-        if (control.event?.endsWith('Failed')) return finishRead({ error: sessionError() });
-        continue;
+      if (outcome) return;
+      let control: Control;
+      if (inbound.binary) {
+        const fields = parseProto(inbound.bytes);
+        const audio = fieldData(fields, 7);
+        if (audio?.byteLength) update(audio);
+        control = { event: new TextDecoder().decode(fieldData(fields, 4)), status_code: fieldVarint(fields, 5) };
+      } else {
+        control = inbound.event as Control;
       }
-      const fields = parseProto(inbound.bytes);
-      const audio = fieldData(fields, 7);
-      if (audio?.byteLength) update(audio);
-      const event = new TextDecoder().decode(fieldData(fields, 4));
-      if (event.endsWith('Failed')) return finishRead({ error: sessionError() });
-      if (event === 'SessionFinished') {
-        return fieldVarint(fields, 5) === OK ? finishRead({ text: render() }) : finishRead({ error: sessionError() });
-      }
+      if (control.event?.endsWith('Failed')) return interrupt(sessionError());
+      if (control.event !== 'SessionFinished') continue;
+      if (control.status_code !== OK) return interrupt(sessionError());
+      if (tail === 'idle') return interrupt(new IncompleteAudioError());
+      // A reply may arrive during either tail write. Only a fully written tail
+      // can turn the reply into a successful transcript.
+      const text = render();
+      if (tail === 'written') settle({ text });
+      else pendingFinal = text;
+      return;
     }
   };
 
@@ -133,27 +149,19 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
     ready: Promise.resolve(),
     push(packet) {
       if (!packet.byteLength || closed) return;
-      if (!live) throw new IncompleteAudioError();
+      if (outcome && 'error' in outcome) throw outcome.error;
+      if (finishing) return;
       // The first frame must carry the sender flag so the gateway routes it.
       const kind = frameIndex === 0 ? 1 : 3;
       const meta = metaJSON(started + frameIndex++ * FRAME_MS);
-      send(socket, frame(sessionID, 'TaskRequest', { meta, audio: packet, kind })).catch((error: Error) => finishRead({ error }));
-    },
-    async finish() {
-      if (live) {
-        const meta = metaJSON(started + frameIndex * FRAME_MS);
-        await send(socket, frame(sessionID, 'TaskRequest', { meta, kind: 9 })).catch(() => {});
-        await send(socket, finishFrame(sessionID, meta)).catch((error: Error) => finishRead({ error }));
-      }
-      const timer = setTimeout(() => finishRead({ error: new Error('等待语音转写超时') }), FINAL_TIMEOUT_MS);
       try {
-        const outcome = await final;
-        if ('error' in outcome) throw outcome.error;
-        return outcome.text;
-      } finally {
-        clearTimeout(timer);
-        close();
+        socket.send(frame(sessionID, 'TaskRequest', { meta, audio: packet, kind }));
+      } catch (error) {
+        interrupt(error as Error);
       }
+    },
+    finish() {
+      return finishing ??= finish();
     },
     close,
     onSnapshot: () => {},
@@ -167,19 +175,45 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
     await send(socket, sessionFrame(sessionID, sessionPayload(deviceID)));
     await expect('SessionStarted');
     started = Date.now();
-    void receive().catch((error: Error) => finishRead({ error }));
+    if (options.signal.aborted) close();
+    else {
+      options.signal.addEventListener('abort', close, { once: true });
+      void receive().catch(interrupt);
+    }
   } catch (error) {
     close();
     throw error;
   }
   return transport;
 
+  async function finish() {
+    const timer = setTimeout(() => interrupt(new Error('等待语音转写超时')), FINAL_TIMEOUT_MS);
+    void Promise.resolve().then(writeTail).catch(interrupt);
+    try {
+      const result = await final;
+      if ('error' in result) throw result.error;
+      return result.text;
+    } finally {
+      clearTimeout(timer);
+      close();
+    }
+  }
+
+  async function writeTail() {
+    if (outcome) return;
+    const meta = metaJSON(started + frameIndex * FRAME_MS);
+    tail = 'writing';
+    await socket.send(frame(sessionID, 'TaskRequest', { meta, kind: 9 }));
+    if (outcome) return;
+    await socket.send(finishFrame(sessionID, meta));
+    tail = 'written';
+    if (pendingFinal !== undefined) settle({ text: pendingFinal });
+  }
+
   function close() {
     if (closed) return;
     closed = true;
-    live = false;
-    settled?.({ error: new Error('录音已取消') });
-    socket.close();
+    if (!outcome) settle({ error: new Error('录音已取消') });
   }
 
   async function expect(event: string) {

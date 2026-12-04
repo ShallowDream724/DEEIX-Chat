@@ -117,13 +117,32 @@ test('cancel wins over a late failure during finalization', async () => {
   assert.equal(f.made.length, 1);
 });
 
-test('an early provider end retains the partial transcript with an incomplete warning', async () => {
+test('an incomplete recording stops capture and only delivers partial words through the failure callback', async () => {
   const f = fixture([succeed]);
   f.options.provider = 'doubao-ime';
+  const interruptions = [];
+  f.options.fail = (error, partial) => interruptions.push([error, partial]);
   const capture = await createDirectCapture(f.options);
   f.made[0].onSnapshot('已经说出的前半句');
-  f.made[0].push = () => { throw new IncompleteAudioError(); };
+  const incomplete = new IncompleteAudioError();
+  f.made[0].push = () => { throw incomplete; };
   capture.push(pcm(1, 2));
   await new Promise(setImmediate);
-  assert.match(await capture.finish(), /已经说出的前半句.*不完整/);
+  assert.deepEqual(interruptions, [[incomplete, '已经说出的前半句']]);
+  assert.equal(f.made[0].closed, true);
+  assert.equal(codec.activeID, null);
+  await assert.rejects(capture.finish(), cause => cause === incomplete);
+});
+
+test('a terminal event before capture is ready delivers its draft once and releases the late transport', async () => {
+  const incomplete = new IncompleteAudioError();
+  const earlyEnd = async () => assert.fail('an interrupted capture must not finalize');
+  earlyEnd.handshake = ({ onInterrupted }) => onInterrupted(incomplete, '最后一次修订');
+  const f = fixture([earlyEnd]);
+  const interruptions = [];
+  f.options.fail = (error, partial) => interruptions.push([error, partial]);
+  await assert.rejects(createDirectCapture(f.options), cause => cause === incomplete);
+  assert.deepEqual(interruptions, [[incomplete, '最后一次修订']]);
+  assert.equal(f.made[0].closed, true);
+  assert.equal(codec.activeID, null);
 });
