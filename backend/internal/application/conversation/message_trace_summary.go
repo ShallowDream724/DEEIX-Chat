@@ -43,13 +43,13 @@ func summarizeMessageProcessTrace(trace *model.MessageProcessTrace) *model.Messa
 	summary.Events = make([]model.MessageTraceEvent, 0, len(trace.Events))
 	for _, event := range trace.Events {
 		switch {
-		case isThinkTraceEvent(event):
+		case isThinkTraceEvent(event), event.EventType == messageTraceTypeAssistantText:
 			event.ContentMarkdown = truncateTraceRunes(event.ContentMarkdown, traceSummaryThinkRunes)
 			event.PayloadJSON = ""
 		case isToolTraceEvent(event):
 			event.PayloadJSON = slimToolTracePayload(event.PayloadJSON)
 		default:
-			// 客户端只按思考与工具事件绘制过程；处理阶段事件与 Process 块内容相同。
+			// 处理阶段事件与 Process 块内容相同。
 			continue
 		}
 		summary.Events = append(summary.Events, event)

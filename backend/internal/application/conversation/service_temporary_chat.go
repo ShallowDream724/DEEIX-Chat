@@ -380,7 +380,8 @@ func (s *Service) StreamTemporaryChat(
 	}
 	if moderationCoord != nil {
 		images := s.loadOutputImagesForModeration(ctx, moderationCoord, input.UserID, temporaryAssistant.Attachments)
-		applyBarrierOutcome(result, moderationCoord.AfterGeneration(ctx, assistantText, images))
+		outputText := moderationOutputText(assistantText, traceRecorder.toolPreambleText())
+		applyBarrierOutcome(result, moderationCoord.AfterGeneration(ctx, outputText, images))
 		if result.IsModerationBlocked() {
 			s.cleanupGeneratedFiles(ctx, input.UserID, temporaryCreatedFiles)
 		}
@@ -388,6 +389,7 @@ func (s *Service) StreamTemporaryChat(
 	if generateErr != nil {
 		return result, wrapTemporaryGenerationError(generateErr)
 	}
+	traceRecorder.publishToolPreambles(&result.AssistantMessage)
 	if result.Moderation == nil || !result.Moderation.Blocked {
 		cacheKey.ancestry = extendTemporaryContextAncestry(cacheKey.ancestry, llm.Message{Role: "assistant", Content: result.AssistantMessage.Content})
 		s.temporaryProviderState.put(cacheKey, output.ProviderStateJSON, now)

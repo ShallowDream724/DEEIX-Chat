@@ -1,5 +1,6 @@
 "use client";
 
+import { isAssistantTextEvent } from "@deeix/core/chat/reply-process";
 import { currentEditValue } from "@/shared/lib/conversation-edit-conflict";
 import { MessageEditConflict } from "@/features/chat/components/message/message-edit-conflict";
 import { Check, ChevronDown, CircleAlert, Film, GalleryHorizontalEnd, Hash } from "lucide-react";
@@ -327,9 +328,10 @@ export function ChatMessageBot({
           event.phase === "tools" ||
           event.phase === "upstream_think" ||
           event.eventType === "tool" ||
-          event.eventType === "think",
+          event.eventType === "think" ||
+          (!messageStreaming && isAssistantTextEvent(event)),
       ),
-    [traceEvents],
+    [messageStreaming, traceEvents],
   );
   const hasTraceEvents = postProcessEvents.length > 0;
   const hasTraceBlocks = hasTraceEvents || Boolean(upstreamThink) || Boolean(toolTrace);
@@ -438,6 +440,7 @@ export function ChatMessageBot({
         autoCollapseReady={hasStreamdownContent || Boolean(item.inlineAlert)}
         autoExpandThinking={autoExpandThinking}
         autoExpandToolCalls={autoExpandToolCalls}
+        markdownRender={markdownRender}
         runID={item.runID}
         allowFullToolResults={allowFullToolResults && !messageStreaming}
         detailPending={traceDetailPending}

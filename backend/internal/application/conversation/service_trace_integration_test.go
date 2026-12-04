@@ -3,6 +3,7 @@ package conversation
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/models"
 	persistenceconversation "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/postgres/conversation"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/repository"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -244,6 +246,98 @@ func TestToolTraceRoundsSurviveReload(t *testing.T) {
 	}
 	if toolEvents[0].RoundID == toolEvents[1].RoundID {
 		t.Fatalf("expected distinct persisted round identities, got %#v", toolEvents)
+	}
+}
+
+func TestToolPreamblesKeepTheirOrderInCompletionAndHistory(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:trace_tool_preambles?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&models.ChatRunEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	service := &Service{
+		cfg:  config.NewRuntime(config.Config{ProcessTraceEnabled: true}),
+		repo: persistenceconversation.NewRepo(db),
+	}
+	assistant := model.Message{
+		ID: 43, ConversationID: 17, UserID: 9, RunID: "run_tool_preamble_reload",
+		Role: "assistant", Status: "success", Content: "最终答复",
+	}
+	recorder := newMessageTraceRecorder(service, t.Context(), &assistant, nil)
+	ledger := newToolExecutionLedger()
+	ledger.store("search", "{}", toolExecutionRecord{
+		row:    model.ToolCall{ToolName: "search", OutputJSON: `{"matches":[]}`, Status: "success"},
+		result: llm.ToolResult{ToolName: "search", OutputJSON: `{"matches":[]}`, Status: "success"},
+	})
+	preambles := []string{"我先查找资料。\n\n" + strings.Repeat("一", 100), "**接着**核对来源。"}
+	for i, preamble := range preambles {
+		callID := []string{"call_1", "call_2"}[i]
+		result := service.executeAssistantToolCalls(t.Context(), executeAssistantToolCallsInput{
+			UserID: assistant.UserID, ConversationID: assistant.ConversationID, MessageID: assistant.ID, RunID: assistant.RunID,
+			ToolCalls:   []llm.ToolCall{{ToolCallID: callID, ToolType: "function", ToolName: "search", ArgumentsJSON: "{}"}},
+			MCPBindings: map[string]mcpToolCallBinding{"search": {}},
+			Ledger:      ledger, TraceRecorder: recorder, AssistantPreamble: preamble,
+		})
+		if result.FatalErr != nil || len(result.ToolResults) != 1 {
+			t.Fatalf("round %d did not produce a tool result: %#v", i, result)
+		}
+	}
+	recorder.complete()
+	for _, event := range recorder.snapshot().Events {
+		if event.EventType == messageTraceTypeAssistantText {
+			t.Fatalf("preamble was published before successful completion: %q", event.ContentMarkdown)
+		}
+	}
+	if got, want := recorder.toolPreambleText(), strings.Join(preambles, "\n\n"); got != want {
+		t.Fatalf("moderation text = %q, want %q", got, want)
+	}
+	recorder.publishToolPreambles(&assistant)
+
+	assertOrder := func(trace *model.MessageProcessTrace, firstText string) {
+		t.Helper()
+		if trace == nil || len(trace.Events) != 4 {
+			t.Fatalf("expected a preamble before each of two tool events, got %#v", trace)
+		}
+		for i, text := range []string{firstText, preambles[1]} {
+			preamble, tool := trace.Events[2*i], trace.Events[2*i+1]
+			if preamble.EventType != messageTraceTypeAssistantText || preamble.ContentMarkdown != text ||
+				tool.EventType != messageTraceStageTool || tool.Seq != preamble.Seq+1 {
+				t.Fatalf("round %d out of order: %#v", i, trace.Events)
+			}
+		}
+	}
+	assertOrder(assistant.ProcessTrace, preambles[0])
+	for _, event := range recorder.liveSnapshot().Events {
+		if event.EventType == messageTraceTypeAssistantText {
+			t.Fatalf("a post-generation processing update would duplicate streamed preamble %q", event.ContentMarkdown)
+		}
+	}
+	if assistant.Content != "最终答复" {
+		t.Fatalf("preamble leaked into final reply: %q", assistant.Content)
+	}
+	reloaded := []model.Message{{ID: assistant.ID, Role: "assistant", Status: "success"}}
+	if err := service.hydrateMessageProcessTraces(t.Context(), reloaded); err != nil {
+		t.Fatal(err)
+	}
+	assertOrder(reloaded[0].ProcessTrace, preambles[0])
+	SummarizeMessageProcessTraces(reloaded)
+	assertOrder(reloaded[0].ProcessTrace, truncateTraceRunes(preambles[0], traceSummaryThinkRunes))
+}
+
+func TestToolPreamblesAreNotPublishedForBlockedOrInterruptedReplies(t *testing.T) {
+	for _, status := range []string{"blocked", "interrupted", "error"} {
+		t.Run(status, func(t *testing.T) {
+			service := &Service{cfg: config.NewRuntime(config.Config{ProcessTraceEnabled: true})}
+			assistant := model.Message{Role: "assistant", Status: status}
+			recorder := newEphemeralMessageTraceRecorder(service, t.Context(), &assistant, nil)
+			recorder.stageToolPreamble("Streamed text awaiting moderation")
+			recorder.publishToolPreambles(&assistant)
+			if assistant.ProcessTrace != nil || recorder.snapshot() != nil {
+				t.Fatal("published a preamble for a reply that did not finish successfully")
+			}
+		})
 	}
 }
 

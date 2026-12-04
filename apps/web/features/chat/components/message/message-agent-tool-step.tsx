@@ -284,6 +284,7 @@ function toolSearchSummary(output: unknown, sites: number, sources: number, labe
 
 export type ToolChainStep = {
   key: string;
+  traceSeq?: number;
   label: string;
   detail: string;
   failed: boolean;
@@ -375,7 +376,7 @@ function dedupeToolChainSteps(steps: ToolChainStep[]): ToolChainStep[] {
     const nextRank = toolTraceStatusRank(step.toolStatus);
     const currentRank = toolTraceStatusRank(current.toolStatus);
     if (nextRank > currentRank || (nextRank === currentRank && step.detail.length >= current.detail.length)) {
-      result[existingIndex] = { ...step, key: current.key };
+      result[existingIndex] = { ...step, key: current.key, traceSeq: current.traceSeq ?? step.traceSeq };
     }
   }
   return result;
@@ -404,6 +405,7 @@ export function buildToolChainSteps(events: TraceDisplayEvent[], labels: Process
       return [
         {
           key: toolTraceFallbackKey(event),
+          traceSeq: event.seq,
           label: labels.tool.names.generic,
           detail: event.contentMarkdown?.trim() || event.summary?.trim() || event.title?.trim() || "",
           failed: isToolTraceStatusFailed(event.status),
@@ -419,6 +421,7 @@ export function buildToolChainSteps(events: TraceDisplayEvent[], labels: Process
       const { detail, failed } = toolTraceCallDetail(call, labels);
       return {
         key: toolTraceCallKey(call),
+        traceSeq: event.seq,
         label,
         detail,
         failed,

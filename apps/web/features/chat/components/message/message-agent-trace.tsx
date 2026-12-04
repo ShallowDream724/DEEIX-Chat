@@ -35,7 +35,11 @@ import {
   formatDurationMS,
   timelineDurationMS,
 } from "@/features/chat/model/duration";
-import type { TraceDisplayEvent } from "@/features/chat/model/message-process-trace";
+import {
+  insertAssistantTraceText,
+  type AssistantTraceText,
+  type TraceDisplayEvent,
+} from "@/features/chat/model/message-process-trace";
 
 function traceEventToBlock(event: ChatTraceEvent): ChatTraceBlock {
   return {
@@ -259,9 +263,11 @@ function thinkEventDurationMS(thinkEvents: TraceDisplayEvent[]): number | undefi
   return timelineDurationMS(thinkEvents.map(({ event }) => event));
 }
 
-type TraceTimelineItem =
+type TraceTimelineStep =
   | { kind: "think"; key: string; block: ChatTraceBlock; streaming: boolean; durationMS?: number }
   | { kind: "tool"; key: string; step: ToolChainStep };
+
+type TraceTimelineItem = (TraceTimelineStep & { seq: number }) | AssistantTraceText;
 
 function TraceThinkRow({
   block,
@@ -313,6 +319,7 @@ function AgentTraceTimeline({
   labels,
   autoExpandThinking,
   autoExpandToolCalls,
+  markdownRender,
   messageStreaming,
   runID,
   allowFullToolResults,
@@ -321,6 +328,7 @@ function AgentTraceTimeline({
   labels: ProcessTraceLabels;
   autoExpandThinking: boolean;
   autoExpandToolCalls: boolean;
+  markdownRender: boolean;
   messageStreaming: boolean;
   runID?: string;
   allowFullToolResults: boolean;
@@ -339,7 +347,7 @@ function AgentTraceTimeline({
               autoExpand={autoExpandThinking}
               labels={labels}
             />
-          ) : (
+          ) : item.kind === "tool" ? (
             <AgentToolStepRow
               key={item.key}
               step={item.step}
@@ -349,6 +357,18 @@ function AgentTraceTimeline({
               runID={runID}
               allowFullResult={allowFullToolResults}
             />
+          ) : (
+            <li
+              key={item.key}
+              className="min-w-0 pb-2 pl-[calc(0.875rem+0.75rem)] text-[15px] leading-8 text-foreground [overflow-wrap:anywhere] max-sm:pl-[calc(0.875rem+0.5rem)]"
+              style={{ fontFamily: "var(--font-chat)", fontWeight: "var(--font-chat-weight)" }}
+            >
+              {markdownRender ? (
+                <StreamdownRender content={item.content} />
+              ) : (
+                <p className="whitespace-pre-wrap">{item.content}</p>
+              )}
+            </li>
           ),
         )}
       </ol>
@@ -400,6 +420,7 @@ export function MessageAgentTrace({
   autoCollapseReady,
   autoExpandThinking = true,
   autoExpandToolCalls = true,
+  markdownRender = true,
   runID,
   allowFullToolResults = false,
   detailPending = false,
@@ -413,6 +434,7 @@ export function MessageAgentTrace({
   autoCollapseReady: boolean;
   autoExpandThinking?: boolean;
   autoExpandToolCalls?: boolean;
+  markdownRender?: boolean;
   runID?: string;
   allowFullToolResults?: boolean;
   /** The events are a summary: the header can be built from them, the expanded steps need the full trace. */
@@ -430,8 +452,8 @@ export function MessageAgentTrace({
     () => groups.map((group) => buildToolGroupSteps(group.toolEvents, group.toolBlock, labels)),
     [groups, labels],
   );
-  const items = React.useMemo<TraceTimelineItem[]>(() => {
-    const list: TraceTimelineItem[] = [];
+  const items = React.useMemo(() => {
+    const list: Array<TraceTimelineStep & { seq: number }> = [];
     const toolKeyOccurrences = new Map<string, number>();
     groups.forEach((group, index) => {
       const thinkBlock = mergeThinkTraceBlock(group.thinkEvents, group.thinkBlock);
@@ -442,6 +464,7 @@ export function MessageAgentTrace({
         list.push({
           kind: "think",
           key: `${group.key}:think`,
+          seq: group.thinkEvents[0]?.event.seq ?? group.seq,
           block: thinkBlock,
           streaming,
           durationMS: streaming
@@ -452,14 +475,19 @@ export function MessageAgentTrace({
       groupToolSteps[index].forEach((step) => {
         const occurrence = toolKeyOccurrences.get(step.key) || 0;
         toolKeyOccurrences.set(step.key, occurrence + 1);
-        list.push({ kind: "tool", key: `tool:${step.key}:${occurrence}`, step });
+        list.push({
+          kind: "tool",
+          key: `tool:${step.key}:${occurrence}`,
+          seq: step.traceSeq ?? group.toolEvents.at(-1)?.event.seq ?? Number.MAX_SAFE_INTEGER,
+          step,
+        });
       });
     });
-    return list;
-  }, [groupToolSteps, groups, messageStreaming]);
+    return insertAssistantTraceText(list, traceEvents, messageStreaming);
+  }, [groupToolSteps, groups, messageStreaming, traceEvents]);
 
   const hasActiveStep = items.some((item) =>
-    item.kind === "think" ? item.streaming : isToolChainStepActive(item.step),
+    item.kind === "think" ? item.streaming : item.kind === "tool" && isToolChainStepActive(item.step),
   );
   const traceRunActive = messageStreaming && (hasActiveStep || !autoCollapseReady);
   const { open, onOpenChange } = useAutoExpandDisclosure({
@@ -546,6 +574,7 @@ export function MessageAgentTrace({
                 labels={labels}
                 autoExpandThinking={autoExpandThinking}
                 autoExpandToolCalls={autoExpandToolCalls}
+                markdownRender={markdownRender}
                 messageStreaming={messageStreaming}
                 runID={runID}
                 allowFullToolResults={allowFullToolResults}

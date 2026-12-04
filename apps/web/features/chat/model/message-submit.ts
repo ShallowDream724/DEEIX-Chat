@@ -201,5 +201,6 @@ export function toPendingProcessTrace(trace: MessageProcessTraceDTO | undefined)
       updatedAt: event.updatedAt,
       payloadJson: event.payloadJSON,
     })),
+    detailOmitted: trace.detailOmitted || undefined,
   };
 }

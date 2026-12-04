@@ -22,6 +22,7 @@ type executeAssistantToolCallsInput struct {
 	RunID             string
 	ToolCalls         []llm.ToolCall
 	ToolCallLimit     int
+	AssistantPreamble string
 	TraceRecorder     *messageTraceRecorder
 	ToolNameMap       map[string]string
 	MCPBindings       map[string]mcpToolCallBinding
@@ -71,6 +72,7 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 	executedToolCalls := append([]llm.ToolCall(nil), toolCalls...)
 	if input.TraceRecorder != nil {
 		if input.TraceRecorder.enabled() {
+			input.TraceRecorder.stageToolPreamble(input.AssistantPreamble)
 			summary, markdown, payload := buildBoundToolTrace(buildRequestedToolCallRows(toolCalls, input.ToolNameMap, input.RunID), toolCalls, input.MCPBindings)
 			input.TraceRecorder.syncToolSection(summary, markdown, payload, messageTraceStatusStreaming)
 		} else {

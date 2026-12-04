@@ -1038,6 +1038,7 @@ func (s *Service) sendMessageInternal(
 			RunID:             runID,
 			ToolCalls:         pendingToolCalls,
 			ToolCallLimit:     remainingToolCalls,
+			AssistantPreamble: assistantToolMessage.Content,
 			TraceRecorder:     traceRecorder,
 			ToolNameMap:       toolRuntime.nameMap,
 			MCPBindings:       toolRuntime.mcpBindings,
@@ -1381,12 +1382,13 @@ func (s *Service) sendMessageInternal(
 		s.completeModerationAfterSuccess(ctx, completeModerationAfterSuccessInput{
 			Coordinator:      moderationCoord,
 			Result:           result,
-			OutputText:       moderationOutputText(assistantText, assistantReasoningContent, traceRecorder.upstreamThinkContent()),
+			OutputText:       moderationOutputText(assistantText, assistantReasoningContent, traceRecorder.upstreamThinkContent(), traceRecorder.toolPreambleText()),
 			OutputImages:     outputImages,
 			EmbedInput:       input,
 			ReuseUserMessage: reuseUserMessage,
 		})
 	}
+	traceRecorder.publishToolPreambles(&result.AssistantMessage)
 	return result, nil
 }
 

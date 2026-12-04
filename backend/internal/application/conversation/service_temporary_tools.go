@@ -226,6 +226,7 @@ func (s *Service) runTemporaryGeneration(ctx context.Context, input temporaryGen
 			RunID:             request.ClientRunID,
 			ToolCalls:         pending,
 			ToolCallLimit:     remainingToolCalls,
+			AssistantPreamble: syncUpstreamOutputThinking(nil, output),
 			TraceRecorder:     traceRecorder,
 			ToolNameMap:       toolRuntime.nameMap,
 			MCPBindings:       toolRuntime.mcpBindings,

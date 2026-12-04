@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -108,6 +109,7 @@ type messageTraceRecorder struct {
 	nextRoundSeq    int
 	eventCounters   map[string]int
 	events          []model.MessageTraceEvent
+	toolPreambles   []*messageTraceDraft
 	toolRoundClosed bool
 
 	upstreamThinkLastLiveFlush  time.Time
@@ -1146,7 +1148,7 @@ func (r *messageTraceRecorder) resetUpstreamThinkLiveBuffer() {
 }
 
 func (r *messageTraceRecorder) persistMessageTraceRow(ctx context.Context, draft *messageTraceDraft, payloadJSON string) {
-	if r == nil || r.ephemeral || r.service == nil || r.service.repo == nil || r.assistant == nil || draft == nil {
+	if r == nil || r.ephemeral || r.service == nil || r.service.repo == nil || r.assistant == nil || draft == nil || draft.traceType == messageTraceTypeAssistantText {
 		return
 	}
 	item := &model.MessageTrace{
@@ -1297,6 +1299,11 @@ func (r *messageTraceRecorder) liveSnapshot() *model.MessageProcessTrace {
 	if trace.UpstreamThink != nil {
 		trace.UpstreamThink.ContentMarkdown = ""
 	}
+	// 同步上下文压缩可能在生成完成后的响应前继续推送轨迹。
+	// 工具前文字已随正文增量发送，保留到最终响应中再补回。
+	trace.Events = slices.DeleteFunc(trace.Events, func(event model.MessageTraceEvent) bool {
+		return event.EventType == messageTraceTypeAssistantText
+	})
 	for idx := range trace.Events {
 		if trace.Events[idx].Phase == messageTraceTypeUpstreamThink {
 			trace.Events[idx].ContentMarkdown = ""

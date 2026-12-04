@@ -1,3 +1,4 @@
+import { isAssistantTextEvent } from "@deeix/core/chat/reply-process";
 import type { ProcessTraceLabels } from "@/features/chat/hooks/use-chat-trace-labels";
 import type { ChatPromptTrace, ChatTraceEvent, RAGCitation } from "@/features/chat/types/messages";
 import {
@@ -64,6 +65,31 @@ export type TraceDisplayEvent = {
   event: ChatTraceEvent;
   kind: "think" | "tool";
 };
+
+export type AssistantTraceText = {
+  kind: "assistant_text";
+  key: string;
+  seq: number;
+  content: string;
+};
+
+export function insertAssistantTraceText<T extends { seq: number }>(
+  items: T[],
+  events: ChatTraceEvent[],
+  streaming: boolean,
+): Array<T | AssistantTraceText> {
+  // Live deltas already render the visible text in the message body.
+  if (streaming) return items;
+  const textItems = events
+    .filter((event) => isAssistantTextEvent(event) && event.contentMarkdown.trim())
+    .map<AssistantTraceText>((event) => ({
+      kind: "assistant_text",
+      key: `assistant-text:${event.eventID || event.seq}`,
+      seq: event.seq,
+      content: event.contentMarkdown,
+    }));
+  return textItems.length ? [...items, ...textItems].sort((left, right) => left.seq - right.seq) : items;
+}
 
 // Citation consumers treat every field as optional, so missing or mistyped fields
 // fall back to the same empty values they already tolerate.
