@@ -114,6 +114,7 @@ type UpstreamsTableProps = {
   items: AdminLLMUpstreamView[];
   loading: boolean;
   circuitBreakerEnabled: boolean;
+  selectionMode: boolean;
   selected: Set<number>;
   togglingStatusIDs: Set<number>;
   onSelectAll: (checked: boolean) => void;
@@ -137,6 +138,7 @@ export function UpstreamsTable({
   items,
   loading,
   circuitBreakerEnabled,
+  selectionMode,
   selected,
   togglingStatusIDs,
   onSelectAll,
@@ -167,16 +169,18 @@ export function UpstreamsTable({
     >
       <TableHeader>
         <TableRow className="hover:bg-transparent">
-          <TableHead className="w-[44px] py-1.5 text-center" stickyStart>
-            <div className="flex h-7 items-center justify-center">
-              <Checkbox
-                checked={allSelected ? true : someSelected ? "indeterminate" : false}
-                onCheckedChange={(checked) => onSelectAll(checked === true)}
-                aria-label={t("table.selectAll")}
-              />
-            </div>
-          </TableHead>
-          <TableHead className="left-[44px]" stickyStart>{t("table.name")}</TableHead>
+          {selectionMode ? (
+            <TableHead className="w-[44px] py-1.5 text-center" stickyStart>
+              <div className="flex h-7 items-center justify-center">
+                <Checkbox
+                  checked={allSelected ? true : someSelected ? "indeterminate" : false}
+                  onCheckedChange={(checked) => onSelectAll(checked === true)}
+                  aria-label={t("table.selectAll")}
+                />
+              </div>
+            </TableHead>
+          ) : null}
+          <TableHead className={selectionMode ? "left-[44px]" : undefined} stickyStart>{t("table.name")}</TableHead>
           <TableHead>{t("table.url")}</TableHead>
           <TableHead>{t("table.compatibilityProtocol")}</TableHead>
           <TableHead className="text-center">{t("fields.status")}</TableHead>
@@ -188,14 +192,14 @@ export function UpstreamsTable({
       </TableHeader>
       <TableBody>
         {initialLoading ? (
-          <TableLoadingRow colSpan={9} />
+          <TableLoadingRow colSpan={selectionMode ? 9 : 8} />
         ) : null}
 
         {items.length === 0 && !loading ? (
-          <TableEmptyRow colSpan={9}>{t("table.empty")}</TableEmptyRow>
+          <TableEmptyRow colSpan={selectionMode ? 9 : 8}>{t("table.empty")}</TableEmptyRow>
         ) : showRows ? (
           <>
-            <VirtualTablePaddingRow colSpan={9} height={virtualRows.paddingTop} />
+            <VirtualTablePaddingRow colSpan={selectionMode ? 9 : 8} height={virtualRows.paddingTop} />
             {virtualRows.rows.map(({ item }) => {
               const protocolDefaults = parseProtocolDefaults(item.protocolDefaultsJSON);
 
@@ -204,19 +208,21 @@ export function UpstreamsTable({
                   key={item.id}
                   selected={selected.has(item.id)}
                 >
-                <TableCell className="w-[44px] py-1.5 whitespace-nowrap text-center" stickyStart>
-                  <div className="flex h-7 items-center justify-center">
-                    <Checkbox
-                      checked={selected.has(item.id)}
-                      onCheckedChange={(checked) =>
-                        onSelectOne(item.id, checked === true)
-                      }
-                      aria-label={t("table.selectRow", { name: item.name })}
-                    />
-                  </div>
-                </TableCell>
+                {selectionMode ? (
+                  <TableCell className="w-[44px] py-1.5 whitespace-nowrap text-center" stickyStart>
+                    <div className="flex h-7 items-center justify-center">
+                      <Checkbox
+                        checked={selected.has(item.id)}
+                        onCheckedChange={(checked) =>
+                          onSelectOne(item.id, checked === true)
+                        }
+                        aria-label={t("table.selectRow", { name: item.name })}
+                      />
+                    </div>
+                  </TableCell>
+                ) : null}
 
-                <TableCell className="left-[44px]" stickyStart>
+                <TableCell className={selectionMode ? "left-[44px]" : undefined} stickyStart>
                   <button
                     type="button"
                     className="block max-w-[18rem] cursor-pointer truncate whitespace-nowrap rounded-sm text-left font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/35"
@@ -376,7 +382,7 @@ export function UpstreamsTable({
                 </TableRow>
               );
             })}
-            <VirtualTablePaddingRow colSpan={9} height={virtualRows.paddingBottom} />
+            <VirtualTablePaddingRow colSpan={selectionMode ? 9 : 8} height={virtualRows.paddingBottom} />
           </>
         ) : null}
       </TableBody>

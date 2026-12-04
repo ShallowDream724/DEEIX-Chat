@@ -14,7 +14,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-import { TablePagination, TableToolbar } from "@/components/ui/table-tools";
+import { TablePagination, TableToolbar, useTableBatchMode } from "@/components/ui/table-tools";
 import { AdminBulkConfirmDialog } from "@/features/admin/components/shared/bulk-confirm-dialog";
 import { useAdminCircuitBreaker } from "@/features/admin/hooks/use-admin-circuit-breaker";
 import {
@@ -75,6 +75,7 @@ function BulkActionControlRow({
 export function AdminUpstreamsPage() {
   const t = useTranslations("adminUpstreams");
   const upstreams = useAdminUpstreams();
+  const batchMode = useTableBatchMode(() => upstreams.handleSelectAll(false));
   const circuitBreaker = useAdminCircuitBreaker();
   const [syncOnOpenUpstreamID, setSyncOnOpenUpstreamID] = React.useState<number | null>(null);
   const [statusConfirmOpen, setStatusConfirmOpen] = React.useState(false);
@@ -137,63 +138,65 @@ export function AdminUpstreamsPage() {
           },
           options: UPSTREAM_SORT_OPTIONS.map((o) => ({ label: t(o.labelKey), value: o.value })),
         }}
-        selectedCount={upstreams.selected.size}
-        bulkContent={
-          <div className="space-y-1">
-            <BulkActionControlRow
-              icon={<ToggleLeft className="size-3 stroke-1" />}
-              label={t("actions.apply")}
-              onApply={() => setStatusConfirmOpen(true)}
-              disabled={upstreams.loading || upstreams.batchApplying || upstreams.selected.size === 0 || !upstreams.batchStatus}
-            >
-              <Select
-                value={upstreams.batchStatus || undefined}
-                onValueChange={(value) => {
-                  if (isAdminLLMStatus(value)) upstreams.setBatchStatus(value);
-                }}
-                disabled={upstreams.loading || upstreams.batchApplying || upstreams.selected.size === 0}
-              >
-                <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
-                  <SelectValue placeholder={t("fields.status")} />
-                </SelectTrigger>
-                <SelectContent position="popper" align="start" className="z-[100]">
-                  {(["active", "inactive"] as const).map((status) => (
-                    <SelectItem key={status} value={status} className="text-[11px]">
-                      {t(`status.${status}`)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </BulkActionControlRow>
-          </div>
-        }
-        bulkActions={[
-          {
-            key: "delete-upstreams",
-            label: t("actions.bulkDelete"),
-            icon: <Trash2 className="size-3.5 stroke-1" />,
-            onClick: upstreams.handleRequestBulkDelete,
-          },
-        ]}
         loading={upstreams.loading}
-        onRefresh={() => void upstreams.load()}
-      >
-        <Button
-          type="button"
-          size="sm"
-          className="h-7 gap-1 text-xs"
-          onClick={upstreams.handleOpenCreate}
-          disabled={upstreams.loading}
-        >
-          <Plus className="size-3.5 stroke-1" />
-          {t("actions.create")}
-        </Button>
-      </TableToolbar>
+        actions={{
+          primary: {
+            key: "create",
+            label: t("actions.create"),
+            icon: <Plus />,
+            onClick: upstreams.handleOpenCreate,
+            disabled: upstreams.loading,
+          },
+          refresh: { onClick: () => void upstreams.load() },
+          batch: {
+            ...batchMode,
+            count: upstreams.selected.size,
+            disabled: upstreams.loading || upstreams.batchApplying,
+            content: (<div className="space-y-1">
+                <BulkActionControlRow
+                  icon={<ToggleLeft className="size-3 stroke-1" />}
+                  label={t("actions.apply")}
+                  onApply={() => setStatusConfirmOpen(true)}
+                  disabled={upstreams.loading || upstreams.batchApplying || upstreams.selected.size === 0 || !upstreams.batchStatus}
+                >
+                  <Select
+                    value={upstreams.batchStatus || undefined}
+                    onValueChange={(value) => {
+                      if (isAdminLLMStatus(value)) upstreams.setBatchStatus(value);
+                    }}
+                    disabled={upstreams.loading || upstreams.batchApplying || upstreams.selected.size === 0}
+                  >
+                    <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
+                      <SelectValue placeholder={t("fields.status")} />
+                    </SelectTrigger>
+                    <SelectContent position="popper" align="start" className="z-[100]">
+                      {(["active", "inactive"] as const).map((status) => (
+                        <SelectItem key={status} value={status} className="text-[11px]">
+                          {t(`status.${status}`)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </BulkActionControlRow>
+              </div>
+            ),
+            commands: [
+              {
+                key: "delete-upstreams",
+                label: t("actions.bulkDelete"),
+                icon: <Trash2 className="size-3.5 stroke-1" />,
+                onClick: upstreams.handleRequestBulkDelete,
+              },
+            ],
+          },
+        }}
+      />
 
       <UpstreamsTable
         items={upstreams.pagedItems}
         loading={upstreams.loading}
         circuitBreakerEnabled={circuitBreaker.enabled}
+        selectionMode={batchMode.active}
         selected={upstreams.selected}
         togglingStatusIDs={upstreams.togglingStatusIDs}
         onSelectAll={upstreams.handleSelectAll}

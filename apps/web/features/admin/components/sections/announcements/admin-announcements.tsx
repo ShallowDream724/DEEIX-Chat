@@ -343,21 +343,17 @@ export function AdminAnnouncementsPage() {
             },
           ]}
           loading={loading || saving}
-          onRefresh={load}
-        >
-          <Button
-            type="button"
-            size="sm"
-            className="size-8 px-0 sm:h-7 sm:w-auto sm:px-3"
-            onClick={openCreate}
-            disabled={loading || saving}
-            aria-label={t("create")}
-            title={t("create")}
-          >
-            <Plus className="size-3.5 stroke-1" />
-            <span className="hidden sm:inline">{t("create")}</span>
-          </Button>
-        </TableToolbar>
+          actions={{
+            primary: {
+              key: "create",
+              label: t("create"),
+              icon: <Plus />,
+              onClick: openCreate,
+              disabled: loading || saving,
+            },
+            refresh: { onClick: load },
+          }}
+        />
 
         <Table
           viewportRef={virtualRows.viewportRef}

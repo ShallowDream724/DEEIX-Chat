@@ -1,13 +1,12 @@
 "use client";
 
 import * as React from "react";
-import { Download, Ellipsis, Info, Pencil, RefreshCw, Upload } from "lucide-react";
+import { Download, Info, Pencil, RefreshCw, Upload } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogHeightTransition, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableEmptyRow, TableHead, TableHeader, TableLoadingRow, TableRow } from "@/components/ui/table";
@@ -347,9 +346,15 @@ export function BillingPricesSection({ models, pricingItems, setPricingItems, lo
   return (
     <section className="space-y-6 px-1">
       <div className="space-y-3">
+        <input
+          ref={importPricingInputRef}
+          type="file"
+          accept="application/json,.json"
+          className="hidden"
+          onChange={(event) => void importModelPricingFile(event)}
+        />
         <TableToolbar
           heading={t("modelPricing.title")}
-          className="md:gap-y-6"
           query={query}
           onQueryChange={setQuery}
           queryPlaceholder={t("modelPricing.searchPlaceholder")}
@@ -401,67 +406,32 @@ export function BillingPricesSection({ models, pricingItems, setPricingItems, lo
             },
           ]}
           loading={loading}
-          onRefresh={() => void loadModelPricing()}
-          refreshDisabled={loading || saving || modelPricingRefreshing}
-          refreshLoading={modelPricingRefreshing}
-        >
-          <input
-            ref={importPricingInputRef}
-            type="file"
-            accept="application/json,.json"
-            className="hidden"
-            onChange={(event) => void importModelPricingFile(event)}
-          />
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            className="hidden size-8 text-muted-foreground shadow-none hover:bg-muted hover:text-foreground md:inline-flex"
-            disabled={loading || saving}
-            onClick={exportModelPricing}
-            aria-label={t("actions.exportPricing")}
-            title={t("actions.exportPricing")}
-          >
-            <Download className="size-3.5 stroke-1" />
-          </Button>
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            className="hidden size-8 text-muted-foreground shadow-none hover:bg-muted hover:text-foreground md:inline-flex"
-            disabled={loading || saving}
-            onClick={openModelPricingFilePicker}
-            aria-label={t("actions.importPricing")}
-            title={t("actions.importPricing")}
-          >
-            <Upload className="size-3.5 stroke-1" />
-          </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                className="text-muted-foreground shadow-none hover:bg-muted hover:text-foreground md:hidden"
-                disabled={loading || saving}
-                aria-label={t("actions.pricingFileActions")}
-                title={t("actions.pricingFileActions")}
-              >
-                <Ellipsis className="size-3.5 stroke-1" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="max-w-[calc(100vw-2rem)]">
-              <DropdownMenuItem className="whitespace-normal" onSelect={exportModelPricing}>
-                <Download className="size-3.5 stroke-1" />
-                {t("actions.exportPricing")}
-              </DropdownMenuItem>
-              <DropdownMenuItem className="whitespace-normal" onSelect={openModelPricingFilePicker}>
-                <Upload className="size-3.5 stroke-1" />
-                {t("actions.importPricing")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </TableToolbar>
+          actions={{
+            secondary: [
+              {
+                key: "export",
+                label: t("actions.exportPricing"),
+                icon: <Download />,
+                onClick: exportModelPricing,
+                disabled: loading || saving,
+                iconOnly: true,
+              },
+              {
+                key: "import",
+                label: t("actions.importPricing"),
+                icon: <Upload />,
+                onClick: openModelPricingFilePicker,
+                disabled: loading || saving,
+                iconOnly: true,
+              },
+            ],
+            refresh: {
+              onClick: () => void loadModelPricing(),
+              disabled: loading || saving || modelPricingRefreshing,
+              busy: modelPricingRefreshing,
+            },
+          }}
+        />
 
         <Table
           className={cn("table-fixed", MODEL_PRICING_TABLE_MIN_WIDTH_CLASS)}

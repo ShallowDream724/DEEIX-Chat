@@ -147,7 +147,9 @@ function AuditLogTable({ onOpenDetail }: { onOpenDetail: (item: AdminAuditLogDTO
           options: AUDIT_LOG_SORT_OPTIONS.map((item) => ({ label: t(item.labelKey), value: item.value })),
         }}
         loading={logs.loading}
-        onRefresh={() => void logs.loadAuditLogs(logs.page, logs.pageSize)}
+        actions={{
+          refresh: { onClick: () => void logs.loadAuditLogs(logs.page, logs.pageSize) },
+        }}
       />
 
       <Table
@@ -258,7 +260,9 @@ function AuthLogTable({ onOpenDetail }: { onOpenDetail: (item: AdminUserAuthEven
           options: SECURITY_LOG_SORT_OPTIONS.map((item) => ({ label: t(item.labelKey), value: item.value })),
         }}
         loading={logs.loading}
-        onRefresh={() => void logs.loadSecurityLogs(logs.page, logs.pageSize)}
+        actions={{
+          refresh: { onClick: () => void logs.loadSecurityLogs(logs.page, logs.pageSize) },
+        }}
       />
 
       <Table
@@ -392,7 +396,9 @@ function UsageLogTable({
           options: USAGE_LOG_SORT_OPTIONS.map((item) => ({ label: t(item.labelKey), value: item.value })),
         }}
         loading={logs.loading}
-        onRefresh={() => void logs.loadUsageLogs(logs.page, logs.pageSize)}
+        actions={{
+          refresh: { onClick: () => void logs.loadUsageLogs(logs.page, logs.pageSize) },
+        }}
       />
 
       <Table
@@ -553,7 +559,9 @@ function PaymentOrderTable({ onOpenDetail }: { onOpenDetail: (item: AdminPayment
           options: PAYMENT_ORDER_SORT_OPTIONS.map((item) => ({ label: t(item.labelKey), value: item.value })),
         }}
         loading={logs.loading}
-        onRefresh={() => void logs.loadPaymentOrders(logs.page, logs.pageSize)}
+        actions={{
+          refresh: { onClick: () => void logs.loadPaymentOrders(logs.page, logs.pageSize) },
+        }}
       />
 
       <Table
@@ -705,7 +713,9 @@ function ConversationEventTable({ onOpenDetail }: { onOpenDetail: (item: AdminCo
           options: CONVERSATION_EVENT_SORT_OPTIONS.map((item) => ({ label: t(item.labelKey), value: item.value })),
         }}
         loading={logs.loading}
-        onRefresh={() => void logs.loadConversationEvents(logs.page, logs.pageSize)}
+        actions={{
+          refresh: { onClick: () => void logs.loadConversationEvents(logs.page, logs.pageSize) },
+        }}
       />
 
       <Table

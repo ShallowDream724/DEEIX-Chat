@@ -78,11 +78,12 @@ import {
   useAdminModelsInlineSources,
 } from "@/features/admin/hooks/use-admin-models-inline-sources";
 import { isAdminLLMModelAccessScope } from "@/features/admin/model/admin-unions";
-import { ModelKindIcons } from "@/features/admin/components/shared/model-kind-icons";
+import { ModelKindLabels } from "@/features/admin/components/shared/model-kind-labels";
 import { sortProtocolsForDisplay } from "@/features/admin/utils/llm-display";
 import { cn } from "@/lib/utils";
 import { ModelIcon, resolveModelIconURL, resolveModelIdentity } from "@/entities/model";
 import { useDialogSnapshot } from "@/shared/hooks/use-dialog-snapshot";
+import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { isString, parseJSON } from "@/shared/lib/type-guards";
 import {
   ModelSourceCircuitDialog,
@@ -252,7 +253,7 @@ function resolveModelAvailability(item: AdminLLMModelDTO): ModelAvailability {
   return item.activeSourceCount > 0 ? "available" : "notEnabled";
 }
 
-function ModelAvailabilityBadge({ availability }: { availability: ModelAvailability }) {
+function ModelAvailabilityBadge({ availability, compact }: { availability: ModelAvailability; compact?: boolean }) {
   const t = useTranslations("adminModels");
   if (availability === "available") {
     return null;
@@ -263,6 +264,7 @@ function ModelAvailabilityBadge({ availability }: { availability: ModelAvailabil
       className={cn(
         "h-5 rounded-md px-1.5 py-0 text-[10px]",
         "shrink-0",
+        compact && "h-3.5 max-w-full px-1 text-[9px] leading-none",
         availability === "noSource" && "border-border/70 text-muted-foreground",
         availability === "notEnabled" && "border-border/50 text-muted-foreground/80",
       )}
@@ -353,6 +355,7 @@ type ModelsTableProps = {
   loading: boolean;
   batchApplying: boolean;
   circuitBreakerEnabled: boolean;
+  selectionMode: boolean;
   selectedModelIDs: Set<number>;
   onSelectedModelIDsChange: React.Dispatch<React.SetStateAction<Set<number>>>;
   onEdit: (item: AdminLLMModelDTO) => void;
@@ -370,6 +373,9 @@ type ModelsTableProps = {
 
 type ModelTableRowProps = {
   item: AdminLLMModelDTO;
+  selectionMode: boolean;
+  showKindColumn: boolean;
+  colSpan: number;
   circuitBreakerEnabled: boolean;
   selected: boolean;
   expanded: boolean;
@@ -400,6 +406,9 @@ function resolveModelProtocols(item: AdminLLMModelDTO): string[] {
 
 const ModelTableRow = React.memo(function ModelTableRow({
   item,
+  selectionMode,
+  showKindColumn,
+  colSpan,
   circuitBreakerEnabled,
   selected,
   expanded,
@@ -439,6 +448,7 @@ const ModelTableRow = React.memo(function ModelTableRow({
   const sourcesReveal = useSourcesReveal(sourcesLoading, expanded && !collapsing);
   const sourcesOpening = opening || sourcesReveal.sourcesOpening;
   const muted = availability !== "available";
+  const modelKindLabel = <ModelKindLabels kindsJson={item.kindsJSON} className={!showKindColumn ? "min-w-0 text-[10px] leading-3.5" : "max-w-44"} />;
 
   return (
     <React.Fragment>
@@ -449,43 +459,56 @@ const ModelTableRow = React.memo(function ModelTableRow({
         aria-expanded={expanded && !collapsing}
         onClick={() => onToggleRow(item)}
       >
-        <TableCell className="w-[44px] py-1.5 whitespace-nowrap" stickyStart>
-          <div className="flex h-7 items-center justify-center">
-            <Checkbox
-              checked={selected}
-              disabled={updatePending}
-              onClick={(event) => event.stopPropagation()}
-              onCheckedChange={(checked) => onSelectModel(item.id, checked === true)}
-              aria-label={t("table.selectModel", { name: item.platformModelName })}
-            />
-          </div>
-        </TableCell>
+        {selectionMode ? (
+          <TableCell className="w-[44px] py-1.5 whitespace-nowrap" stickyStart>
+            <div className="flex h-7 items-center justify-center">
+              <Checkbox
+                checked={selected}
+                disabled={updatePending}
+                onClick={(event) => event.stopPropagation()}
+                onCheckedChange={(checked) => onSelectModel(item.id, checked === true)}
+                aria-label={t("table.selectModel", { name: item.platformModelName })}
+              />
+            </div>
+          </TableCell>
+        ) : null}
 
-        <TableCell className="left-[44px] py-1.5" stickyStart>
+        <TableCell className={cn("py-1.5", selectionMode && "left-[44px]")} stickyStart>
           <button
             type="button"
-            className="group/name flex min-w-0 cursor-pointer items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/35"
+            className={cn(
+              "group/name flex min-w-0 cursor-pointer items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/35",
+              !showKindColumn && "max-w-[min(48vw,13rem)]",
+            )}
             onClick={(event) => {
               event.stopPropagation();
               onEdit(item);
             }}
           >
-            <ModelAvailabilityBadge availability={availability} />
+            {showKindColumn ? <ModelAvailabilityBadge availability={availability} /> : null}
             <ModelIcon iconUrl={iconURL} label={titleText} />
-            <span
-              className={cn(
-                "min-w-0 flex-1 truncate text-xs font-medium leading-5 underline-offset-4 group-hover/name:underline",
-                muted ? "text-muted-foreground" : "text-foreground",
-              )}
-            >
-              {titleText}
+            <span className="min-w-0 flex-1">
+              <span
+                className={cn(
+                  "block truncate text-xs font-medium underline-offset-4 group-hover/name:underline",
+                  showKindColumn ? "leading-5" : "leading-4",
+                  muted ? "text-muted-foreground" : "text-foreground",
+                )}
+                title={titleText}
+              >
+                {titleText}
+              </span>
+              {!showKindColumn ? (
+                <span className="flex min-w-0 items-center gap-1">
+                  {modelKindLabel}
+                  <ModelAvailabilityBadge availability={availability} compact />
+                </span>
+              ) : null}
             </span>
           </button>
         </TableCell>
 
-        <TableCell className="py-1.5">
-          <ModelKindIcons kindsJson={item.kindsJSON} />
-        </TableCell>
+        {showKindColumn ? <TableCell className="py-1.5">{modelKindLabel}</TableCell> : null}
 
         <TableCell className="py-1.5">
           <ProtocolBadges protocols={protocols} />
@@ -616,7 +639,7 @@ const ModelTableRow = React.memo(function ModelTableRow({
       {expanded && sourcesReveal.placeholderShown ? (
         <TableRow tone="muted">
           <CollapsibleTableCell
-            colSpan={10}
+            colSpan={colSpan}
             opening={opening || sourcesReveal.placeholderOpening}
             closing={collapsing || sourcesReveal.placeholderClosing}
             className="py-3 pl-16 text-xs text-muted-foreground"
@@ -634,9 +657,11 @@ const ModelTableRow = React.memo(function ModelTableRow({
                 icon: source.upstreamModelIcon,
               });
               const sourceVendorIconURL = resolveModelIconURL(sourceIdentity.vendorIcon);
+              const sourceKindLabel = <ModelKindLabels kindsJson={source.upstreamModelKindsJSON} className="max-w-44" />;
 
               return (
                 <TableRow key={source.id} tone="muted">
+                  {selectionMode ? (
                   <CollapsibleTableCell
                     opening={sourcesOpening}
                     closing={collapsing}
@@ -647,25 +672,31 @@ const ModelTableRow = React.memo(function ModelTableRow({
                       <span className="size-1.5 rounded-full bg-muted-foreground/40" />
                     </div>
                   </CollapsibleTableCell>
+                  ) : null}
                   <CollapsibleTableCell
                     opening={sourcesOpening}
                     closing={collapsing}
-                    className="left-[44px] py-1.5"
+                    className={cn("py-1.5", selectionMode && "left-[44px]")}
                     stickyStart
                   >
-                    <div className="flex min-w-0 items-baseline gap-1.5">
-                      <span className="shrink-0 text-[11px] leading-4 text-muted-foreground">{t("upstreamModel")}</span>
-                      <span
-                        className="truncate font-mono text-[11px] font-medium leading-4 text-foreground"
-                        title={resolveValue(source.upstreamModelName)}
-                      >
-                        {resolveValue(source.upstreamModelName)}
-                      </span>
+                    <div className={cn(!showKindColumn && "max-w-[min(48vw,13rem)]")}>
+                      <div className="flex min-w-0 items-baseline gap-1.5">
+                        <span className="shrink-0 text-[11px] leading-4 text-muted-foreground">{t("upstreamModel")}</span>
+                        <span
+                          className="truncate font-mono text-[11px] font-medium leading-4 text-foreground"
+                          title={resolveValue(source.upstreamModelName)}
+                        >
+                          {resolveValue(source.upstreamModelName)}
+                        </span>
+                      </div>
+                      {!showKindColumn ? sourceKindLabel : null}
                     </div>
                   </CollapsibleTableCell>
-                  <CollapsibleTableCell opening={sourcesOpening} closing={collapsing} className="py-1.5">
-                    <ModelKindIcons kindsJson={source.upstreamModelKindsJSON} />
-                  </CollapsibleTableCell>
+                  {showKindColumn ? (
+                    <CollapsibleTableCell opening={sourcesOpening} closing={collapsing} className="py-1.5">
+                      {sourceKindLabel}
+                    </CollapsibleTableCell>
+                  ) : null}
                   <CollapsibleTableCell opening={sourcesOpening} closing={collapsing} className="py-1.5">
                     <SingleProtocolText protocol={source.protocol} />
                   </CollapsibleTableCell>
@@ -799,7 +830,7 @@ const ModelTableRow = React.memo(function ModelTableRow({
           ) : (
             <TableRow tone="muted">
               <CollapsibleTableCell
-                colSpan={10}
+                colSpan={colSpan}
                 opening={sourcesOpening}
                 closing={collapsing}
                 className="py-3 pl-16 text-xs text-muted-foreground"
@@ -818,6 +849,7 @@ export function ModelsTable({
   loading,
   batchApplying,
   circuitBreakerEnabled,
+  selectionMode,
   selectedModelIDs,
   onSelectedModelIDsChange,
   onEdit,
@@ -834,6 +866,8 @@ export function ModelsTable({
 }: ModelsTableProps) {
   const t = useTranslations("adminModels");
   const commonT = useTranslations("common");
+  const showKindColumn = !useIsMobile();
+  const colSpan = 8 + Number(selectionMode) + Number(showKindColumn);
   const [expandedRows, setExpandedRows] = React.useState<Set<number>>(new Set());
   const [openingRows, setOpeningRows] = React.useState<Set<number>>(new Set());
   const [collapsingRows, setCollapsingRows] = React.useState<Set<number>>(new Set());
@@ -1005,17 +1039,19 @@ export function ModelsTable({
     >
       <TableHeader>
         <TableRow className="hover:bg-transparent">
-          <TableHead className="w-[44px] py-1.5 text-center" stickyStart>
-            <div className="flex h-7 items-center justify-center">
-              <Checkbox
-                checked={allModelsSelected ? true : someModelsSelected ? "indeterminate" : false}
-                onCheckedChange={(checked) => handleSelectAllModels(checked === true)}
-                aria-label={t("table.selectAllModels")}
-              />
-            </div>
-          </TableHead>
-          <TableHead className="left-[44px]" stickyStart>{t("platformModel")}</TableHead>
-          <TableHead className="w-[76px]">{t("table.kind")}</TableHead>
+          {selectionMode ? (
+            <TableHead className="w-[44px] py-1.5 text-center" stickyStart>
+              <div className="flex h-7 items-center justify-center">
+                <Checkbox
+                  checked={allModelsSelected ? true : someModelsSelected ? "indeterminate" : false}
+                  onCheckedChange={(checked) => handleSelectAllModels(checked === true)}
+                  aria-label={t("table.selectAllModels")}
+                />
+              </div>
+            </TableHead>
+          ) : null}
+          <TableHead className={selectionMode ? "left-[44px]" : undefined} stickyStart>{t("platformModel")}</TableHead>
+          {showKindColumn ? <TableHead className="w-[112px]">{t("table.kind")}</TableHead> : null}
           <TableHead>{t("sources.protocol")}</TableHead>
           <TableHead className="w-[120px]">{t("table.vendor")}</TableHead>
           <TableHead className="w-[96px] text-center">{t("table.sources")}</TableHead>
@@ -1028,19 +1064,22 @@ export function ModelsTable({
 
       <TableBody>
         {initialLoading ? (
-          <TableLoadingRow colSpan={10} />
+          <TableLoadingRow colSpan={colSpan} />
         ) : null}
 
         {items.length === 0 && !loading ? (
-          <TableEmptyRow colSpan={10}>{t("table.empty")}</TableEmptyRow>
+          <TableEmptyRow colSpan={colSpan}>{t("table.empty")}</TableEmptyRow>
         ) : null}
 
-        {showRows ? <VirtualTablePaddingRow colSpan={10} height={virtualRows.paddingTop} /> : null}
+        {showRows ? <VirtualTablePaddingRow colSpan={colSpan} height={virtualRows.paddingTop} /> : null}
         {showRows
           ? virtualRows.rows.map(({ item }) => (
               <ModelTableRow
                 key={item.id}
                 item={item}
+                selectionMode={selectionMode}
+                showKindColumn={showKindColumn}
+                colSpan={colSpan}
                 circuitBreakerEnabled={circuitBreakerEnabled}
                 selected={selectedModelIDs.has(item.id)}
                 expanded={expandedRows.has(item.id) || collapsingRows.has(item.id)}
@@ -1064,7 +1103,7 @@ export function ModelsTable({
               />
             ))
           : null}
-        {showRows ? <VirtualTablePaddingRow colSpan={10} height={virtualRows.paddingBottom} /> : null}
+        {showRows ? <VirtualTablePaddingRow colSpan={colSpan} height={virtualRows.paddingBottom} /> : null}
       </TableBody>
     </Table>
     <AlertDialog

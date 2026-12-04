@@ -271,7 +271,9 @@ export function ErrorLogTable() {
           },
         ]}
         loading={loading}
-        onRefresh={() => void load()}
+        actions={{
+          refresh: { onClick: () => void load() },
+        }}
       />
 
       {/* The shell clips overflow and the viewport is display:table, so the columns must fit the

@@ -2,17 +2,11 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
-import { Database, Globe, Plus, Settings, ShieldCheck, ShieldX, Trash2, Upload, UserCheck, WalletCards } from "lucide-react";
+import { Globe, Plus, Settings, ShieldCheck, ShieldX, Trash2, Upload, UserCheck, WalletCards } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -53,7 +47,7 @@ import { UserAvatarEditorDialog } from "./users-avatar-dialog";
 import { UserConfirmationDialog } from "./users-confirm-dialog";
 import { UserOpenWebUIImportDialog } from "./users-import-dialog";
 import { UserPasswordResetDialog } from "./users-password-dialog";
-import { TablePagination, TableToolbar } from "@/components/ui/table-tools";
+import { TablePagination, TableToolbar, useTableBatchMode } from "@/components/ui/table-tools";
 import { AdminBulkConfirmDialog } from "@/features/admin/components/shared/bulk-confirm-dialog";
 import { useAdminUsersPage } from "@/features/admin/hooks/use-admin-users-page";
 import { useAdminUsersOpenWebUIImport } from "@/features/admin/hooks/use-admin-users-openwebui-import";
@@ -212,6 +206,7 @@ type AccountsUsersProps = {
 
 type UserTableRowProps = {
   item: AdminUserDTO;
+  selectionMode: boolean;
   checked: boolean;
   billingMode: AdminBillingMode;
   billingDisplay: BillingDisplayOptions;
@@ -233,6 +228,7 @@ type UserTableRowProps = {
 
 const UserTableRow = React.memo(function UserTableRow({
   item,
+  selectionMode,
   checked,
   billingMode,
   billingDisplay,
@@ -261,15 +257,17 @@ const UserTableRow = React.memo(function UserTableRow({
 
   return (
     <TableRow>
-      <TableCell className="w-[44px] py-1.5 whitespace-nowrap text-center">
-        <div className="flex h-7 items-center justify-center">
-          <Checkbox
-            checked={checked}
-            onCheckedChange={(value) => onToggleSelectedUser(item.id, value === true)}
-            disabled={disabled}
-          />
-        </div>
-      </TableCell>
+      {selectionMode ? (
+        <TableCell className="w-[44px] py-1.5 whitespace-nowrap text-center">
+          <div className="flex h-7 items-center justify-center">
+            <Checkbox
+              checked={checked}
+              onCheckedChange={(value) => onToggleSelectedUser(item.id, value === true)}
+              disabled={disabled}
+            />
+          </div>
+        </TableCell>
+      ) : null}
       <TableCell className="py-1.5 whitespace-nowrap font-mono text-xs text-foreground">
         <span className="flex h-7 items-center">{item.id}</span>
       </TableCell>
@@ -499,6 +497,7 @@ export function UsersPanel({
     onRevokeSessions,
     onDeleteUser,
     handleSelectAllVisible,
+    clearSelectedUsers,
     handleToggleSelectedUser,
     onBulkApplyRole,
     onBulkApplyStatus,
@@ -518,6 +517,7 @@ export function UsersPanel({
     onSetUsers,
     onSetTotal,
   });
+  const batchMode = useTableBatchMode(clearSelectedUsers);
   const stableEditDialogTarget = useDialogSnapshot(editDialogTarget);
   const stableResetPasswordDraft = useDialogSnapshot(resetDialogTarget ? resetPasswordDraft : null) ?? "";
   const virtualRows = useVirtualTableRows(filteredItems, {
@@ -562,7 +562,7 @@ export function UsersPanel({
   }
 
   const showBalanceColumn = billingMode !== "self";
-  const baseColumnCount = 9;
+  const baseColumnCount = batchMode.active ? 9 : 8;
   const billingColumnCount = (billingMode === "period" ? 1 : 0) + (showBalanceColumn ? 1 : 0);
   const tableColSpan = baseColumnCount + billingColumnCount;
 
@@ -624,147 +624,137 @@ export function UsersPanel({
             },
             options: USER_SORT_OPTIONS.map((item) => ({ label: t(item.labelKey), value: item.value })),
           }}
-          selectedCount={selectedUserIDs.size}
-          bulkContent={
-            <div className="space-y-1">
-              <BulkActionControlRow
-                icon={<ShieldCheck className="size-3 stroke-1" />}
-                label={t("actions.apply")}
-                onApply={() => setBulkConfirmAction("role")}
-                disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0 || !batchRole}
-              >
-                <Select
-                  value={batchRole || undefined}
-                  onValueChange={(value) => {
-                    if (isAdminUserRole(value)) setBatchRole(value);
-                  }}
-                  disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0}
-                >
-                  <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
-                    <SelectValue placeholder={t("fields.role")} />
-                  </SelectTrigger>
-                  <SelectContent position="popper" align="start" className="z-[100]">
-                    {roleOptions.map((role) => (
-                      <SelectItem key={role} value={role} className="text-[11px]">
-                        {role}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </BulkActionControlRow>
-
-              <BulkActionControlRow
-                icon={<UserCheck className="size-3 stroke-1" />}
-                label={t("actions.apply")}
-                onApply={() => setBulkConfirmAction("status")}
-                disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0 || !batchStatus}
-              >
-                <Select
-                  value={batchStatus || undefined}
-                  onValueChange={(value) => {
-                    if (isAdminUserStatus(value)) setBatchStatus(value);
-                  }}
-                  disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0}
-                >
-                  <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
-                    <SelectValue placeholder={t("fields.status")} />
-                  </SelectTrigger>
-                  <SelectContent position="popper" align="start" className="z-[100]">
-                    {USER_STATUS_OPTIONS.map((status) => (
-                      <SelectItem key={status} value={status} className="text-[11px]">
-                        {resolveUserStatusLabel(status)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </BulkActionControlRow>
-
-              <BulkActionControlRow
-                icon={<Globe className="size-3 stroke-1" />}
-                label={t("actions.apply")}
-                onApply={() => setBulkConfirmAction("timezone")}
-                disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0 || !batchTimezone}
-              >
-                <TimeZoneSelect
-                  value={batchTimezone}
-                  options={timeZoneOptions}
-                  disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0}
-                  triggerClassName="h-7 min-w-0 px-2 text-[11px]"
-                  contentClassName="min-w-[260px]"
-                  onChange={setBatchTimezone}
-                />
-              </BulkActionControlRow>
-
-              {showBalanceColumn ? (
-                <BulkActionControlRow
-                  icon={<WalletCards className="size-3 stroke-1" />}
-                  label={t("actions.apply")}
-                  onApply={() => setBulkConfirmAction("balance")}
-                  disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0 || !batchBalance.trim()}
-                >
-                  <Input
-                    type="number"
-                    min="0"
-                    step="0.000001"
-                    value={batchBalance}
-                    placeholder={t("fields.balanceUSDInput")}
-                    onChange={(event) => setBatchBalance(event.target.value)}
-                    disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0}
-                    className="h-7 px-2 text-[11px]"
-                  />
-                </BulkActionControlRow>
-              ) : null}
-            </div>
-          }
-          bulkActions={[
-            {
-              key: "delete",
-              label: t("actions.delete"),
-              icon: <Trash2 className="size-3.5 stroke-1" />,
-              onClick: () => setBulkConfirmAction("delete"),
-            },
-          ]}
           loading={loading || Boolean(pendingAction) || openWebUIImportPending}
-          onRefresh={() => void refreshUsers(page)}
-          refreshDisabled={loading || Boolean(pendingAction) || openWebUIImportPending}
-          refreshLoading={pendingAction === "refresh"}
-        >
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-7 gap-1 px-2 text-xs"
-                disabled={Boolean(pendingAction) || openWebUIImportPending}
-              >
-                <Upload className="size-3.5 stroke-1" />
-                {t("importOpenWebUI.import")}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                onClick={() => {
+          actions={{
+            primary: {
+              key: "create",
+              label: t("create"),
+              icon: <Plus />,
+              onClick: () => setCreateDialogOpen(true),
+              disabled: Boolean(pendingAction) || openWebUIImportPending,
+            },
+            secondary: [
+              {
+                key: "import-openwebui",
+                label: t("importOpenWebUI.title"),
+                icon: <Upload />,
+                onClick: () => {
                   setOpenWebUIImportResult(null);
                   setOpenWebUIImportOpen(true);
-                }}
-              >
-                <Database className="size-3.5 stroke-1" />
-                OpenWebUI
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <Button
-            type="button"
-            size="sm"
-            className="h-7 gap-1 px-2 text-xs"
-            onClick={() => setCreateDialogOpen(true)}
-            disabled={Boolean(pendingAction) || openWebUIImportPending}
-          >
-            <Plus className="size-3.5 stroke-1" />
-            {t("create")}
-          </Button>
-        </TableToolbar>
+                },
+                disabled: Boolean(pendingAction) || openWebUIImportPending,
+              },
+            ],
+            refresh: {
+              onClick: () => void refreshUsers(page),
+              disabled: loading || Boolean(pendingAction) || openWebUIImportPending,
+              busy: pendingAction === "refresh",
+            },
+            batch: {
+              ...batchMode,
+              count: selectedUserIDs.size,
+              disabled: loading || Boolean(pendingAction),
+              content: (<div className="space-y-1">
+                  <BulkActionControlRow
+                    icon={<ShieldCheck className="size-3 stroke-1" />}
+                    label={t("actions.apply")}
+                    onApply={() => setBulkConfirmAction("role")}
+                    disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0 || !batchRole}
+                  >
+                    <Select
+                      value={batchRole || undefined}
+                      onValueChange={(value) => {
+                        if (isAdminUserRole(value)) setBatchRole(value);
+                      }}
+                      disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0}
+                    >
+                      <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
+                        <SelectValue placeholder={t("fields.role")} />
+                      </SelectTrigger>
+                      <SelectContent position="popper" align="start" className="z-[100]">
+                        {roleOptions.map((role) => (
+                          <SelectItem key={role} value={role} className="text-[11px]">
+                            {role}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </BulkActionControlRow>
+
+                  <BulkActionControlRow
+                    icon={<UserCheck className="size-3 stroke-1" />}
+                    label={t("actions.apply")}
+                    onApply={() => setBulkConfirmAction("status")}
+                    disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0 || !batchStatus}
+                  >
+                    <Select
+                      value={batchStatus || undefined}
+                      onValueChange={(value) => {
+                        if (isAdminUserStatus(value)) setBatchStatus(value);
+                      }}
+                      disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0}
+                    >
+                      <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
+                        <SelectValue placeholder={t("fields.status")} />
+                      </SelectTrigger>
+                      <SelectContent position="popper" align="start" className="z-[100]">
+                        {USER_STATUS_OPTIONS.map((status) => (
+                          <SelectItem key={status} value={status} className="text-[11px]">
+                            {resolveUserStatusLabel(status)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </BulkActionControlRow>
+
+                  <BulkActionControlRow
+                    icon={<Globe className="size-3 stroke-1" />}
+                    label={t("actions.apply")}
+                    onApply={() => setBulkConfirmAction("timezone")}
+                    disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0 || !batchTimezone}
+                  >
+                    <TimeZoneSelect
+                      value={batchTimezone}
+                      options={timeZoneOptions}
+                      disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0}
+                      triggerClassName="h-7 min-w-0 px-2 text-[11px]"
+                      contentClassName="min-w-[260px]"
+                      onChange={setBatchTimezone}
+                    />
+                  </BulkActionControlRow>
+
+                  {showBalanceColumn ? (
+                    <BulkActionControlRow
+                      icon={<WalletCards className="size-3 stroke-1" />}
+                      label={t("actions.apply")}
+                      onApply={() => setBulkConfirmAction("balance")}
+                      disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0 || !batchBalance.trim()}
+                    >
+                      <Input
+                        type="number"
+                        min="0"
+                        step="0.000001"
+                        value={batchBalance}
+                        placeholder={t("fields.balanceUSDInput")}
+                        onChange={(event) => setBatchBalance(event.target.value)}
+                        disabled={loading || Boolean(pendingAction) || selectedUserIDs.size === 0}
+                        className="h-7 px-2 text-[11px]"
+                      />
+                    </BulkActionControlRow>
+                  ) : null}
+                </div>
+              ),
+              commands: [
+                {
+                  key: "delete",
+                  label: t("actions.delete"),
+                  icon: <Trash2 className="size-3.5 stroke-1" />,
+                  onClick: () => setBulkConfirmAction("delete"),
+                },
+              ],
+            },
+          }}
+        />
 
         <Table
           viewportRef={virtualRows.viewportRef}
@@ -773,15 +763,17 @@ export function UsersPanel({
         >
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="w-[44px] py-1.5 text-center">
-                  <div className="flex h-7 items-center justify-center">
-                    <Checkbox
-                      checked={selectAllState}
-                      onCheckedChange={(checked) => handleSelectAllVisible(checked === true)}
-                      disabled={loading || !hasSelectableFilteredItems}
-                    />
-                  </div>
-                </TableHead>
+                {batchMode.active ? (
+                  <TableHead className="w-[44px] py-1.5 text-center">
+                    <div className="flex h-7 items-center justify-center">
+                      <Checkbox
+                        checked={selectAllState}
+                        onCheckedChange={(checked) => handleSelectAllVisible(checked === true)}
+                        disabled={loading || !hasSelectableFilteredItems}
+                      />
+                    </div>
+                  </TableHead>
+                ) : null}
                 <TableHead>ID</TableHead>
                 <TableHead>{t("fields.info")}</TableHead>
                 <TableHead>{t("fields.role")}</TableHead>
@@ -804,6 +796,7 @@ export function UsersPanel({
                     <UserTableRow
                       key={item.id}
                       item={item}
+                      selectionMode={batchMode.active}
                       checked={selectedUserIDs.has(item.id)}
                       billingMode={billingMode}
                       billingDisplay={billingDisplay}

@@ -201,7 +201,9 @@ export function RedemptionRecordTable({
           options: REDEMPTION_SORT_OPTIONS.map((item) => ({ label: t(item.labelKey), value: item.value })),
         }}
         loading={logs.loading}
-        onRefresh={() => void logs.loadRedemptions(logs.page, logs.pageSize)}
+        actions={{
+          refresh: { onClick: () => void logs.loadRedemptions(logs.page, logs.pageSize) },
+        }}
       />
 
       <Table

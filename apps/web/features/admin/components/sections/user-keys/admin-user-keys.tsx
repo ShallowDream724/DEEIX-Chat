@@ -28,7 +28,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableEmptyRow, TableHead, TableHeader, TableLoadingRow, TableRow } from "@/components/ui/table";
-import { TablePagination, TableToolbar } from "@/components/ui/table-tools";
+import { TablePagination, TableToolbar, useTableBatchMode } from "@/components/ui/table-tools";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ModelIcon, resolveModelIconURL, resolveModelProviderIcon } from "@/entities/model";
 import { type UserKeysSettingKey, useAdminUserKeysPolicy } from "@/features/admin/hooks/use-admin-user-keys-policy";
@@ -49,6 +49,7 @@ export function AdminUserKeysPage() {
   const commonT = useTranslations("common");
   const policy = useAdminUserKeysPolicy();
   const providers = useAdminUserKeysProviders();
+  const batchMode = useTableBatchMode(() => providers.selectAll(false));
   const locale = useLocale();
   const dateFormatter = React.useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }), [locale]);
 
@@ -187,46 +188,53 @@ export function AdminUserKeysPage() {
                 ],
               },
             ]}
-            selectedCount={selectedIDs.length}
-            bulkActions={[
-              {
-                key: "suspend",
-                label: t("actions.suspend"),
-                icon: <Ban className="size-3.5 stroke-1" />,
-                onClick: () => providers.setConfirm({ kind: "suspend", ids: selectedIDs, label: t("list.selectedCount", { count: selectedIDs.length }) }),
-                disabled: providers.acting,
-              },
-              {
-                key: "resume",
-                label: t("actions.resume"),
-                icon: <RotateCcw className="size-3.5 stroke-1" />,
-                onClick: () => void providers.resume(selectedIDs),
-                disabled: providers.acting,
-              },
-              {
-                key: "delete",
-                label: t("actions.delete"),
-                icon: <Trash2 className="size-3.5 stroke-1" />,
-                onClick: () => providers.setConfirm({ kind: "delete", ids: selectedIDs, label: t("list.selectedCount", { count: selectedIDs.length }) }),
-                disabled: providers.acting,
-              },
-            ]}
             loading={providers.loading || providers.acting}
-            onRefresh={() => void providers.reload()}
+            actions={{
+              refresh: { onClick: () => void providers.reload() },
+              batch: {
+                ...batchMode,
+                count: selectedIDs.length,
+                commands: [
+                  {
+                    key: "suspend",
+                    label: t("actions.suspend"),
+                    icon: <Ban className="size-3.5 stroke-1" />,
+                    onClick: () => providers.setConfirm({ kind: "suspend", ids: selectedIDs, label: t("list.selectedCount", { count: selectedIDs.length }) }),
+                    disabled: providers.acting,
+                  },
+                  {
+                    key: "resume",
+                    label: t("actions.resume"),
+                    icon: <RotateCcw className="size-3.5 stroke-1" />,
+                    onClick: () => void providers.resume(selectedIDs),
+                    disabled: providers.acting,
+                  },
+                  {
+                    key: "delete",
+                    label: t("actions.delete"),
+                    icon: <Trash2 className="size-3.5 stroke-1" />,
+                    onClick: () => providers.setConfirm({ kind: "delete", ids: selectedIDs, label: t("list.selectedCount", { count: selectedIDs.length }) }),
+                    disabled: providers.acting,
+                  },
+                ],
+              },
+            }}
           />
 
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="w-[44px] py-1.5 text-center" stickyStart>
-                  <div className="flex h-7 items-center justify-center">
-                    <Checkbox
-                      checked={allSelected ? true : selectedIDs.length > 0 ? "indeterminate" : false}
-                      onCheckedChange={(checked) => providers.selectAll(checked === true)}
-                      aria-label={t("list.selectAll")}
-                    />
-                  </div>
-                </TableHead>
+                {batchMode.active ? (
+                  <TableHead className="w-[44px] py-1.5 text-center" stickyStart>
+                    <div className="flex h-7 items-center justify-center">
+                      <Checkbox
+                        checked={allSelected ? true : selectedIDs.length > 0 ? "indeterminate" : false}
+                        onCheckedChange={(checked) => providers.selectAll(checked === true)}
+                        aria-label={t("list.selectAll")}
+                      />
+                    </div>
+                  </TableHead>
+                ) : null}
                 <TableHead className="left-[44px] min-w-[112px]" stickyStart>{t("list.columns.owner")}</TableHead>
                 <TableHead className="min-w-[120px]">{t("list.columns.name")}</TableHead>
                 <TableHead>{t("list.columns.baseURL")}</TableHead>
@@ -237,21 +245,23 @@ export function AdminUserKeysPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {providers.loading && providers.items.length === 0 ? <TableLoadingRow colSpan={8} /> : null}
+              {providers.loading && providers.items.length === 0 ? <TableLoadingRow colSpan={batchMode.active ? 8 : 7} /> : null}
               {!providers.loading && providers.items.length === 0 ? (
-                <TableEmptyRow colSpan={8}>{providers.query.trim() || providers.status ? t("list.searchEmpty") : t("list.empty")}</TableEmptyRow>
+                <TableEmptyRow colSpan={batchMode.active ? 8 : 7}>{providers.query.trim() || providers.status ? t("list.searchEmpty") : t("list.empty")}</TableEmptyRow>
               ) : null}
               {providers.items.map((item) => (
                 <TableRow key={item.id} tone={item.status === "active" ? undefined : "muted"}>
-                  <TableCell className="w-[44px] py-1.5 text-center" stickyStart>
-                    <div className="flex h-7 items-center justify-center">
-                      <Checkbox
-                        checked={providers.selected.has(item.id)}
-                        onCheckedChange={(checked) => providers.toggleSelected(item.id, checked === true)}
-                        aria-label={t("list.selectOne", { name: item.name })}
-                      />
-                    </div>
-                  </TableCell>
+                  {batchMode.active ? (
+                    <TableCell className="w-[44px] py-1.5 text-center" stickyStart>
+                      <div className="flex h-7 items-center justify-center">
+                        <Checkbox
+                          checked={providers.selected.has(item.id)}
+                          onCheckedChange={(checked) => providers.toggleSelected(item.id, checked === true)}
+                          aria-label={t("list.selectOne", { name: item.name })}
+                        />
+                      </div>
+                    </TableCell>
+                  ) : null}
                   <TableCell className="left-[44px] max-w-[180px] py-1.5" stickyStart>
                     <ProviderOwner item={item} />
                   </TableCell>

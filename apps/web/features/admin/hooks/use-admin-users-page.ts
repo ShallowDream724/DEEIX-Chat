@@ -135,6 +135,7 @@ type UseAdminUsersPageState = {
   onRevokeSessions: (userID: number) => Promise<void>;
   onDeleteUser: (user: AdminUserDTO) => Promise<void>;
   handleSelectAllVisible: (checked: boolean) => void;
+  clearSelectedUsers: () => void;
   handleToggleSelectedUser: (userID: number, checked: boolean) => void;
   onBulkApplyRole: () => Promise<void>;
   onBulkApplyStatus: () => Promise<void>;
@@ -1198,6 +1199,7 @@ export function useAdminUsersPage({
     onRevokeSessions,
     onDeleteUser,
     handleSelectAllVisible,
+    clearSelectedUsers: () => setSelectedUserIDs(new Set()),
     handleToggleSelectedUser,
     onBulkApplyRole,
     onBulkApplyStatus,

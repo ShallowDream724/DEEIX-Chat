@@ -21,7 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-import { TablePagination, TableToolbar } from "@/components/ui/table-tools";
+import { TablePagination, TableToolbar, useTableBatchMode } from "@/components/ui/table-tools";
 import { AdminBulkConfirmDialog } from "@/features/admin/components/shared/bulk-confirm-dialog";
 import { useAdminCircuitBreaker } from "@/features/admin/hooks/use-admin-circuit-breaker";
 import { useAdminModelsPresentation } from "@/features/admin/hooks/use-admin-models-presentation";
@@ -241,6 +241,7 @@ export function AdminModelsPage() {
   const t = useTranslations("adminModels");
   const locale = useLocale();
   const models = useAdminModels();
+  const batchMode = useTableBatchMode(() => models.setSelectedModelIDs(new Set()));
   const circuitBreaker = useAdminCircuitBreaker();
   const presentation = useAdminModelsPresentation();
   const [createOpen, setCreateOpen] = React.useState(false);
@@ -306,7 +307,6 @@ export function AdminModelsPage() {
         </div>
 
         <TableToolbar
-          className="flex-wrap [&>div]:max-w-full [&>div]:flex-wrap [&>div:first-child]:min-w-0 md:[&>div:first-child]:basis-max"
           query={models.query}
           onQueryChange={models.setQuery}
           queryPlaceholder={t("table.searchPlaceholder")}
@@ -354,194 +354,190 @@ export function AdminModelsPage() {
               value: item.value,
             })),
           }}
-          selectedCount={models.selectedModels.length}
-          bulkContent={
-            <div className="space-y-1">
-              <BulkActionControlRow
-                icon={<Tags className="size-3 stroke-1" />}
-                label={t("actions.apply")}
-                onApply={() => setBulkConfirmAction("kinds")}
-                disabled={models.loading || models.batchApplying || models.selectedModels.length === 0 || !models.batchKindsDisplay}
-              >
-                <KindsDropdown
-                  value={models.batchKindsDisplay}
-                  onChange={models.setBatchKindsDisplay}
-                  disabled={models.loading || models.batchApplying || models.selectedModels.length === 0}
-                />
-              </BulkActionControlRow>
-
-              <BulkActionControlRow
-                icon={<Layers3 className="size-3 stroke-1" />}
-                label={t("actions.apply")}
-                onApply={() => setBulkConfirmAction("displayGroup")}
-                disabled={models.loading || models.batchApplying || models.selectedModels.length === 0 || !models.batchDisplayGroupID}
-              >
-                <Select
-                  value={models.batchDisplayGroupID || undefined}
-                  onValueChange={models.setBatchDisplayGroupID}
-                  disabled={models.loading || models.batchApplying || models.selectedModels.length === 0}
-                >
-                  <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
-                    <SelectValue placeholder={t("fields.displayGroup")} />
-                  </SelectTrigger>
-                  <SelectContent position="popper" align="start" className="z-[100]" viewportClassName="max-h-[220px]">
-                    <SelectItem value="0" className="text-[11px]">
-                      {t("presentation.followVendor")}
-                    </SelectItem>
-                    {presentation.displayGroups.map((item) => (
-                      <SelectItem key={item.id} value={String(item.id)} className="text-[11px]">
-                        {item.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </BulkActionControlRow>
-
-              <BulkActionControlRow
-                icon={<Cable className="size-3 stroke-1" />}
-                label={t("actions.apply")}
-                onApply={() => setBulkConfirmAction("protocol")}
-                disabled={models.loading || models.batchApplying || models.selectedModels.length === 0 || !models.batchProtocol}
-              >
-                <Select
-                  value={models.batchProtocol || undefined}
-                  onValueChange={(value) => {
-                    if (isAdminLLMAdapter(value)) models.setBatchProtocol(value);
-                  }}
-                  disabled={models.loading || models.batchApplying || models.selectedModels.length === 0}
-                >
-                  <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
-                    <SelectValue placeholder={t("fields.protocol")} />
-                  </SelectTrigger>
-                  <SelectContent position="popper" align="start" className="z-[100]" viewportClassName="max-h-[220px]">
-                    {Object.entries(ADAPTER_LABELS).map(([value, label]) => (
-                      <SelectItem key={value} value={value} className="text-[11px]">
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </BulkActionControlRow>
-
-              <BulkActionControlRow
-                icon={<Maximize2 className="size-3 stroke-1" />}
-                label={t("actions.apply")}
-                onApply={() => setBulkConfirmAction("contextWindow")}
-                disabled={
-                  models.loading
-                  || models.batchApplying
-                  || models.selectedModels.length === 0
-                  || !isValidModelContextWindow(Number(models.batchContextWindow))
-                }
-              >
-                <ContextWindowBulkInput
-                  value={models.batchContextWindow}
-                  onChange={models.setBatchContextWindow}
-                  disabled={models.loading || models.batchApplying || models.selectedModels.length === 0}
-                />
-              </BulkActionControlRow>
-
-              <BulkActionControlRow
-                icon={<Building2 className="size-3 stroke-1" />}
-                label={t("actions.apply")}
-                onApply={() => setBulkConfirmAction("vendor")}
-                disabled={models.loading || models.batchApplying || models.selectedModels.length === 0 || !models.batchVendor}
-              >
-                <Select
-                  value={models.batchVendor || undefined}
-                  onValueChange={models.setBatchVendor}
-                  disabled={models.loading || models.batchApplying || models.selectedModels.length === 0}
-                >
-                  <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
-                    <SelectValue placeholder={t("fields.vendor")} />
-                  </SelectTrigger>
-                  <SelectContent position="popper" align="start" className="z-[100]" viewportClassName="max-h-[220px]">
-                    {presentation.vendors.map((item) => (
-                      <SelectItem key={item.key} value={item.key} className="text-[11px]">
-                        {item.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </BulkActionControlRow>
-
-              <BulkActionControlRow
-                icon={<ToggleLeft className="size-3 stroke-1" />}
-                label={t("actions.apply")}
-                onApply={() => setBulkConfirmAction("status")}
-                disabled={models.loading || models.batchApplying || models.selectedModels.length === 0 || !models.batchStatus}
-              >
-                <Select
-                  value={models.batchStatus || undefined}
-                  onValueChange={(value) => {
-                    if (isAdminLLMStatus(value)) models.setBatchStatus(value);
-                  }}
-                  disabled={models.loading || models.batchApplying || models.selectedModels.length === 0}
-                >
-                  <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
-                    <SelectValue placeholder={t("fields.status")} />
-                  </SelectTrigger>
-                  <SelectContent position="popper" align="start" className="z-[100]">
-                    {(["active", "inactive"] as const).map((status) => (
-                      <SelectItem key={status} value={status} className="text-[11px]">
-                        {t(`status.${status}`)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </BulkActionControlRow>
-            </div>
-          }
-          bulkActions={[
-            {
-              key: "delete-models",
-              label: t("actions.bulkDelete"),
-              icon: <Trash2 className="size-3.5 stroke-1" />,
-              onClick: models.handleRequestBulkDelete,
-            },
-          ]}
           loading={models.loading}
-          onRefresh={() => void models.loadModels(models.page, models.pageSize)}
-        >
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="h-7 gap-1 text-xs"
-            onClick={() => setPresentationOpen(true)}
-            disabled={presentation.loading || presentation.vendors.length === 0}
-          >
-            <Layers3 className="size-3.5 stroke-1" />
-            {t("actions.managePresentation")}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="h-7 gap-1 text-xs"
-            onClick={() => setOrderOpen(true)}
-            disabled={models.loading}
-          >
-            <ListOrdered className="size-3.5 stroke-1" />
-            {t("actions.displayOrder")}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            className="h-7 gap-1 text-xs"
-            onClick={() => setCreateOpen(true)}
-            disabled={models.loading || presentation.loading || presentation.vendors.length === 0}
-          >
-            <Plus className="size-3.5 stroke-1" />
-            {t("actions.create")}
-          </Button>
-        </TableToolbar>
+          actions={{
+            primary: {
+              key: "create",
+              label: t("actions.create"),
+              icon: <Plus />,
+              onClick: () => setCreateOpen(true),
+              disabled: models.loading || presentation.loading || presentation.vendors.length === 0,
+            },
+            secondary: [
+              {
+                key: "groups",
+                label: t("actions.managePresentation"),
+                icon: <Layers3 />,
+                onClick: () => setPresentationOpen(true),
+                disabled: presentation.loading || presentation.vendors.length === 0,
+              },
+              {
+                key: "order",
+                label: t("actions.displayOrder"),
+                icon: <ListOrdered />,
+                onClick: () => setOrderOpen(true),
+                disabled: models.loading,
+              },
+            ],
+            refresh: { onClick: () => void models.loadModels(models.page, models.pageSize) },
+            batch: {
+              ...batchMode,
+              count: models.selectedModels.length,
+              disabled: models.loading || models.batchApplying,
+              content: (<div className="space-y-1">
+                  <BulkActionControlRow
+                    icon={<Tags className="size-3 stroke-1" />}
+                    label={t("actions.apply")}
+                    onApply={() => setBulkConfirmAction("kinds")}
+                    disabled={models.loading || models.batchApplying || models.selectedModels.length === 0 || !models.batchKindsDisplay}
+                  >
+                    <KindsDropdown
+                      value={models.batchKindsDisplay}
+                      onChange={models.setBatchKindsDisplay}
+                      disabled={models.loading || models.batchApplying || models.selectedModels.length === 0}
+                    />
+                  </BulkActionControlRow>
+
+                  <BulkActionControlRow
+                    icon={<Layers3 className="size-3 stroke-1" />}
+                    label={t("actions.apply")}
+                    onApply={() => setBulkConfirmAction("displayGroup")}
+                    disabled={models.loading || models.batchApplying || models.selectedModels.length === 0 || !models.batchDisplayGroupID}
+                  >
+                    <Select
+                      value={models.batchDisplayGroupID || undefined}
+                      onValueChange={models.setBatchDisplayGroupID}
+                      disabled={models.loading || models.batchApplying || models.selectedModels.length === 0}
+                    >
+                      <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
+                        <SelectValue placeholder={t("fields.displayGroup")} />
+                      </SelectTrigger>
+                      <SelectContent position="popper" align="start" className="z-[100]" viewportClassName="max-h-[220px]">
+                        <SelectItem value="0" className="text-[11px]">
+                          {t("presentation.followVendor")}
+                        </SelectItem>
+                        {presentation.displayGroups.map((item) => (
+                          <SelectItem key={item.id} value={String(item.id)} className="text-[11px]">
+                            {item.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </BulkActionControlRow>
+
+                  <BulkActionControlRow
+                    icon={<Cable className="size-3 stroke-1" />}
+                    label={t("actions.apply")}
+                    onApply={() => setBulkConfirmAction("protocol")}
+                    disabled={models.loading || models.batchApplying || models.selectedModels.length === 0 || !models.batchProtocol}
+                  >
+                    <Select
+                      value={models.batchProtocol || undefined}
+                      onValueChange={(value) => {
+                        if (isAdminLLMAdapter(value)) models.setBatchProtocol(value);
+                      }}
+                      disabled={models.loading || models.batchApplying || models.selectedModels.length === 0}
+                    >
+                      <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
+                        <SelectValue placeholder={t("fields.protocol")} />
+                      </SelectTrigger>
+                      <SelectContent position="popper" align="start" className="z-[100]" viewportClassName="max-h-[220px]">
+                        {Object.entries(ADAPTER_LABELS).map(([value, label]) => (
+                          <SelectItem key={value} value={value} className="text-[11px]">
+                            {label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </BulkActionControlRow>
+
+                  <BulkActionControlRow
+                    icon={<Maximize2 className="size-3 stroke-1" />}
+                    label={t("actions.apply")}
+                    onApply={() => setBulkConfirmAction("contextWindow")}
+                    disabled={
+                      models.loading
+                      || models.batchApplying
+                      || models.selectedModels.length === 0
+                      || !isValidModelContextWindow(Number(models.batchContextWindow))
+                    }
+                  >
+                    <ContextWindowBulkInput
+                      value={models.batchContextWindow}
+                      onChange={models.setBatchContextWindow}
+                      disabled={models.loading || models.batchApplying || models.selectedModels.length === 0}
+                    />
+                  </BulkActionControlRow>
+
+                  <BulkActionControlRow
+                    icon={<Building2 className="size-3 stroke-1" />}
+                    label={t("actions.apply")}
+                    onApply={() => setBulkConfirmAction("vendor")}
+                    disabled={models.loading || models.batchApplying || models.selectedModels.length === 0 || !models.batchVendor}
+                  >
+                    <Select
+                      value={models.batchVendor || undefined}
+                      onValueChange={models.setBatchVendor}
+                      disabled={models.loading || models.batchApplying || models.selectedModels.length === 0}
+                    >
+                      <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
+                        <SelectValue placeholder={t("fields.vendor")} />
+                      </SelectTrigger>
+                      <SelectContent position="popper" align="start" className="z-[100]" viewportClassName="max-h-[220px]">
+                        {presentation.vendors.map((item) => (
+                          <SelectItem key={item.key} value={item.key} className="text-[11px]">
+                            {item.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </BulkActionControlRow>
+
+                  <BulkActionControlRow
+                    icon={<ToggleLeft className="size-3 stroke-1" />}
+                    label={t("actions.apply")}
+                    onApply={() => setBulkConfirmAction("status")}
+                    disabled={models.loading || models.batchApplying || models.selectedModels.length === 0 || !models.batchStatus}
+                  >
+                    <Select
+                      value={models.batchStatus || undefined}
+                      onValueChange={(value) => {
+                        if (isAdminLLMStatus(value)) models.setBatchStatus(value);
+                      }}
+                      disabled={models.loading || models.batchApplying || models.selectedModels.length === 0}
+                    >
+                      <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
+                        <SelectValue placeholder={t("fields.status")} />
+                      </SelectTrigger>
+                      <SelectContent position="popper" align="start" className="z-[100]">
+                        {(["active", "inactive"] as const).map((status) => (
+                          <SelectItem key={status} value={status} className="text-[11px]">
+                            {t(`status.${status}`)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </BulkActionControlRow>
+                </div>
+              ),
+              commands: [
+                {
+                  key: "delete-models",
+                  label: t("actions.bulkDelete"),
+                  icon: <Trash2 className="size-3.5 stroke-1" />,
+                  onClick: models.handleRequestBulkDelete,
+                },
+              ],
+            },
+          }}
+        />
 
         <ModelsTable
           items={models.filteredItems}
           loading={models.loading}
           batchApplying={models.batchApplying}
           circuitBreakerEnabled={circuitBreaker.enabled}
+          selectionMode={batchMode.active}
           selectedModelIDs={models.selectedModelIDs}
           onSelectedModelIDsChange={models.setSelectedModelIDs}
           onEdit={models.setEditTarget}

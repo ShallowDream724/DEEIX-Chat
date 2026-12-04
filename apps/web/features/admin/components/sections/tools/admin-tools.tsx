@@ -46,7 +46,7 @@ import { useAdminToolsMCPServers } from "@/features/admin/hooks/use-admin-tools-
 import { useAdminToolsSettings } from "@/features/admin/hooks/use-admin-tools-settings";
 import type { AdminMCPServerDTO, AdminMCPServerPayload } from "@/features/admin/api/mcp-types";
 import { Table, TableBody, TableCell, TableEmptyRow, TableHead, TableHeader, TableLoadingRow, TableRow } from "@/components/ui/table";
-import { TablePagination, TableToolbar } from "@/components/ui/table-tools";
+import { TablePagination, TableToolbar, useTableBatchMode } from "@/components/ui/table-tools";
 import { useVirtualTableRows, VirtualTablePaddingRow } from "@/components/ui/virtual-table";
 import { AdminBulkConfirmDialog } from "@/features/admin/components/shared/bulk-confirm-dialog";
 import { MCPOrderSheet } from "@/features/admin/components/sections/tools/tools-mcp-order-sheet";
@@ -206,6 +206,7 @@ export function AdminToolsPage() {
     saveTool: saveMCPTool,
     applyMCPOrder,
   } = useAdminToolsMCPServers();
+  const toolBatchMode = useTableBatchMode(() => setSelectedToolIDs(new Set()));
   const [serverQuery, setServerQuery] = React.useState("");
   const [serverStatusFilter, setServerStatusFilter] = React.useState("");
   const [serverPage, setServerPage] = React.useState(1);
@@ -519,32 +520,30 @@ export function AdminToolsPage() {
                 },
               ]}
               loading={serversLoading || actionServerID !== null}
-              onRefresh={() => void loadServers()}
-              refreshDisabled={serversLoading || actionServerID !== null}
-              refreshLoading={serversLoading}
-            >
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-7 gap-1 text-xs"
-                onClick={() => setMCPOrderOpen(true)}
-                disabled={serversLoading || servers.length === 0}
-              >
-                <ListOrdered className="size-3.5 stroke-1" />
-                {t("toolbar.order")}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                className="h-7 gap-1 text-xs"
-                onClick={openCreateServerDialog}
-                disabled={serversLoading}
-              >
-                <Plus className="size-3.5 stroke-1" />
-                {t("toolbar.add")}
-              </Button>
-            </TableToolbar>
+              actions={{
+                primary: {
+                  key: "create",
+                  label: t("toolbar.add"),
+                  icon: <Plus />,
+                  onClick: openCreateServerDialog,
+                  disabled: serversLoading,
+                },
+                secondary: [
+                  {
+                    key: "order",
+                    label: t("toolbar.order"),
+                    icon: <ListOrdered />,
+                    onClick: () => setMCPOrderOpen(true),
+                    disabled: serversLoading || servers.length === 0,
+                  },
+                ],
+                refresh: {
+                  onClick: () => void loadServers(),
+                  disabled: serversLoading || actionServerID !== null,
+                  busy: serversLoading,
+                },
+              }}
+            />
 
           <Table
             viewportRef={serverVirtualRows.viewportRef}
@@ -718,44 +717,45 @@ export function AdminToolsPage() {
                 },
                 options: TOOL_SORT_OPTIONS.map((item) => ({ label: t(item.labelKey), value: item.value })),
               }}
-              selectedCount={selectedToolCount}
-              bulkActions={[
-                {
-                  key: "activate",
-                  label: t("toolbar.activateSelected"),
-                  icon: <CheckCircle2 className="size-3.5 stroke-1" />,
-                  onClick: () => setToolBulkAction("active"),
-                },
-                {
-                  key: "deactivate",
-                  label: t("toolbar.deactivateSelected"),
-                  icon: <XCircle className="size-3.5 stroke-1" />,
-                  onClick: () => setToolBulkAction("inactive"),
-                },
-              ]}
               loading={toolsLoading || syncingServerID === toolSheetServer?.id}
-              onRefresh={() => {
-                if (toolSheetServer) {
-                  void loadTools(toolSheetServer.id);
-                }
-              }}
-              refreshDisabled={!toolSheetServer || toolsLoading || syncingServerID === toolSheetServer?.id}
-              refreshLoading={toolsLoading}
               className="mb-2"
-            >
-              {toolSheetServer ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  className="h-7 shrink-0 text-xs"
-                  disabled={syncingServerID === toolSheetServer.id}
-                  onClick={() => void requestToolSync(toolSheetServer.id)}
-                >
-                  <RefreshCw className={cn("size-3.5 stroke-1", syncingServerID === toolSheetServer.id ? "animate-spin" : "")} />
-                  {t("toolbar.sync")}
-                </Button>
-              ) : null}
-            </TableToolbar>
+              actions={{
+                primary: toolSheetServer ? {
+                  key: "sync",
+                  label: t("toolbar.sync"),
+                  icon: <RefreshCw />,
+                  onClick: () => void requestToolSync(toolSheetServer.id),
+                  busy: syncingServerID === toolSheetServer.id,
+                } : undefined,
+                refresh: {
+                  onClick: () => {
+                    if (toolSheetServer) {
+                      void loadTools(toolSheetServer.id);
+                    }
+                  },
+                  disabled: !toolSheetServer || toolsLoading || syncingServerID === toolSheetServer?.id,
+                  busy: toolsLoading,
+                },
+                batch: {
+                  ...toolBatchMode,
+                  count: selectedToolCount,
+                  commands: [
+                    {
+                      key: "activate",
+                      label: t("toolbar.activateSelected"),
+                      icon: <CheckCircle2 className="size-3.5 stroke-1" />,
+                      onClick: () => setToolBulkAction("active"),
+                    },
+                    {
+                      key: "deactivate",
+                      label: t("toolbar.deactivateSelected"),
+                      icon: <XCircle className="size-3.5 stroke-1" />,
+                      onClick: () => setToolBulkAction("inactive"),
+                    },
+                  ],
+                },
+              }}
+            />
             {stableToolSheetServer?.lastError ? (
               <div className="mb-3 rounded-md bg-destructive/5 px-3 py-2 text-xs leading-5 text-destructive">
                 {stableToolSheetServer.lastError}
@@ -771,15 +771,17 @@ export function AdminToolsPage() {
                 >
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-[44px] py-1.5 text-center">
-                        <div className="flex h-7 items-center justify-center">
-                          <Checkbox
-                            checked={allPagedToolsSelected ? true : somePagedToolsSelected ? "indeterminate" : false}
-                            onCheckedChange={(checked) => toggleSelectedPagedTools(checked === true)}
-                            aria-label={t("toolbar.selectPageTools")}
-                          />
-                        </div>
-                      </TableHead>
+                      {toolBatchMode.active ? (
+                        <TableHead className="w-[44px] py-1.5 text-center">
+                          <div className="flex h-7 items-center justify-center">
+                            <Checkbox
+                              checked={allPagedToolsSelected ? true : somePagedToolsSelected ? "indeterminate" : false}
+                              onCheckedChange={(checked) => toggleSelectedPagedTools(checked === true)}
+                              aria-label={t("toolbar.selectPageTools")}
+                            />
+                          </div>
+                        </TableHead>
+                      ) : null}
                       <TableHead>{t("table.tool")}</TableHead>
                       <TableHead className="w-[320px]">{t("table.description")}</TableHead>
                       <TableHead className="w-20 text-center">{t("table.schema")}</TableHead>
@@ -787,20 +789,22 @@ export function AdminToolsPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {toolInitialLoading ? <TableLoadingRow colSpan={5} /> : null}
-                    {showToolRows ? <VirtualTablePaddingRow colSpan={5} height={toolVirtualRows.paddingTop} /> : null}
+                    {toolInitialLoading ? <TableLoadingRow colSpan={toolBatchMode.active ? 5 : 4} /> : null}
+                    {showToolRows ? <VirtualTablePaddingRow colSpan={toolBatchMode.active ? 5 : 4} height={toolVirtualRows.paddingTop} /> : null}
                     {showToolRows
                       ? toolVirtualRows.rows.map(({ item: tool }) => (
                           <TableRow key={tool.id} selected={selectedToolIDs.has(tool.id)}>
-                            <TableCell className="w-[44px] whitespace-nowrap py-1.5">
-                              <div className="flex h-7 items-center justify-center">
-                                <Checkbox
-                                  checked={selectedToolIDs.has(tool.id)}
-                                  onCheckedChange={(checked) => toggleSelectedTool(tool.id, checked === true)}
-                                  aria-label={t("toolbar.selectTool", { name: tool.name })}
-                                />
-                              </div>
-                            </TableCell>
+                            {toolBatchMode.active ? (
+                              <TableCell className="w-[44px] whitespace-nowrap py-1.5">
+                                <div className="flex h-7 items-center justify-center">
+                                  <Checkbox
+                                    checked={selectedToolIDs.has(tool.id)}
+                                    onCheckedChange={(checked) => toggleSelectedTool(tool.id, checked === true)}
+                                    aria-label={t("toolbar.selectTool", { name: tool.name })}
+                                  />
+                                </div>
+                              </TableCell>
+                            ) : null}
                             <TableCell className="py-1.5">
                               <div className="flex min-h-7 min-w-0 max-w-[18rem] items-center gap-2">
                                 <div className="min-w-0 flex-1">
@@ -855,9 +859,9 @@ export function AdminToolsPage() {
                           </TableRow>
                         ))
                       : null}
-                    {showToolRows ? <VirtualTablePaddingRow colSpan={5} height={toolVirtualRows.paddingBottom} /> : null}
+                    {showToolRows ? <VirtualTablePaddingRow colSpan={toolBatchMode.active ? 5 : 4} height={toolVirtualRows.paddingBottom} /> : null}
                     {!toolsLoading && filteredTools.length === 0 ? (
-                      <TableEmptyRow colSpan={5}>
+                      <TableEmptyRow colSpan={toolBatchMode.active ? 5 : 4}>
                         {tools.length === 0 ? t("table.emptyTools") : t("table.emptyFilteredTools")}
                       </TableEmptyRow>
                     ) : null}

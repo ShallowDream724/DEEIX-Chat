@@ -3,21 +3,26 @@
 import * as React from "react";
 import {
   ArrowDownUp,
-  Check,
   ChevronLeft,
   ChevronRight,
+  Ellipsis,
   Funnel,
   ListChecks,
   RefreshCw,
   Search,
+  SquareCheck,
+  X,
 } from "lucide-react";
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -58,8 +63,28 @@ const DEFAULT_QUERY_DEBOUNCE_MS = 250;
 
 export type TableToolbarSort = {
   value: string;
+  defaultValue?: string;
   options: TableToolbarOption[];
   onValueChange: (value: string) => void;
+};
+
+type TableCommand = {
+  key: string;
+  label: string;
+  icon?: React.ReactNode;
+  onClick: () => void;
+  disabled?: boolean;
+  busy?: boolean;
+  iconOnly?: boolean;
+};
+
+type TableBatch = {
+  active: boolean;
+  onToggle: () => void;
+  count: number;
+  disabled?: boolean;
+  content?: React.ReactNode;
+  commands?: TableCommand[];
 };
 
 export type TableToolbarProps = {
@@ -70,67 +95,25 @@ export type TableToolbarProps = {
   queryPlaceholder?: string;
   filters?: TableToolbarFilter[];
   sort?: TableToolbarSort;
-  selectedCount?: number;
-  bulkContent?: React.ReactNode;
-  bulkActions?: Array<{
-    key: string;
-    label: string;
-    icon?: React.ReactNode;
-    onClick: () => void;
-    disabled?: boolean;
-  }>;
+  actions: {
+    primary?: TableCommand;
+    secondary?: TableCommand[];
+    refresh: { onClick: () => void; disabled?: boolean; busy?: boolean; label?: string };
+    batch?: TableBatch;
+  };
   loading?: boolean;
-  onRefresh: () => void;
-  refreshDisabled?: boolean;
-  refreshLoading?: boolean;
-  refreshLabel?: string;
-  children?: React.ReactNode;
   className?: string;
 };
 
-function PopoverField({
-  label,
-  children,
-  className,
-}: {
-  label: string;
-  children: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <div className={cn("space-y-1.5", className)}>
-      <p className="text-[11px] text-muted-foreground">{label}</p>
-      {children}
-    </div>
-  );
-}
-
-function MenuOption({
-  label,
-  active,
-  icon,
-  onSelect,
-}: {
-  label: string;
-  active: boolean;
-  icon?: React.ReactNode;
-  onSelect: () => void;
-}) {
-  return (
-    <DropdownMenuItem
-      onSelect={onSelect}
-      className={cn(
-        "h-6 gap-2 px-2 py-0 text-[10px]",
-        active
-          ? "bg-muted/55 text-foreground focus:bg-muted/55"
-          : "text-foreground/70 focus:bg-muted focus:text-foreground",
-      )}
-    >
-      {icon}
-      <span className="flex-1 truncate">{label}</span>
-      {active ? <Check className="size-3 stroke-1 text-muted-foreground" /> : null}
-    </DropdownMenuItem>
-  );
+export function useTableBatchMode(clearSelection: () => void) {
+  const [active, setActive] = React.useState(false);
+  return {
+    active,
+    onToggle: () => {
+      if (active) clearSelection();
+      setActive(!active);
+    },
+  };
 }
 
 function isCustomFilter(filter: TableToolbarFilter): filter is TableToolbarCustomFilter {
@@ -215,7 +198,7 @@ function SelectFilterControl({
       disabled={disabled}
       onValueChange={(value) => filter.onValueChange(value === ALL_FILTER_VALUE ? "" : value)}
     >
-      <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
+      <SelectTrigger size="xs" aria-label={filter.label} className="h-7 px-2 text-[11px] text-muted-foreground">
         <SelectValue />
       </SelectTrigger>
       <SelectContent
@@ -240,19 +223,78 @@ function SelectFilterControl({
 
 function ToolbarButton({
   className,
+  variant = "ghost",
   ...props
 }: React.ComponentProps<typeof Button>) {
   return (
     <Button
       type="button"
-      size="sm"
-      variant="ghost"
+      variant={variant}
       className={cn(
-        "h-8 gap-1.5 px-2 text-xs text-muted-foreground shadow-none hover:bg-muted hover:text-foreground data-[state=open]:bg-muted data-[state=open]:text-foreground sm:px-2.5",
+        "relative h-8 gap-1.5 rounded-[6px] px-2 text-xs shadow-none has-[>svg]:px-2 [&_svg]:size-3.5 [&_svg]:stroke-[1.5]",
+        variant !== "default" && "text-muted-foreground hover:text-foreground data-[state=open]:bg-muted data-[state=open]:text-foreground aria-pressed:bg-muted aria-pressed:text-foreground",
         className,
       )}
       {...props}
     />
+  );
+}
+
+function ToolbarCount({ count }: { count: number }) {
+  return (
+    <span aria-hidden="true" className="absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-foreground px-0.5 text-[9px] leading-none text-background tabular-nums ring-2 ring-background">
+      {count > 99 ? "99+" : count}
+    </span>
+  );
+}
+
+function ToolbarCommand({ command, primary }: { command: TableCommand; primary?: boolean }) {
+  return (
+    <ToolbarButton
+      variant={primary ? "default" : "ghost"}
+      className={command.iconOnly ? "size-8" : undefined}
+      aria-label={command.label}
+      title={command.iconOnly ? command.label : undefined}
+      aria-busy={command.busy || undefined}
+      disabled={command.disabled || command.busy}
+      onClick={command.onClick}
+    >
+      {command.icon ? <span aria-hidden="true" className={cn("shrink-0", command.busy && "motion-safe:animate-spin")}>{command.icon}</span> : null}
+      {!command.iconOnly ? command.label : null}
+    </ToolbarButton>
+  );
+}
+
+function BatchCommands({ batch, disabled }: { batch: TableBatch; disabled: boolean }) {
+  const t = useTranslations("common.table");
+  const summary = t("selectedItems", { count: batch.count });
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <ToolbarButton variant="outline" className="size-8" disabled={disabled} aria-label={`${t("bulk")} · ${summary}`} title={t("bulk")}>
+          <ListChecks aria-hidden="true" />
+          <ToolbarCount count={batch.count} />
+        </ToolbarButton>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="max-h-[min(420px,calc(100dvh-96px))] w-[240px] space-y-1 overflow-y-auto rounded-[8px] p-2">
+        <p className="flex h-7 items-center px-2 text-[11px] text-muted-foreground">{summary}</p>
+        {batch.content}
+        {batch.commands?.map((action) => (
+          <Button
+            key={action.key}
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={action.onClick}
+            disabled={disabled || action.disabled}
+            className="h-7 w-full justify-start px-2 text-[11px] text-destructive hover:bg-destructive/10 [&_svg]:size-3.5 [&_svg]:stroke-[1.5]"
+          >
+            {action.icon}
+            <span className="truncate">{action.label}</span>
+          </Button>
+        ))}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -264,15 +306,8 @@ export function TableToolbar({
   queryPlaceholder,
   filters = [],
   sort,
-  selectedCount = 0,
-  bulkContent,
-  bulkActions = [],
+  actions: { primary, secondary = [], refresh, batch },
   loading = false,
-  onRefresh,
-  refreshDisabled,
-  refreshLoading,
-  refreshLabel,
-  children,
   className,
 }: TableToolbarProps) {
   const t = useTranslations("common.table");
@@ -281,81 +316,53 @@ export function TableToolbar({
     onValueChange: onQueryChange,
     debounceMs: queryDebounceMs,
   });
-  const hasSelection = selectedCount > 0;
-  const hasQuery = queryDraft.draft.trim() !== "";
   const activeFilterCount = filters.filter((filter) => (isCustomFilter(filter) ? filter.active : filter.value.trim() !== "")).length;
+  const activeSort = sort?.options.find((option) => option.value === sort.value);
+  const showSortCount = activeSort && activeSort.value !== (sort?.defaultValue ?? sort?.options[0]?.value);
+  const refreshLabel = refresh.label ?? t("refresh");
+  const refreshDisabled = refresh.disabled ?? loading;
+  const refreshBusy = refresh.busy ?? loading;
+  const batchLabel = t("batchSelect");
+  const batchDisabled = batch?.disabled ?? loading;
 
-  const toolbar = (
-    <section
-      className={cn(
-        "flex min-h-10 items-center gap-1.5 px-0.5 py-1 md:gap-3",
-        heading
-          ? "min-w-0 max-w-full grow flex-wrap md:basis-full"
-          : "flex-nowrap overflow-x-auto overscroll-x-contain [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden",
-        !heading && className,
-      )}
-    >
-      <div className={cn("flex items-center gap-1.5 md:min-w-0 md:flex-1", heading ? "min-w-0 flex-wrap" : "min-w-max flex-nowrap")}>
-        <div className="md:hidden">
-          <Popover>
-            <PopoverTrigger asChild>
-              <ToolbarButton aria-label={t("search")}>
-                <Search className="size-3.5 stroke-1" />
-                <span className="hidden sm:inline">{t("search")}</span>
-                {hasQuery ? <span className="text-[10px] tabular-nums">1</span> : null}
-              </ToolbarButton>
-            </PopoverTrigger>
-            <PopoverContent align="start" className="w-[min(320px,calc(100vw-32px))] p-3">
-              <div className="space-y-2">
-                <PopoverField label={t("search")}>
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 stroke-1 text-muted-foreground" />
-                    <Input
-                      value={queryDraft.draft}
-                      placeholder={queryPlaceholder ?? t("searchPlaceholder")}
-                      onChange={(event) => queryDraft.update(event.target.value)}
-                      className="bg-background pl-8"
-                    />
-                  </div>
-                </PopoverField>
-                {hasQuery ? (
-                  <div className="flex justify-end border-t border-border/60 pt-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-xs shadow-none hover:bg-muted"
-                      onClick={queryDraft.clear}
-                    >
-                      {t("clearSearch")}
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            </PopoverContent>
-          </Popover>
-        </div>
-
-        <div className="relative hidden min-w-[220px] flex-1 md:block md:max-w-[320px]">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 stroke-1 text-muted-foreground" />
+  return (
+    <section className={cn("@container/table-toolbar min-w-0", className)}>
+      {heading ? <h3 className="mb-2 text-sm font-semibold">{heading}</h3> : null}
+      <div className="flex min-h-8 items-center gap-1.5">
+        <div className="relative min-w-0 flex-1 @min-[680px]/table-toolbar:max-w-[320px]">
+          <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 stroke-[1.5] text-muted-foreground" />
           <Input
+            aria-label={queryPlaceholder ?? t("search")}
             value={queryDraft.draft}
             placeholder={queryPlaceholder ?? t("searchPlaceholder")}
             onChange={(event) => queryDraft.update(event.target.value)}
-            className="bg-background pl-8"
+            className={cn("h-8 rounded-[6px] bg-background pl-8 text-xs text-ellipsis", queryDraft.draft && "pr-7")}
           />
+          {queryDraft.draft ? (
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              aria-label={t("clearSearch")}
+              className="absolute top-1 right-0.5 text-muted-foreground [&_svg]:size-3"
+              onClick={queryDraft.clear}
+            >
+              <X aria-hidden="true" />
+            </Button>
+          ) : null}
         </div>
 
         {filters.length ? (
           <Popover>
             <PopoverTrigger asChild>
-              <ToolbarButton disabled={loading} aria-label={t("filter")}>
-                <Funnel className="size-3.5 stroke-1" />
-                <span className="hidden sm:inline">{t("filter")}</span>
-                {activeFilterCount ? <span className="text-[10px] tabular-nums">{activeFilterCount}</span> : null}
+              <ToolbarButton variant="outline" className="w-8 @min-[680px]/table-toolbar:w-auto" disabled={loading}
+                aria-label={activeFilterCount ? `${t("filter")} (${activeFilterCount})` : t("filter")} title={t("filter")}>
+                <Funnel aria-hidden="true" className="size-3.5" />
+                <span className="hidden @min-[680px]/table-toolbar:inline">{t("filter")}</span>
+                {activeFilterCount ? <ToolbarCount count={activeFilterCount} /> : null}
               </ToolbarButton>
             </PopoverTrigger>
-            <PopoverContent align="start" className="max-h-[min(420px,calc(100vh-96px))] w-[240px] overflow-y-auto p-2">
+            <PopoverContent align="start" className="max-h-[min(420px,calc(100dvh-96px))] w-[240px] overflow-y-auto rounded-[8px] p-2">
               <div className="space-y-2">
                 {filters.map((filter) => (
                   <div key={filter.key} className="space-y-1">
@@ -376,95 +383,88 @@ export function TableToolbar({
         {sort ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <ToolbarButton disabled={loading} aria-label={t("sort")}>
-                <ArrowDownUp className="size-3.5 stroke-1" />
-                <span className="hidden sm:inline">{t("sort")}</span>
+              <ToolbarButton variant="outline" className="w-8 @min-[680px]/table-toolbar:w-auto" disabled={loading}
+                aria-label={activeSort ? `${t("sort")} · ${activeSort.label}` : t("sort")} title={t("sort")}>
+                <ArrowDownUp aria-hidden="true" className="size-3.5" />
+                <span className="hidden @min-[680px]/table-toolbar:inline">{t("sort")}</span>
+                {showSortCount ? <ToolbarCount count={1} /> : null}
               </ToolbarButton>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-40 p-1.5">
-              <div className="space-y-1">
+            <DropdownMenuContent align="start" className="max-w-[calc(100vw-2rem)] rounded-[8px]">
+              <DropdownMenuRadioGroup value={sort.value} onValueChange={sort.onValueChange}>
                 {sort.options.map((option) => (
-                  <MenuOption
-                    key={option.value}
-                    label={option.label}
-                    active={sort.value === option.value}
-                    icon={<ArrowDownUp className="size-3 stroke-1 text-muted-foreground" />}
-                    onSelect={() => sort.onValueChange(option.value)}
-                  />
+                  <DropdownMenuRadioItem key={option.value} value={option.value} className="min-h-7 whitespace-normal">
+                    {option.label}
+                  </DropdownMenuRadioItem>
                 ))}
-              </div>
+              </DropdownMenuRadioGroup>
             </DropdownMenuContent>
           </DropdownMenu>
         ) : null}
 
-        {(bulkContent || bulkActions.length > 0) && (
-          <Popover>
-            <PopoverTrigger asChild>
-              <ToolbarButton
-                disabled={loading || !hasSelection}
-                aria-label={t("bulk")}
-              >
-                <ListChecks className="size-3.5 stroke-1" />
-                <span className="hidden sm:inline">{t("bulk")}</span>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <div className="hidden items-center gap-1.5 @min-[680px]/table-toolbar:flex">
+            <ToolbarCommand command={{
+              key: "refresh",
+              label: refreshLabel,
+              icon: <RefreshCw />,
+              iconOnly: true,
+              disabled: refreshDisabled,
+              busy: refreshBusy,
+              onClick: refresh.onClick,
+            }} />
+            {batch ? (
+              <ToolbarButton className="size-8" aria-pressed={batch.active} aria-label={batchLabel}
+                title={batchLabel} disabled={batchDisabled} onClick={batch.onToggle}>
+                <SquareCheck aria-hidden="true" />
               </ToolbarButton>
-            </PopoverTrigger>
-            <PopoverContent align="start" className="w-[240px] p-2">
-              <div className="space-y-1">
-                <p className="flex h-7 items-center px-2 text-[11px] text-muted-foreground">{t("selectedItems", { count: selectedCount })}</p>
-
-                {bulkContent}
-
-                {bulkActions.length ? (
-                  <div className="space-y-1">
-                    {bulkActions.map((action) => (
-                      <button
-                        key={action.key}
-                        type="button"
-                        onClick={action.onClick}
-                        disabled={loading || !hasSelection || action.disabled}
-                        className="group flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[11px] text-destructive transition-colors hover:bg-destructive/10 disabled:pointer-events-none disabled:opacity-50"
-                      >
-                        {action.icon ? (
-                          <span className="flex w-4 shrink-0 justify-center text-muted-foreground group-hover:text-current [&_svg]:size-3 [&_svg]:stroke-1">
-                            {action.icon}
-                          </span>
-                        ) : null}
-                        <span className="flex-1 truncate">{action.label}</span>
-                      </button>
-                    ))}
-                  </div>
+            ) : null}
+          </div>
+          {batch?.active && batch.count > 0 ? <BatchCommands batch={batch} disabled={batchDisabled} /> : null}
+          {secondary.length > 0 ? (
+            <div className="hidden items-center gap-1.5 @min-[680px]/table-toolbar:flex">
+              {secondary.map((command) => <ToolbarCommand key={command.key} command={command} />)}
+            </div>
+          ) : null}
+          <div className="@min-[680px]/table-toolbar:hidden">
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <ToolbarButton
+                  variant="outline"
+                  className="size-8"
+                  aria-label={t("moreActions")}
+                  title={t("moreActions")}
+                >
+                  <Ellipsis aria-hidden="true" />
+                </ToolbarButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="max-w-[calc(100vw-2rem)] rounded-[8px]">
+                {secondary.map((command) => (
+                  <DropdownMenuItem key={command.key} className="min-h-7 whitespace-normal" onSelect={command.onClick} disabled={command.disabled || command.busy}>
+                    {command.icon}
+                    {command.label}
+                  </DropdownMenuItem>
+                ))}
+                {batch ? (
+                  <DropdownMenuCheckboxItem
+                    checked={batch.active}
+                    disabled={batchDisabled}
+                    onCheckedChange={batch.onToggle}
+                  >
+                    {batchLabel}
+                  </DropdownMenuCheckboxItem>
                 ) : null}
-              </div>
-            </PopoverContent>
-          </Popover>
-        )}
-      </div>
-
-      <div className={cn("ml-auto flex min-h-8 shrink-0 items-center gap-1", heading && "max-w-full flex-wrap justify-end")}>
-        <ToolbarButton
-          onClick={onRefresh}
-          disabled={refreshDisabled ?? loading}
-          aria-label={refreshLabel ?? t("refresh")}
-          title={refreshLabel ?? t("refresh")}
-        >
-          <RefreshCw className={cn("size-3.5 stroke-1", (refreshLoading ?? loading) && "animate-spin")} />
-        </ToolbarButton>
-        {children}
+                <DropdownMenuItem onSelect={refresh.onClick} disabled={refreshDisabled || refreshBusy}>
+                  <RefreshCw className={cn("size-3.5", refreshBusy && "motion-safe:animate-spin")} />
+                  {refreshLabel}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+          {primary ? <ToolbarCommand command={primary} primary /> : null}
+        </div>
       </div>
     </section>
-  );
-
-  if (!heading) {
-    return toolbar;
-  }
-
-  return (
-    <header className={cn("flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-0.5 md:gap-y-3 md:px-0", className)}>
-      <h3 className="min-w-0 grow px-0.5 text-sm font-semibold wrap-anywhere md:flex md:min-h-10 md:basis-full md:items-center">
-        {heading}
-      </h3>
-      {toolbar}
-    </header>
   );
 }
 

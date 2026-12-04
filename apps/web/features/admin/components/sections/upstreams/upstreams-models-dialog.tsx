@@ -55,7 +55,7 @@ import {
   TableLoadingRow,
   TableRow,
 } from "@/components/ui/table";
-import { TablePagination, TableToolbar } from "@/components/ui/table-tools";
+import { TablePagination, TableToolbar, useTableBatchMode } from "@/components/ui/table-tools";
 import { useVirtualTableRows, VirtualTablePaddingRow } from "@/components/ui/virtual-table";
 import { AdminBulkConfirmDialog } from "@/features/admin/components/shared/bulk-confirm-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -285,6 +285,7 @@ function BulkActionControlRow({
 
 type ModelRowProps = {
   row: RowDraft;
+  selectionMode: boolean;
   isSelected: boolean;
   upstreamInactive: boolean;
   onSelect: (draftKey: string, checked: boolean) => void;
@@ -292,7 +293,7 @@ type ModelRowProps = {
   onTest: (row: RowDraft, routeID: number) => void;
 };
 
-const ModelRow = React.memo(function ModelRow({ row, isSelected, upstreamInactive, onSelect, onUpdate, onTest }: ModelRowProps) {
+const ModelRow = React.memo(function ModelRow({ row, selectionMode, isSelected, upstreamInactive, onSelect, onUpdate, onTest }: ModelRowProps) {
   const t = useTranslations("adminUpstreams");
   const modelT = useTranslations("adminModels");
   const platformModelName = row.platformModelNameDraft.trim();
@@ -320,16 +321,18 @@ const ModelRow = React.memo(function ModelRow({ row, isSelected, upstreamInactiv
       selected={isSelected}
       tone={row.isDirty ? "warning" : undefined}
     >
-      <TableCell className="w-[44px] py-1.5 text-center whitespace-nowrap">
-        <div className="flex h-7 items-center justify-center">
-          <Checkbox
-            checked={isSelected}
-            disabled={persistedRouteCount === 0}
-            onCheckedChange={(checked) => onSelect(row.draftKey, checked === true)}
-            aria-label={t("modelsDialog.selectModel", { name: row.upstreamModelName })}
-          />
-        </div>
-      </TableCell>
+      {selectionMode ? (
+        <TableCell className="w-[44px] py-1.5 text-center whitespace-nowrap">
+          <div className="flex h-7 items-center justify-center">
+            <Checkbox
+              checked={isSelected}
+              disabled={persistedRouteCount === 0}
+              onCheckedChange={(checked) => onSelect(row.draftKey, checked === true)}
+              aria-label={t("modelsDialog.selectModel", { name: row.upstreamModelName })}
+            />
+          </div>
+        </TableCell>
+      ) : null}
       <TableCell className="w-[56px] py-1.5 whitespace-nowrap">
         <div className="flex h-7 items-center">
           <Tooltip>
@@ -1249,6 +1252,7 @@ export function UpstreamModelsDialog({
     deleteSelected,
     save: handleSave,
   } = useAdminUpstreamsModels({ open, upstream: stableUpstream, onUpstreamUpdated });
+  const batchMode = useTableBatchMode(() => setSelected(new Set()));
   const {
     probeOpen,
     setProbeOpen,
@@ -1370,11 +1374,6 @@ export function UpstreamModelsDialog({
                 onQueryChange={setQuery}
                 queryPlaceholder={t("modelsDialog.manageSearchPlaceholder")}
                 loading={loadingList}
-                selectedCount={selectedCount}
-                onRefresh={() => void loadBindings()}
-                refreshLoading={loadingList}
-                refreshDisabled={!stableUpstream || loadingList}
-                refreshLabel={t("modelsDialog.refreshBindings")}
                 filters={[
                   {
                     key: "route-status",
@@ -1429,85 +1428,106 @@ export function UpstreamModelsDialog({
                     { label: t("modelsDialog.sort.protocolAsc"), value: "protocol_asc" },
                   ],
                 }}
-                bulkContent={
-                  <div className="space-y-1">
-                    <BulkActionControlRow
-                      icon={<ToggleLeft className="size-3 stroke-1" />}
-                      label={t("actions.apply")}
-                      onApply={() => setBulkPatchConfirm({ patch: { routeStatus: bulkRouteStatus } })}
-                      disabled={selectedCount === 0}
-                    >
-                      <Select
-                        value={bulkRouteStatus}
-                        onValueChange={(value) => {
-                          if (isAdminLLMStatus(value)) setBulkRouteStatus(value);
-                        }}
-                        disabled={selectedCount === 0}
-                      >
-                        <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent position="popper" align="start" className="z-[100]">
-                          <SelectItem value="active" className="text-[11px]">{t("status.active")}</SelectItem>
-                          <SelectItem value="inactive" className="text-[11px]">{t("status.inactive")}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </BulkActionControlRow>
-  
-                    <BulkActionControlRow
-                      icon={<Cable className="size-3 stroke-1" />}
-                      label={t("actions.apply")}
-                      onApply={() =>
-                        setBulkPatchConfirm({
-                          patch: {
-                            protocols: bulkProtocols,
-                            protocol: bulkProtocols[0] ?? "",
-                            kindsDisplay: resolveKindsDisplayForProtocols(bulkProtocols, bulkKindsDisplay),
-                          },
-                        })
-                      }
-                      disabled={selectedCount === 0}
-                    >
-                      <ProtocolsDropdown
-                        value={bulkProtocols}
-                        onChange={setBulkProtocols}
-                        disabled={selectedCount === 0}
-                        className="h-7 w-full px-2 text-[11px]"
-                      />
-                    </BulkActionControlRow>
-  
-                    <BulkActionControlRow
-                      icon={<Tags className="size-3 stroke-1" />}
-                      label={t("actions.apply")}
-                      onApply={() => setBulkPatchConfirm({ patch: { kindsDisplay: bulkKindsDisplay } })}
-                      disabled={selectedCount === 0 || !bulkKindsDisplay}
-                    >
-                      <KindsDropdown
-                        value={bulkKindsDisplay}
-                        onChange={setBulkKindsDisplay}
-                        disabled={selectedCount === 0}
-                        className="h-7 w-full px-2 text-[11px]"
-                      />
-                    </BulkActionControlRow>
-                  </div>
-                }
-                bulkActions={[
-                  {
-                    key: "delete-bindings",
-                    label: t("modelsDialog.deleteBindings"),
-                    icon: <Trash2 />,
-                    onClick: () => setDeleteConfirmOpen(true),
-                    disabled: deleting,
+                actions={{
+                  primary: {
+                    key: "create",
+                    label: commonT("actions.create"),
+                    icon: <Plus />,
+                    onClick: () => setNewBindingOpen(true),
+                    disabled: !stableUpstream,
                   },
-                ]}
-              >
-                <Button size="sm" onClick={() => setRemoteModelsOpen(true)} disabled={!stableUpstream}>
-                  <CloudDownload className="size-3" />{t("sync")}
-                </Button>
-                <Button size="sm" onClick={() => setNewBindingOpen(true)} disabled={!stableUpstream}>
-                  <Plus className="size-3" />{commonT("actions.create")}
-                </Button>
-              </TableToolbar>
+                  secondary: [
+                    {
+                      key: "sync",
+                      label: t("sync"),
+                      icon: <CloudDownload />,
+                      onClick: () => setRemoteModelsOpen(true),
+                      disabled: !stableUpstream,
+                    },
+                  ],
+                  refresh: {
+                    onClick: () => void loadBindings(),
+                    disabled: !stableUpstream || loadingList,
+                    busy: loadingList,
+                    label: t("modelsDialog.refreshBindings"),
+                  },
+                  batch: {
+                    ...batchMode,
+                    count: selectedCount,
+                    disabled: loadingList || saving || deleting,
+                    content: (<div className="space-y-1">
+                        <BulkActionControlRow
+                          icon={<ToggleLeft className="size-3 stroke-1" />}
+                          label={t("actions.apply")}
+                          onApply={() => setBulkPatchConfirm({ patch: { routeStatus: bulkRouteStatus } })}
+                          disabled={selectedCount === 0}
+                        >
+                          <Select
+                            value={bulkRouteStatus}
+                            onValueChange={(value) => {
+                              if (isAdminLLMStatus(value)) setBulkRouteStatus(value);
+                            }}
+                            disabled={selectedCount === 0}
+                          >
+                            <SelectTrigger size="xs" className="h-7 px-2 text-[11px] text-muted-foreground">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent position="popper" align="start" className="z-[100]">
+                              <SelectItem value="active" className="text-[11px]">{t("status.active")}</SelectItem>
+                              <SelectItem value="inactive" className="text-[11px]">{t("status.inactive")}</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </BulkActionControlRow>
+  
+                        <BulkActionControlRow
+                          icon={<Cable className="size-3 stroke-1" />}
+                          label={t("actions.apply")}
+                          onApply={() =>
+                            setBulkPatchConfirm({
+                              patch: {
+                                protocols: bulkProtocols,
+                                protocol: bulkProtocols[0] ?? "",
+                                kindsDisplay: resolveKindsDisplayForProtocols(bulkProtocols, bulkKindsDisplay),
+                              },
+                            })
+                          }
+                          disabled={selectedCount === 0}
+                        >
+                          <ProtocolsDropdown
+                            value={bulkProtocols}
+                            onChange={setBulkProtocols}
+                            disabled={selectedCount === 0}
+                            className="h-7 w-full px-2 text-[11px]"
+                          />
+                        </BulkActionControlRow>
+  
+                        <BulkActionControlRow
+                          icon={<Tags className="size-3 stroke-1" />}
+                          label={t("actions.apply")}
+                          onApply={() => setBulkPatchConfirm({ patch: { kindsDisplay: bulkKindsDisplay } })}
+                          disabled={selectedCount === 0 || !bulkKindsDisplay}
+                        >
+                          <KindsDropdown
+                            value={bulkKindsDisplay}
+                            onChange={setBulkKindsDisplay}
+                            disabled={selectedCount === 0}
+                            className="h-7 w-full px-2 text-[11px]"
+                          />
+                        </BulkActionControlRow>
+                      </div>
+                    ),
+                    commands: [
+                      {
+                        key: "delete-bindings",
+                        label: t("modelsDialog.deleteBindings"),
+                        icon: <Trash2 />,
+                        onClick: () => setDeleteConfirmOpen(true),
+                        disabled: deleting,
+                      },
+                    ],
+                  },
+                }}
+              />
             </div>
   
             <div className="min-h-0 overflow-hidden px-4 py-2">
@@ -1523,15 +1543,17 @@ export function UpstreamModelsDialog({
               >
                   <TableHeader>
                     <TableRow className="hover:bg-transparent">
-                      <TableHead className="w-[44px] py-1.5 text-center">
-                        <div className="flex h-7 items-center justify-center">
-                          <Checkbox
-                            checked={allSelected ? true : someSelected ? "indeterminate" : false}
-                            onCheckedChange={(checked) => handleSelectAll(checked === true)}
-                            aria-label={t("table.selectAll")}
-                          />
-                        </div>
-                      </TableHead>
+                      {batchMode.active ? (
+                        <TableHead className="w-[44px] py-1.5 text-center">
+                          <div className="flex h-7 items-center justify-center">
+                            <Checkbox
+                              checked={allSelected ? true : someSelected ? "indeterminate" : false}
+                              onCheckedChange={(checked) => handleSelectAll(checked === true)}
+                              aria-label={t("table.selectAll")}
+                            />
+                          </div>
+                        </TableHead>
+                      ) : null}
                       <TableHead className="w-[56px]">{t("modelsDialog.routeStatus")}</TableHead>
                       <TableHead>{t("modelsDialog.upstreamModelName")}</TableHead>
                       <TableHead className="min-w-[220px]">{t("modelsDialog.platformModel")}</TableHead>
@@ -1542,19 +1564,20 @@ export function UpstreamModelsDialog({
                   </TableHeader>
                   <TableBody>
                     {initialTableLoading ? (
-                      <TableLoadingRow colSpan={7} />
+                      <TableLoadingRow colSpan={batchMode.active ? 7 : 6} />
                     ) : null}
                     {tableReady && !loadingList && rows.length === 0 ? (
-                      <TableEmptyRow colSpan={7}>
+                      <TableEmptyRow colSpan={batchMode.active ? 7 : 6}>
                         {hasActiveListQuery ? t("modelsDialog.noMatchedBindings") : t("modelsDialog.noBindings")}
                       </TableEmptyRow>
                     ) : null}
-                    {showRows ? <VirtualTablePaddingRow colSpan={7} height={virtualRows.paddingTop} /> : null}
+                    {showRows ? <VirtualTablePaddingRow colSpan={batchMode.active ? 7 : 6} height={virtualRows.paddingTop} /> : null}
                     {showRows
                       ? virtualRows.rows.map(({ item: row }) => (
                           <ModelRow
                             key={row.draftKey}
                             row={row}
+                            selectionMode={batchMode.active}
                             isSelected={selected.has(row.draftKey)}
                             upstreamInactive={upstreamInactive}
                             onSelect={handleSelectOne}
@@ -1563,7 +1586,7 @@ export function UpstreamModelsDialog({
                           />
                         ))
                       : null}
-                    {showRows ? <VirtualTablePaddingRow colSpan={7} height={virtualRows.paddingBottom} /> : null}
+                    {showRows ? <VirtualTablePaddingRow colSpan={batchMode.active ? 7 : 6} height={virtualRows.paddingBottom} /> : null}
                   </TableBody>
               </Table>
             </div>

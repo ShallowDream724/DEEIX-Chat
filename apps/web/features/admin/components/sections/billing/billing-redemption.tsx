@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { SpinnerLabel } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableEmptyRow, TableHead, TableHeader, TableLoadingRow, TableRow } from "@/components/ui/table";
-import { TablePagination, TableToolbar } from "@/components/ui/table-tools";
+import { TablePagination, TableToolbar, useTableBatchMode } from "@/components/ui/table-tools";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useVirtualTableRows, VirtualTablePaddingRow } from "@/components/ui/virtual-table";
@@ -120,6 +120,7 @@ export function BillingRedemptionSection({ plans, billingMode, loading }: Billin
     setRedemptionCodeStatus,
     saveRedemptionCode: persistRedemptionCode,
   } = useAdminBillingRedemptionCodes({ billingMode });
+  const batchMode = useTableBatchMode(() => setSelectedRedemptionIDs(new Set()));
   const {
     redemptionBulkPending,
     revealRedemptionCode,
@@ -368,47 +369,54 @@ export function BillingRedemptionSection({ plans, billingMode, loading }: Billin
               ],
             },
           ]}
-          selectedCount={selectedRedemptionIDs.size}
-          bulkActions={[
-            {
-              key: "copy-codes",
-              label: t("redemption.copySelected"),
-              icon: isCopied("selected-redemption-codes") ? <Check className="size-3.5 stroke-1" /> : <Copy className="size-3.5 stroke-1" />,
-              onClick: () => void copySelectedRedemptionCodes(),
-            },
-            {
-              key: "export-codes",
-              label: t("redemption.exportSelected"),
-              icon: <Download className="size-3.5 stroke-1" />,
-              onClick: () => void exportSelectedRedemptionCodes(),
-            },
-            {
-              key: "activate",
-              label: t("redemption.enable"),
-              icon: <Check className="size-3.5 stroke-1" />,
-              onClick: () => setRedemptionBulkAction("activate"),
-            },
-            {
-              key: "deactivate",
-              label: t("redemption.disable"),
-              icon: <X className="size-3.5 stroke-1" />,
-              onClick: () => setRedemptionBulkAction("deactivate"),
-            },
-            {
-              key: "delete",
-              label: tActions("delete"),
-              icon: <Trash2 className="size-3.5 stroke-1" />,
-              onClick: () => setRedemptionBulkAction("delete"),
-            },
-          ]}
           loading={redemptionTableLoading || redemptionBulkPending}
-          onRefresh={() => void loadRedemptionCodes()}
-        >
-          <Button type="button" size="sm" disabled={redemptionTableLoading || redemptionSaving || redemptionBulkPending} onClick={openRedemptionCreate}>
-            <Plus className="size-3.5" />
-            {t("redemption.create")}
-          </Button>
-        </TableToolbar>
+          actions={{
+            primary: {
+              key: "create",
+              label: t("redemption.create"),
+              icon: <Plus />,
+              onClick: openRedemptionCreate,
+              disabled: redemptionTableLoading || redemptionSaving || redemptionBulkPending,
+            },
+            refresh: { onClick: () => void loadRedemptionCodes() },
+            batch: {
+              ...batchMode,
+              count: selectedRedemptionIDs.size,
+              commands: [
+                {
+                  key: "copy-codes",
+                  label: t("redemption.copySelected"),
+                  icon: isCopied("selected-redemption-codes") ? <Check className="size-3.5 stroke-1" /> : <Copy className="size-3.5 stroke-1" />,
+                  onClick: () => void copySelectedRedemptionCodes(),
+                },
+                {
+                  key: "export-codes",
+                  label: t("redemption.exportSelected"),
+                  icon: <Download className="size-3.5 stroke-1" />,
+                  onClick: () => void exportSelectedRedemptionCodes(),
+                },
+                {
+                  key: "activate",
+                  label: t("redemption.enable"),
+                  icon: <Check className="size-3.5 stroke-1" />,
+                  onClick: () => setRedemptionBulkAction("activate"),
+                },
+                {
+                  key: "deactivate",
+                  label: t("redemption.disable"),
+                  icon: <X className="size-3.5 stroke-1" />,
+                  onClick: () => setRedemptionBulkAction("deactivate"),
+                },
+                {
+                  key: "delete",
+                  label: tActions("delete"),
+                  icon: <Trash2 className="size-3.5 stroke-1" />,
+                  onClick: () => setRedemptionBulkAction("delete"),
+                },
+              ],
+            },
+          }}
+        />
 
         <Table
           viewportRef={redemptionVirtualRows.viewportRef}
@@ -417,15 +425,17 @@ export function BillingRedemptionSection({ plans, billingMode, loading }: Billin
         >
           <TableHeader>
             <TableRow>
-              <TableHead className="w-[44px] py-1.5 text-center">
-                <div className="flex h-7 items-center justify-center">
-                  <Checkbox
-                    checked={redemptionSelectAllState}
-                    onCheckedChange={(checked) => handleSelectAllRedemptions(checked === true)}
-                    disabled={redemptionTableLoading || redemptionCodes.length === 0}
-                  />
-                </div>
-              </TableHead>
+              {batchMode.active ? (
+                <TableHead className="w-[44px] py-1.5 text-center">
+                  <div className="flex h-7 items-center justify-center">
+                    <Checkbox
+                      checked={redemptionSelectAllState}
+                      onCheckedChange={(checked) => handleSelectAllRedemptions(checked === true)}
+                      disabled={redemptionTableLoading || redemptionCodes.length === 0}
+                    />
+                  </div>
+                </TableHead>
+              ) : null}
               <TableHead className="w-[168px]">{t("redemption.columns.code")}</TableHead>
               <TableHead className="w-[112px]">{t("redemption.columns.mode")}</TableHead>
               <TableHead className="w-[112px]">{t("redemption.columns.reward")}</TableHead>
@@ -436,9 +446,9 @@ export function BillingRedemptionSection({ plans, billingMode, loading }: Billin
             </TableRow>
           </TableHeader>
           <TableBody>
-            {redemptionInitialLoading ? <TableLoadingRow colSpan={8} /> : null}
-            {!redemptionTableLoading && redemptionCodes.length === 0 ? <TableEmptyRow colSpan={8}>{t("redemption.empty")}</TableEmptyRow> : null}
-            {showRedemptionRows ? <VirtualTablePaddingRow colSpan={8} height={redemptionVirtualRows.paddingTop} /> : null}
+            {redemptionInitialLoading ? <TableLoadingRow colSpan={batchMode.active ? 8 : 7} /> : null}
+            {!redemptionTableLoading && redemptionCodes.length === 0 ? <TableEmptyRow colSpan={batchMode.active ? 8 : 7}>{t("redemption.empty")}</TableEmptyRow> : null}
+            {showRedemptionRows ? <VirtualTablePaddingRow colSpan={batchMode.active ? 8 : 7} height={redemptionVirtualRows.paddingTop} /> : null}
             {showRedemptionRows
               ? redemptionVirtualRows.rows.map(({ item }) => {
                 const unavailableReason = redemptionUnavailableReason(item);
@@ -446,15 +456,17 @@ export function BillingRedemptionSection({ plans, billingMode, loading }: Billin
                 const redemptionLimitTotal = item.maxRedemptions == null ? t("redemption.unlimited") : String(item.maxRedemptions);
                 return (
                   <TableRow key={item.id} tone={unavailableReason ? "muted" : undefined} className={cn(unavailableReason && "text-muted-foreground")}>
-                    <TableCell className="w-[44px] py-1.5 text-center">
-                      <div className="flex h-7 items-center justify-center">
-                        <Checkbox
-                          checked={selectedRedemptionIDs.has(item.id)}
-                          onCheckedChange={(checked) => handleToggleRedemptionSelected(item.id, checked === true)}
-                          disabled={redemptionBulkPending}
-                        />
-                      </div>
-                    </TableCell>
+                    {batchMode.active ? (
+                      <TableCell className="w-[44px] py-1.5 text-center">
+                        <div className="flex h-7 items-center justify-center">
+                          <Checkbox
+                            checked={selectedRedemptionIDs.has(item.id)}
+                            onCheckedChange={(checked) => handleToggleRedemptionSelected(item.id, checked === true)}
+                            disabled={redemptionBulkPending}
+                          />
+                        </div>
+                      </TableCell>
+                    ) : null}
                     <TableCell className="w-[168px] max-w-[168px] py-1.5 font-mono text-xs">
                       <div className="flex h-7 items-center gap-1.5">
                         <span className="min-w-0 max-w-[112px] truncate">{displayCode}</span>
@@ -558,7 +570,7 @@ export function BillingRedemptionSection({ plans, billingMode, loading }: Billin
                 );
               })
               : null}
-            {showRedemptionRows ? <VirtualTablePaddingRow colSpan={8} height={redemptionVirtualRows.paddingBottom} /> : null}
+            {showRedemptionRows ? <VirtualTablePaddingRow colSpan={batchMode.active ? 8 : 7} height={redemptionVirtualRows.paddingBottom} /> : null}
           </TableBody>
         </Table>
 

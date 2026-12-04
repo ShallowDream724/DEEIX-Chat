@@ -197,21 +197,21 @@ export function AdminGroupsPage() {
         onQueryChange={setQuery}
         queryPlaceholder={t("searchPlaceholder")}
         loading={loading}
-        onRefresh={() => void loadGroups()}
-        refreshDisabled={loading}
-        refreshLoading={loading}
-      >
-        <Button
-          type="button"
-          size="sm"
-          className="h-7 gap-1 px-2 text-xs"
-          onClick={() => setCreateOpen(true)}
-          disabled={loading}
-        >
-          <Plus className="size-3.5 stroke-1" />
-          {t("create")}
-        </Button>
-      </TableToolbar>
+        actions={{
+          primary: {
+            key: "create",
+            label: t("create"),
+            icon: <Plus />,
+            onClick: () => setCreateOpen(true),
+            disabled: loading,
+          },
+          refresh: {
+            onClick: () => void loadGroups(),
+            disabled: loading,
+            busy: loading,
+          },
+        }}
+      />
 
       <Table>
         <TableHeader>

@@ -275,7 +275,9 @@ export function ModerationEventTable() {
           },
         ]}
         loading={loading}
-        onRefresh={() => void load()}
+        actions={{
+          refresh: { onClick: () => void load() },
+        }}
       />
 
       <Table>

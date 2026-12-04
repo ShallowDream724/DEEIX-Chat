@@ -9,7 +9,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { SpinnerLabel } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableEmptyRow, TableHead, TableHeader, TableLoadingRow, TableRow } from "@/components/ui/table";
-import { TablePagination, TableToolbar } from "@/components/ui/table-tools";
+import { TablePagination, TableToolbar, useTableBatchMode } from "@/components/ui/table-tools";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useVirtualTableRows, VirtualTablePaddingRow } from "@/components/ui/virtual-table";
 import {
@@ -62,6 +62,7 @@ export function BillingMCPToolsSection() {
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(MCP_PRICING_PAGE_SIZE_DEFAULT);
   const clearSelection = React.useCallback(() => setSelectedToolIDs(new Set()), []);
+  const batchMode = useTableBatchMode(clearSelection);
   const {
     rows,
     servers,
@@ -212,33 +213,39 @@ export function BillingMCPToolsSection() {
               ],
             },
           ]}
-          selectedCount={selectedToolIDs.size}
-          bulkContent={
-            <div className="space-y-1">
-              <BulkActionControlRow
-                icon={<CircleDollarSign className="size-3 stroke-1" />}
-                label={t("toolPricing.mcpBulkApply")}
-                onApply={applyBulkPrice}
-                disabled={loading || saving || bulkPriceNanousd === null || bulkPriceDraft.trim() === "" || selectedToolIDs.size === 0}
-              >
-                <Input
-                  type="number"
-                  min="0"
-                  step="0.000001"
-                  value={bulkPriceDraft}
-                  placeholder={t("toolPricing.mcpBulkPrice")}
-                  aria-label={t("toolPricing.mcpBulkPrice")}
-                  onChange={(event) => setBulkPriceDraft(event.target.value)}
-                  disabled={loading || saving || selectedToolIDs.size === 0}
-                  className="h-7 px-2 text-[11px]"
-                />
-              </BulkActionControlRow>
-            </div>
-          }
           loading={loading || saving}
-          onRefresh={() => void load()}
-          refreshDisabled={loading || saving}
-          refreshLoading={loading}
+          actions={{
+            refresh: {
+              onClick: () => void load(),
+              disabled: loading || saving,
+              busy: loading,
+            },
+            batch: {
+              ...batchMode,
+              count: selectedToolIDs.size,
+              content: (<div className="space-y-1">
+                  <BulkActionControlRow
+                    icon={<CircleDollarSign className="size-3 stroke-1" />}
+                    label={t("toolPricing.mcpBulkApply")}
+                    onApply={applyBulkPrice}
+                    disabled={loading || saving || bulkPriceNanousd === null || bulkPriceDraft.trim() === "" || selectedToolIDs.size === 0}
+                  >
+                    <Input
+                      type="number"
+                      min="0"
+                      step="0.000001"
+                      value={bulkPriceDraft}
+                      placeholder={t("toolPricing.mcpBulkPrice")}
+                      aria-label={t("toolPricing.mcpBulkPrice")}
+                      onChange={(event) => setBulkPriceDraft(event.target.value)}
+                      disabled={loading || saving || selectedToolIDs.size === 0}
+                      className="h-7 px-2 text-[11px]"
+                    />
+                  </BulkActionControlRow>
+                </div>
+              ),
+            },
+          }}
         />
 
         <Table
@@ -249,39 +256,43 @@ export function BillingMCPToolsSection() {
         >
           <TableHeader>
             <TableRow>
-              <TableHead className="w-[44px] py-1.5 text-center">
-                <div className="flex h-7 items-center justify-center">
-                  <Checkbox
-                    checked={allPagedSelected ? true : somePagedSelected ? "indeterminate" : false}
-                    disabled={loading || pagedRows.length === 0}
-                    onCheckedChange={(checked) => toggleSelectedPagedRows(checked === true)}
-                    aria-label={t("toolPricing.mcpSelectPageTools")}
-                  />
-                </div>
-              </TableHead>
+              {batchMode.active ? (
+                <TableHead className="w-[44px] py-1.5 text-center">
+                  <div className="flex h-7 items-center justify-center">
+                    <Checkbox
+                      checked={allPagedSelected ? true : somePagedSelected ? "indeterminate" : false}
+                      disabled={loading || pagedRows.length === 0}
+                      onCheckedChange={(checked) => toggleSelectedPagedRows(checked === true)}
+                      aria-label={t("toolPricing.mcpSelectPageTools")}
+                    />
+                  </div>
+                </TableHead>
+              ) : null}
               <TableHead>{t("toolPricing.mcpServer")}</TableHead>
               <TableHead>{t("toolPricing.tool")}</TableHead>
               <TableHead className="text-right">{t("toolPricing.price")}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {initialLoading ? <TableLoadingRow colSpan={4} /> : null}
+            {initialLoading ? <TableLoadingRow colSpan={batchMode.active ? 4 : 3} /> : null}
             {!loading && pagedRows.length === 0 ? (
-              <TableEmptyRow colSpan={4}>{t("toolPricing.mcpEmpty")}</TableEmptyRow>
+              <TableEmptyRow colSpan={batchMode.active ? 4 : 3}>{t("toolPricing.mcpEmpty")}</TableEmptyRow>
             ) : null}
-            {showRows ? <VirtualTablePaddingRow colSpan={4} height={mcpVirtualRows.paddingTop} /> : null}
+            {showRows ? <VirtualTablePaddingRow colSpan={batchMode.active ? 4 : 3} height={mcpVirtualRows.paddingTop} /> : null}
             {showRows
               ? mcpVirtualRows.rows.map(({ item: row }) => (
                   <TableRow key={row.toolID} selected={selectedToolIDs.has(row.toolID)}>
-                    <TableCell className="w-[44px] whitespace-nowrap py-1.5">
-                      <div className="flex h-7 items-center justify-center">
-                        <Checkbox
-                          checked={selectedToolIDs.has(row.toolID)}
-                          onCheckedChange={(checked) => toggleSelectedRow(row.toolID, checked === true)}
-                          aria-label={t("toolPricing.mcpSelectTool", { name: row.toolLabel })}
-                        />
-                      </div>
-                    </TableCell>
+                    {batchMode.active ? (
+                      <TableCell className="w-[44px] whitespace-nowrap py-1.5">
+                        <div className="flex h-7 items-center justify-center">
+                          <Checkbox
+                            checked={selectedToolIDs.has(row.toolID)}
+                            onCheckedChange={(checked) => toggleSelectedRow(row.toolID, checked === true)}
+                            aria-label={t("toolPricing.mcpSelectTool", { name: row.toolLabel })}
+                          />
+                        </div>
+                      </TableCell>
+                    ) : null}
                     <TableCell className="whitespace-nowrap py-1.5 text-xs text-muted-foreground">{row.serverName}</TableCell>
                     <TableCell className="w-full max-w-0 py-1.5 text-xs text-foreground">
                       <div className="flex min-w-0 flex-col">
@@ -312,7 +323,7 @@ export function BillingMCPToolsSection() {
                   </TableRow>
                 ))
               : null}
-            {showRows ? <VirtualTablePaddingRow colSpan={4} height={mcpVirtualRows.paddingBottom} /> : null}
+            {showRows ? <VirtualTablePaddingRow colSpan={batchMode.active ? 4 : 3} height={mcpVirtualRows.paddingBottom} /> : null}
           </TableBody>
         </Table>
 

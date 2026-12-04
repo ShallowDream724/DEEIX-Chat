@@ -632,7 +632,9 @@ export function SubscriptionUsageLog({
           options: sortOptions,
         }}
         loading={loading}
-        onRefresh={onRefresh}
+        actions={{
+          refresh: { onClick: onRefresh },
+        }}
       />
 
       <Table

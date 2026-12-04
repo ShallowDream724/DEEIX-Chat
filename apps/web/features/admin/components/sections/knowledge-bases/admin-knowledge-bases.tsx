@@ -35,7 +35,7 @@ import {
   TableLoadingRow,
   TableRow,
 } from "@/components/ui/table";
-import { TableToolbar } from "@/components/ui/table-tools";
+import { TableToolbar, useTableBatchMode } from "@/components/ui/table-tools";
 import { useAdminKnowledgeBasesFeature } from "@/features/admin/hooks/use-admin-knowledge-bases-feature";
 import { AdminPlatformFilesDialog } from "@/features/admin/components/sections/knowledge-bases/knowledge-bases-platform-files-dialog";
 import {
@@ -59,6 +59,7 @@ export function AdminKnowledgeBasesPage() {
   const [detailOpen, setDetailOpen] = React.useState(false);
   const [platformFilesOpen, setPlatformFilesOpen] = React.useState(false);
   const { list, detail } = page;
+  const batchMode = useTableBatchMode(list.clearSelection);
   const selectedIDs = React.useMemo(() => new Set(list.selectedIDs), [list.selectedIDs]);
   const dateFormatter = React.useMemo(
     () => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }),
@@ -108,51 +109,57 @@ export function AdminKnowledgeBasesPage() {
                   { value: "files", label: t("sort.files") },
                 ],
               }}
-              selectedCount={list.selectedIDs.length}
-              bulkActions={[{
-                key: "delete",
-                label: t("bulkDeleteAction"),
-                icon: <Trash2 className="size-3.5 stroke-1" />,
-                onClick: list.requestBulkDelete,
-                disabled: list.bulkDeleting,
-              }]}
               loading={list.loading || list.bulkDeleting}
-              onRefresh={list.refresh}
-            >
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-7 gap-1 px-2 text-xs shadow-none"
-                onClick={() => setPlatformFilesOpen(true)}
-              >
-                <HardDrive className="size-3.5 stroke-1" />
-                {t("localFiles")}
-              </Button>
-              <Button type="button" size="sm" className="h-7 gap-1 px-2 text-xs" onClick={list.create}>
-                <Plus className="size-3.5 stroke-1" />
-                {t("create")}
-              </Button>
-            </TableToolbar>
+              actions={{
+                primary: {
+                  key: "create",
+                  label: t("create"),
+                  icon: <Plus />,
+                  onClick: list.create,
+                },
+                secondary: [
+                  {
+                    key: "files",
+                    label: t("localFiles"),
+                    icon: <HardDrive />,
+                    onClick: () => setPlatformFilesOpen(true),
+                  },
+                ],
+                refresh: { onClick: list.refresh },
+                batch: {
+                  ...batchMode,
+                  count: list.selectedIDs.length,
+                  commands: [{
+                    key: "delete",
+                    label: t("bulkDeleteAction"),
+                    icon: <Trash2 className="size-3.5 stroke-1" />,
+                    onClick: list.requestBulkDelete,
+                    disabled: list.bulkDeleting,
+                  }],
+                },
+              }}
+            />
 
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-[44px] py-1.5 text-center">
-                    <div className="flex h-7 items-center justify-center">
-                      <Checkbox
-                        checked={
-                          list.items.length > 0 && list.selectedIDs.length === list.items.length
-                            ? true
-                            : list.selectedIDs.length > 0
-                              ? "indeterminate"
-                              : false
-                        }
-                        onCheckedChange={(checked) => checked ? list.selectAll() : list.clearSelection()}
-                        aria-label={t("selectAll")}
-                      />
-                    </div>
-                  </TableHead>
+                  {batchMode.active ? (
+                    <TableHead className="w-[44px] py-1.5 text-center">
+                      <div className="flex h-7 items-center justify-center">
+                        <Checkbox
+                          checked={
+                            list.items.length > 0 && list.selectedIDs.length === list.items.length
+                              ? true
+                              : list.selectedIDs.length > 0
+                                ? "indeterminate"
+                                : false
+                          }
+                          onCheckedChange={(checked) => checked ? list.selectAll() : list.clearSelection()}
+                          aria-label={t("selectAll")}
+                        />
+                      </div>
+                    </TableHead>
+                  ) : null}
                   <TableHead className="min-w-[260px]">{t("columns.name")}</TableHead>
                   <TableHead className="w-[112px] text-center">{t("columns.sources")}</TableHead>
                   <TableHead className="w-[88px] text-center">{t("columns.status")}</TableHead>
@@ -161,9 +168,9 @@ export function AdminKnowledgeBasesPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {list.loading && list.items.length === 0 ? <TableLoadingRow colSpan={6} /> : null}
+                {list.loading && list.items.length === 0 ? <TableLoadingRow colSpan={batchMode.active ? 6 : 5} /> : null}
                 {!list.loading && list.items.length === 0 ? (
-                  <TableEmptyRow colSpan={6}>{list.query.trim() ? t("searchEmpty") : t("empty")}</TableEmptyRow>
+                  <TableEmptyRow colSpan={batchMode.active ? 6 : 5}>{list.query.trim() ? t("searchEmpty") : t("empty")}</TableEmptyRow>
                 ) : null}
                 {list.items.map((item) => (
                   <TableRow
@@ -173,15 +180,17 @@ export function AdminKnowledgeBasesPage() {
                     tone={!item.enabled ? "muted" : undefined}
                     onClick={() => openDetail(item.publicID)}
                   >
-                    <TableCell className="w-[44px] py-1.5 text-center" onClick={(event) => event.stopPropagation()}>
-                      <div className="flex h-7 items-center justify-center">
-                        <Checkbox
-                          checked={selectedIDs.has(item.publicID)}
-                          onCheckedChange={(checked) => list.toggleSelection(item.publicID, checked === true)}
-                          aria-label={t("selectKnowledgeBase")}
-                        />
-                      </div>
-                    </TableCell>
+                    {batchMode.active ? (
+                      <TableCell className="w-[44px] py-1.5 text-center" onClick={(event) => event.stopPropagation()}>
+                        <div className="flex h-7 items-center justify-center">
+                          <Checkbox
+                            checked={selectedIDs.has(item.publicID)}
+                            onCheckedChange={(checked) => list.toggleSelection(item.publicID, checked === true)}
+                            aria-label={t("selectKnowledgeBase")}
+                          />
+                        </div>
+                      </TableCell>
+                    ) : null}
                     <TableCell className="max-w-[460px] py-1.5">
                       <div className="flex min-w-0 items-center gap-2.5">
                         <BookOpen className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.4} />

@@ -98,6 +98,8 @@
     "filter": "筛选",
     "sort": "排序",
     "bulk": "批量",
+    "batchSelect": "批量选择",
+    "moreActions": "更多操作",
     "refresh": "刷新",
     "selectedItems": "已选 {count} 项",
     "pagination": "共 {total} 条，第 {page} / {pageCount} 页",

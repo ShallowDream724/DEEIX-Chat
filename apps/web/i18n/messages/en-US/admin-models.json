@@ -41,7 +41,8 @@
     "image_gen": "Image generation",
     "image_edit": "Image editing",
     "video_gen": "Video generation",
-    "video_extension": "Video extension"
+    "video_extension": "Video extension",
+    "embedding": "Embedding"
   },
   "table": {
     "searchPlaceholder": "Search model, vendor, group, or description",

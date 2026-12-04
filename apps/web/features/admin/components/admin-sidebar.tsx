@@ -57,6 +57,8 @@ export function AdminSidebar({
   const activeSection = resolveAdminSectionFromPath(pathname, basePath)?.id ?? DEFAULT_ADMIN_SECTION;
   const { flags } = useCapabilities();
   const activeLinkRef = React.useRef<HTMLAnchorElement | null>(null);
+  const sectionNavigationRef = React.useRef<HTMLElement | null>(null);
+  const [overflowEdges, setOverflowEdges] = React.useState({ start: false, end: false });
   const cachedLatestRelease = React.useSyncExternalStore(
     subscribeLatestReleaseChange,
     getCachedLatestReleaseSnapshot,
@@ -74,23 +76,49 @@ export function AdminSidebar({
     [t],
   );
 
+  const updateOverflowEdges = React.useCallback(() => {
+    const navigation = sectionNavigationRef.current;
+    if (!navigation) return;
+    const start = navigation.scrollLeft > 1;
+    const end = navigation.scrollLeft + navigation.clientWidth < navigation.scrollWidth - 1;
+    setOverflowEdges((previous) => previous.start === start && previous.end === end ? previous : { start, end });
+  }, []);
+
   React.useEffect(() => {
     activeLinkRef.current?.scrollIntoView({
       block: "nearest",
-      inline: "center",
+      inline: "nearest",
     });
-  }, [activeSection]);
+  }, [activeSection, visibleSections]);
+
+  React.useEffect(() => {
+    const navigation = sectionNavigationRef.current;
+    if (!navigation) return;
+    const observer = new ResizeObserver(updateOverflowEdges);
+    observer.observe(navigation);
+    for (const item of navigation.children) observer.observe(item);
+    updateOverflowEdges();
+    return () => observer.disconnect();
+  }, [updateOverflowEdges, visibleSections]);
 
   return (
-    <aside className="w-full shrink-0 xl:max-w-64">
+    <aside className="w-full min-w-0 shrink-0 xl:max-w-64">
       <div className="space-y-3 xl:sticky xl:top-6 xl:space-y-5">
         <div className="flex h-9 items-center px-1 xl:h-10">
           <h1 className="text-xl font-semibold tracking-normal xl:text-2xl">{t("adminTitle")}</h1>
         </div>
 
         <nav
+          ref={sectionNavigationRef}
           aria-label={t("adminTitle")}
-          className="flex gap-1.5 overflow-x-auto overscroll-x-contain pb-1 [scrollbar-width:none] [-ms-overflow-style:none] xl:grid xl:gap-1 xl:overflow-visible xl:pb-0 [&::-webkit-scrollbar]:hidden"
+          onScroll={updateOverflowEdges}
+          className={cn(
+            "flex gap-1.5 overflow-x-auto overscroll-x-contain px-2 pb-1 [scrollbar-width:none] [-ms-overflow-style:none] xl:grid xl:gap-1 xl:overflow-visible xl:px-0 xl:pb-0 [&::-webkit-scrollbar]:hidden",
+            overflowEdges.start && overflowEdges.end && "mask-[linear-gradient(90deg,transparent,#000_12px,#000_calc(100%_-_12px),transparent)]",
+            overflowEdges.start && !overflowEdges.end && "mask-[linear-gradient(90deg,transparent,#000_12px)]",
+            !overflowEdges.start && overflowEdges.end && "mask-[linear-gradient(270deg,transparent,#000_12px)]",
+            "xl:mask-none",
+          )}
         >
           {visibleSections.map((item) => {
             const active = item.id === activeSection;
@@ -109,7 +137,7 @@ export function AdminSidebar({
                     : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-accent-foreground",
                 )}
               >
-                <span className="truncate">{sectionLabel(item.id, item.label)}</span>
+                <span className="xl:truncate">{sectionLabel(item.id, item.label)}</span>
                 {item.id === "about" && updateRelease ? (
                   <Tooltip>
                     <TooltipTrigger asChild>

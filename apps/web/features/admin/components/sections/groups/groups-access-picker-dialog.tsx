@@ -1,5 +1,6 @@
 "use client";
 
+import { LoaderCircle } from "lucide-react";
 import * as React from "react";
 import { useTranslations } from "next-intl";
 
@@ -15,7 +16,6 @@ import {
   DialogHeightTransition,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { SpinnerLabel } from "@/components/ui/spinner";
 import {
   Table,
   TableBody,
@@ -387,32 +387,30 @@ function GroupAccessTable({
         queryPlaceholder={searchPlaceholder}
         filters={filters}
         loading={busy}
-        onRefresh={onRefresh}
-        refreshDisabled={busy}
-        refreshLoading={loading}
-        className="min-h-9 py-0"
-      >
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          className="h-7 px-2 text-xs shadow-none"
-          disabled={busy || total === 0}
-          onClick={onSelectAllResults}
-        >
-          {bulkLoading ? <SpinnerLabel>{t("selecting")}</SpinnerLabel> : t("selectAllResults")}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          className="h-7 px-2 text-xs shadow-none"
-          disabled={busy || selectedIDs.size === 0}
-          onClick={onClearSelection}
-        >
-          {t("clearSelection")}
-        </Button>
-      </TableToolbar>
+        actions={{
+          secondary: [
+            {
+              key: "select-all",
+              label: bulkLoading ? t("selecting") : t("selectAllResults"),
+              icon: bulkLoading ? <LoaderCircle /> : undefined,
+              onClick: onSelectAllResults,
+              disabled: busy || total === 0,
+              busy: bulkLoading,
+            },
+            {
+              key: "clear",
+              label: t("clearSelection"),
+              onClick: onClearSelection,
+              disabled: busy || selectedIDs.size === 0,
+            },
+          ],
+          refresh: {
+            onClick: onRefresh,
+            disabled: busy,
+            busy: loading,
+          },
+        }}
+      />
 
       <Table
         shellClassName="rounded-md"

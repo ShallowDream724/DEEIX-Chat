@@ -98,6 +98,8 @@
     "filter": "Filter",
     "sort": "Sort",
     "bulk": "Bulk",
+    "batchSelect": "Batch selection",
+    "moreActions": "More actions",
     "refresh": "Refresh",
     "selectedItems": "{count} selected",
     "pagination": "{total} total, page {page} / {pageCount}",

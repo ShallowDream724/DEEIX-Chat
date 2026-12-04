@@ -325,19 +325,17 @@ export function ConversationPromptPresetsSection() {
               queryPlaceholder={activeSearchPlaceholder}
               onQueryChange={active.setQuery}
               loading={activeLoading}
-              onRefresh={() => void active.load()}
-            >
-              <Button
-                type="button"
-                size="sm"
-                className="h-7 gap-1 text-xs"
-                onClick={active.openCreate}
-                disabled={activeLoading}
-              >
-                <Plus className="size-3.5 stroke-1" />
-                {activeCreateLabel}
-              </Button>
-            </TableToolbar>
+              actions={{
+                primary: {
+                  key: "create",
+                  label: activeCreateLabel,
+                  icon: <Plus />,
+                  onClick: active.openCreate,
+                  disabled: activeLoading,
+                },
+                refresh: { onClick: () => void active.load() },
+              }}
+            />
           </div>
 
           {activeType === "components" ? (
