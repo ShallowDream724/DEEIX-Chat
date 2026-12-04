@@ -32,15 +32,29 @@ const copy = {
   },
 };
 
-function AnnouncementMeta({ item, labels, date, colors }: {
-  item: AnnouncementResponse; labels: (typeof copy)[MobileLocale]['types']; date: string; colors: ChatTheme;
+// The type accents and unread dot use web's fixed Tailwind hues, not the theme: some themes make danger near-black.
+const typeAccent = {
+  critical: ['#ef4444', '#f87171'], warning: ['#eab308', '#facc15'], info: ['#3b82f6', '#60a5fa'], normal: ['#10b981', '#34d399'],
+} as const;
+const unreadDot = ['#ef4444', '#f87171'] as const;
+
+// Hermes on Android formats every locale's numeric date as month/day/year, so build web's pattern directly.
+function formatDate(value: string, locale: MobileLocale) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '-';
+  const [year, month, day] = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part) => String(part).padStart(2, '0'));
+  return locale === 'zh-CN' ? `${year}/${month}/${day}` : `${month}/${day}/${year}`;
+}
+
+function AnnouncementMeta({ item, labels, locale, colors, dark }: {
+  item: AnnouncementResponse; labels: (typeof copy)[MobileLocale]['types']; locale: MobileLocale; colors: ChatTheme; dark: boolean;
 }) {
   const type = normalizeAnnouncementType(item.type);
-  const important = type === 'critical' || type === 'warning';
-  const color = type === 'critical' ? colors.danger : type === 'warning' ? colors.accent : colors.muted;
+  const accent = type === 'general' ? colors.border : typeAccent[type][dark ? 1 : 0];
   return <View style={styles.meta}>
-    <Text style={[styles.metaText, important && styles.important, { color }]}>{labels[type]}</Text>
-    <Text style={[styles.metaText, styles.date, { color: colors.muted }]}>{date}</Text>
+    <View style={[styles.accent, { backgroundColor: accent }]} />
+    <Text style={[styles.metaText, (type === 'critical' || type === 'warning') && styles.important, { color: colors.muted }]}>{labels[type]}</Text>
+    <Text style={[styles.metaText, styles.date, { color: colors.muted }]}>{formatDate(item.updatedAt, locale)}</Text>
   </View>;
 }
 
@@ -63,11 +77,7 @@ export function AnnouncementPanel({ session, locale, queue, onRetry, onRead, onC
   const items = useMemo(() => sortAnnouncements(originalItems.map((item) => markedIDs.has(item.id)
     ? { ...item, closedAt: item.updatedAt } : item), sort), [markedIDs, originalItems, sort]);
   const hasUnread = items.some((item) => !isAnnouncementRead(item));
-  const dateFormat = useMemo(() => new Intl.DateTimeFormat(locale, {
-    year: 'numeric', month: '2-digit', day: '2-digit',
-  }), [locale]);
-  const meta = (item: AnnouncementResponse) => <AnnouncementMeta item={item} labels={t.types}
-    date={dateFormat.format(new Date(item.updatedAt))} colors={colors} />;
+  const meta = (item: AnnouncementResponse) => <AnnouncementMeta item={item} labels={t.types} locale={locale} colors={colors} dark={dark} />;
 
   const markRead = useCallback((targets: AnnouncementResponse[]) => {
     const unread = targets.filter((item) => !isAnnouncementRead(item) && !marked.current.has(item.id));
@@ -116,7 +126,7 @@ export function AnnouncementPanel({ session, locale, queue, onRetry, onRead, onC
               return <Pressable key={item.id} accessibilityRole="button" accessibilityHint={unread ? t.unread : undefined}
                 onPress={() => setSelected(item)} style={({ pressed }) => [styles.row,
                   { borderColor: colors.border, backgroundColor: pressed ? colors.bubble : 'transparent' }]}>
-                <View style={[styles.dot, { backgroundColor: unread ? colors.danger : 'transparent' }]} />
+                <View style={[styles.dot, { backgroundColor: unread ? unreadDot[dark ? 1 : 0] : 'transparent' }]} />
                 <View style={styles.rowBody}>
                   <Text numberOfLines={2} style={[styles.rowTitle, { color: colors.foreground, fontWeight: unread ? '600' : '500' }]}>{item.title}</Text>
                   {meta(item)}
@@ -155,6 +165,7 @@ const styles = StyleSheet.create({
   rowBody: { flex: 1, minWidth: 0, gap: 3 },
   rowTitle: { fontSize: 15 },
   meta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 2 },
+  accent: { width: 2, height: 11, borderRadius: 1, marginEnd: -4 },
   metaText: { fontSize: 12 },
   important: { fontWeight: '600' },
   date: { fontVariant: ['tabular-nums'] },
