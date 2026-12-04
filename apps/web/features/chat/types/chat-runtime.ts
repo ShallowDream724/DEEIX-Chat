@@ -7,6 +7,7 @@ import type {
 import type { ConversationOptions } from "@/shared/api/conversation-types";
 import type { PublicModelPricingDTO } from "@/shared/api/model-types";
 import type { ModelControl, ModelControlPlacement, ModelNativeToolConfig, ModelReasoningCapability, ReasoningEffortLevel } from "@/entities/model";
+import type { ModelModality } from "@/features/chat/model/model-modalities";
 
 export type ViewerProfile = {
   name: string;
@@ -47,10 +48,6 @@ export type ChatModelOption = {
   // Context window in tokens (administrator setting, else models.dev); null when unknown.
   contextWindow: number | null;
 };
-
-export const MODEL_MODALITIES = ["text", "image", "pdf", "audio", "video", "document", "attachment"] as const;
-
-export type ModelModality = (typeof MODEL_MODALITIES)[number];
 
 type ModelMediaTaskConfig = {
   enabled: boolean;

@@ -1,7 +1,7 @@
 import { compactModelLabels } from "@deeix/core";
 import {
-  Brain, Check, ChevronLeft, ChevronRight, CircleDollarSign, Cpu, FileSearch, Globe, ImageIcon, Link2, TicketSlash,
-  List, Mic, Minus, Pin, Plus, Search, SlidersHorizontal, Terminal, Video, Volume2, Wrench,
+  AudioLines, Brain, Check, ChevronLeft, ChevronRight, CircleDollarSign, Cpu, Files, FileSearch, FileText, Globe, ImageIcon, Link2,
+  List, Mic, Minus, Paperclip, Pin, Plus, Search, SlidersHorizontal, Terminal, TicketSlash, Type, Video, Wrench,
 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -9,6 +9,9 @@ import {
   Text, TextInput, useWindowDimensions, View,
 } from "react-native";
 import Svg, { Circle, Path, SvgUri } from "react-native-svg";
+import { describeInputModalities, mediaModalities, MODALITY_ICON_NAMES, parseModelModalities } from "../../../web/features/chat/model/model-modalities";
+import enChat from "../../../web/i18n/messages/en-US/chat.json";
+import zhChat from "../../../web/i18n/messages/zh-CN/chat.json";
 import { ComposerAttachmentButton } from "./composer-attachment-button";
 import { EffortSlider, effortTint } from "./effort-slider";
 import { orderEffortOptions } from "./effort-levels";
@@ -59,8 +62,7 @@ const builtinControlIcons = {
   "list-tree": List, terminal: Terminal, "square-terminal": Terminal, code: Terminal,
   settings: SlidersHorizontal, "sliders-horizontal": SlidersHorizontal, wrench: Wrench,
 };
-const modalityIcons = { image: ImageIcon, audio: Volume2, video: Video, pdf: FileSearch, document: FileSearch };
-const modalityLabels = { image: "图片", audio: "音频", video: "视频", pdf: "PDF", document: "文档" };
+const modalityIcons = { Type, Image: ImageIcon, FileText, AudioLines, Video, Files, Paperclip };
 export function ModelMark({ icon, origin, color, size = 16 }: { icon?: string; origin: string; color: string; size?: number }) {
   const url = modelAssetURL(icon, origin);
   const [failed, setFailed] = useState<string | null>(null);
@@ -92,6 +94,8 @@ export function ModelControls({
   onPanel, onSelect, onControl, onTool, onPin, onOptions, onPhotoQuestion, onOpenAttachments,
 }: Props) {
   const { width, fontScale } = useWindowDimensions();
+  const english = /^en(?:[-_]|$)/i.test(session?.user.locale ?? "");
+  const { title: inputTitle, separator, ...modalityNames } = (english ? enChat : zhChat).modelPicker.inputModalities;
   const shortNames = useMemo(() => {
     const labels = compactModelLabels(models.map((entry) => ({ id: entry.platformModelName, name: modelDisplayName(entry) })));
     return new Map(models.map((entry, index) => [entry.platformModelName, labels[index]]));
@@ -162,19 +166,23 @@ export function ModelControls({
   function modelRows(entries: ComposerModel[]) {
     return entries.map((entry) => {
       const selected = entry.platformModelName === model?.platformModelName;
-      const modalities = entry.inputModalities?.filter((key): key is keyof typeof modalityIcons => Object.hasOwn(modalityIcons, key)) ?? [];
+      const modalities = parseModelModalities(entry.inputModalities);
+      const description = describeInputModalities(modalities, { title: inputTitle, separator, names: modalityNames });
       const name = modelDisplayName(entry);
       const PriceIcon = entry.pricing?.isFree ? TicketSlash : CircleDollarSign;
       return (
         <View key={entry.platformModelName} style={{ flexDirection: "row", alignItems: "center", borderRadius: 7, backgroundColor: selected ? palette.chip : undefined }}>
         <Pressable accessibilityRole="button" accessibilityState={{ selected }}
-          accessibilityLabel={modalities.length ? `${name}，支持${modalities.map((key) => modalityLabels[key]).join("、")}` : name}
+          accessibilityLabel={description ? `${name}${english ? ", " : "，"}${description}` : name}
           onPress={() => { onSelect(entry.platformModelName); close(); }} style={({ pressed }) => [styles.row, { flex: 1 }, pressed && { backgroundColor: palette.chip }]}>
           <ModelMark icon={entry.icon || entry.providerIcon || entry.vendorIcon} origin={origin} color={palette.quiet} />
           <Text style={[styles.rowLabel, styles.normalLabel, { color: palette.ink }]} numberOfLines={2}>{name}</Text>
-          <View style={styles.modalities} importantForAccessibility="no-hide-descendants">
-            {modalities.map((key) => { const Icon = modalityIcons[key]; return <Icon key={key} size={13} color={palette.quiet} strokeWidth={1.75} />; })}
-          </View>
+          {description ? <View style={styles.modalities} importantForAccessibility="no-hide-descendants">
+            {mediaModalities(modalities).map((modality) => {
+              const Icon = modalityIcons[MODALITY_ICON_NAMES[modality]];
+              return <Icon key={modality} size={13} color={palette.quiet} strokeWidth={1.8} />;
+            })}
+          </View> : null}
           {selected ? <Check size={16} color={palette.active} /> : null}
         </Pressable>
         {billingEnabled && entry.pricing && entry.source !== "personal" && <Pressable accessibilityRole="button" accessibilityLabel={`查看${name}价格`}

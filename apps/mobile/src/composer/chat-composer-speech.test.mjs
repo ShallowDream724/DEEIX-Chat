@@ -66,7 +66,7 @@ class AnimatedValue {
   interpolate() { return 0.5; }
 }
 
-const icons = 'ArrowUp BookOpen CirclePlus FileText Images Maximize2 Minimize2 Paperclip Square Sparkles Wrench X Brain Check ChevronLeft ChevronRight CircleDollarSign Cpu FileSearch Globe ImageIcon Link2 TicketSlash List Mic Minus Pin Plus Search SlidersHorizontal Terminal Video Volume2 Pencil Clapperboard GitFork HatGlasses PanelLeft Repeat2 Trash2 WandSparkles'.split(' ');
+const icons = 'ArrowUp AudioLines BookOpen CirclePlus Files FileText Images Maximize2 Minimize2 Paperclip Square Sparkles Type Wrench X Brain Check ChevronLeft ChevronRight CircleDollarSign Cpu FileSearch Globe ImageIcon Link2 TicketSlash List Mic Minus Pin Plus Search SlidersHorizontal Terminal Video Volume2 Pencil Clapperboard GitFork HatGlasses PanelLeft Repeat2 Trash2 WandSparkles'.split(' ');
 const mocks = {
   'expo-crypto': { randomUUID: () => '00000000-0000-4000-8000-000000000001' },
   react: React,
@@ -376,6 +376,41 @@ test('a typed draft moves the attachment button out of the input and keeps the d
   assert.equal(hiddenTools.pointerEvents, 'none');
   assert.equal(hiddenTools.importantForAccessibility, 'no-hide-descendants');
   assert.ok(chat.label('正在倾听，点此结束'));
+});
+
+test('model rows show the Web input icons and description in canonical order', async (t) => {
+  const chat = await mount(t, { models: [{ ...model,
+    inputModalities: ['video', 'pdf', 'text', 'attachment', 'document', 'image', 'audio', 'attachment', 'question_search'],
+  }] });
+  await chat.press(model.platformModelName);
+  await chat.press(`切换模型，当前为${model.platformModelName}`);
+  await act(() => hostProps.get(chat.text('其他').node.parentNode).onPress());
+
+  const row = chat.label(`${model.platformModelName}，支持输入：图片、PDF、音频、视频、文档、文件`);
+  assert.ok(row);
+  const badges = chat.find(({ importantForAccessibility }) => importantForAccessibility === 'no-hide-descendants', row.node);
+  assert.deepEqual(badges.node.childNodes.map((node) => hostProps.get(node).name),
+    ['ImageIcon', 'FileText', 'AudioLines', 'Video', 'Files', 'Paperclip']);
+});
+
+test('channel-specific file badges follow the effective inputs supplied for each model', async (t) => {
+  const channel = { ...model, vendorName: '本地渠道', protocolsJSON: '["chat01"]' };
+  const chat = await mount(t, { models: [
+    { ...channel, platformModelName: '支持原件', inputModalities: ['attachment', 'image', 'text'] },
+    { ...channel, platformModelName: '仅文本', inputModalities: ['text'] },
+    { ...channel, platformModelName: '能力未知', outputModalities: ['image'] },
+  ] });
+  await chat.press('支持原件');
+  await chat.press('切换模型，当前为支持原件');
+  await act(() => hostProps.get(chat.text('本地渠道').node.parentNode).onPress());
+
+  const attachmentRow = chat.label('支持原件，支持输入：图片、文件');
+  assert.ok(chat.find(({ name }) => name === 'Paperclip', attachmentRow.node));
+  for (const name of ['仅文本', '能力未知']) {
+    const row = chat.label(name);
+    assert.ok(row);
+    assert.equal(chat.find(({ importantForAccessibility }) => importantForAccessibility === 'no-hide-descendants', row.node), undefined);
+  }
 });
 
 for (const [name, viewport, lastCompact, firstExpanded] of [

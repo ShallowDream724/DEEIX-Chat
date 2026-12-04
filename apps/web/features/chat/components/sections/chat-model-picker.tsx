@@ -10,8 +10,9 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { InputGroupButton } from "@/components/ui/input-group";
-import type { ChatModelOption, ModelModality } from "@/features/chat/types/chat-runtime";
+import type { ChatModelOption } from "@/features/chat/types/chat-runtime";
 import { useChatPopoverAlignOffset } from "@/features/chat/hooks/use-chat-popover-align-offset";
+import { describeInputModalities, mediaModalities, MODALITY_ICON_NAMES, type InputModalityLabels, type ModelModality } from "@/features/chat/model/model-modalities";
 import {
   resolveDesktopMenuListMaxHeight,
   resolveDesktopModelMenuListMaxHeight,
@@ -472,35 +473,7 @@ function formatTokenQuantity(value: number): string {
   return String(value);
 }
 
-const MODALITY_ICONS: Record<ModelModality, React.ComponentType<{ className?: string; strokeWidth?: number }>> = {
-  text: Type,
-  image: ImageIcon,
-  pdf: FileText,
-  audio: AudioLines,
-  video: Video,
-  document: Files,
-  attachment: Paperclip,
-};
-
-// Text is implied for every chat model, so only the other modalities are worth pointing out.
-function mediaModalities(modalities: readonly ModelModality[]): ModelModality[] {
-  return modalities.filter((modality) => modality !== "text");
-}
-
-type InputModalityLabels = {
-  title: string;
-  separator: string;
-  names: Record<ModelModality, string>;
-};
-
-// "Input: image, video" style label; null when the model accepts nothing beyond text.
-function describeInputModalities(modalities: ModelModality[], labels: InputModalityLabels): string | null {
-  const visible = mediaModalities(modalities);
-  if (visible.length === 0) {
-    return null;
-  }
-  return `${labels.title}${visible.map((modality) => labels.names[modality]).join(labels.separator)}`;
-}
+const MODALITY_ICONS = { Type, Image: ImageIcon, FileText, AudioLines, Video, Files, Paperclip };
 
 // The row's own modality icons, for layouts without the detail pane. The description doubles as the
 // tooltip and the accessible name.
@@ -523,7 +496,7 @@ function InputModalityIcons({
       title={description}
     >
       {mediaModalities(modalities).map((modality) => {
-        const Icon = MODALITY_ICONS[modality];
+        const Icon = MODALITY_ICONS[MODALITY_ICON_NAMES[modality]];
         return <Icon key={modality} className="size-3" strokeWidth={1.8} />;
       })}
     </span>
@@ -782,7 +755,7 @@ function ModalityIcons({ modalities, labels }: { modalities: ModelModality[]; la
   return (
     <span className="flex items-center gap-1.5" role="list">
       {modalities.map((modality) => {
-        const Icon = MODALITY_ICONS[modality];
+        const Icon = MODALITY_ICONS[MODALITY_ICON_NAMES[modality]];
         const name = labels.names[modality];
         return (
           <span key={modality} role="listitem" title={name} className="inline-flex">
