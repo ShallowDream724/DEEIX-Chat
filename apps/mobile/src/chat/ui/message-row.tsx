@@ -1,6 +1,6 @@
 import * as Clipboard from 'expo-clipboard';
 import { ChevronLeft, ChevronRight, Check, Copy, FileText, Image as ImageIcon, MoreHorizontal, Paperclip, RefreshCw, Sparkles, Square, Volume2, X } from 'lucide-react-native';
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { pickFileAttachments, pickImageAttachments } from '../../media/attachments';
 import type { MobileSession } from '../../session/types';
@@ -11,8 +11,8 @@ import { IconButton, TextButton, type PanelAnchor } from './controls';
 import { inlinePictureURI, isImageAttachment } from './message-attachment-source';
 import { MessageImageThumbnail } from './message-image-thumbnail';
 import { MessageMarkdown } from './message-markdown';
-import { MessageTrace } from './message-trace';
-import { hasInlineTrace } from './message-trace-model';
+import { MessageTrace, ReplyProcessDisclosure } from './message-trace';
+import { completedReplyProcess, hasInlineTrace, hasSystemTrace } from './message-trace-model';
 import type { ChatRuntime } from '../runtime/use-chat-runtime';
 import { MessageTime } from './message-time';
 import { MessageUserBubble } from './message-user-bubble';
@@ -73,7 +73,8 @@ export const MessageRow = memo(function MessageRow({ message, actions, colors, s
   const onFile = useCallback((file: ChatMessageAttachment, frame?: PanelAnchor) => actions.file(file, frame, message), [actions, message]);
   const mediaReply = !user && ['image', 'video'].includes(message.contentType) && message.attachmentsList.length > 0;
   const canChange = !busy && !message.streaming && Boolean(message.publicID);
-  const hasTrace = hasInlineTrace(message.processTrace, message.reasoningText, display.showTrace);
+  const process = useMemo(() => completedReplyProcess(message), [message]);
+  const hasTrace = Boolean(process) || hasInlineTrace(message.processTrace, message.reasoningText, display.showTrace);
   const status = message.errorMessage || (message.status === 'interrupted' ? '生成已中断' : '');
   const debug = messageUpstreamDebug(message);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
@@ -87,18 +88,23 @@ export const MessageRow = memo(function MessageRow({ message, actions, colors, s
 
   if (editing) return <View style={[styles.row, user && styles.userRow]}><MessageEditor message={message} actions={actions} colors={colors} onEnd={onEditEnd} /></View>;
 
+  const attachments = message.attachmentsList.length > 0 && <View style={[styles.attachments, user && styles.userAttachments]}>
+    {message.attachmentsList.map((file, index) => <AttachmentCard key={file.fileID || `${file.fileName}-${index}`} file={file} session={session} colors={colors}
+      previewEnabled={previewEnabled} large={mediaReply} onPress={(frame) => onFile(file, frame)} />)}
+  </View>;
+  const traceProps = { message, colors, display, temporary, loaders: actions, onImage, assetAccess: { session, previewEnabled } };
+  const trace = hasTrace && !user && <MessageTrace {...traceProps} scope={process ? 'agent' : 'all'} lastProcessSeq={process?.lastProcessSeq} />;
   return (
     <View style={[styles.row, user && styles.userRow]}>
-      {message.attachmentsList.length > 0 && <View style={[styles.attachments, user && styles.userAttachments]}>
-        {message.attachmentsList.map((file, index) => <AttachmentCard key={file.fileID || `${file.fileName}-${index}`} file={file} session={session} colors={colors}
-          previewEnabled={previewEnabled} large={mediaReply} onPress={(frame) => onFile(file, frame)} />)}
-      </View>}
+      {!process && attachments}
       {user ? Boolean(message.content.trim()) && (
         <MessageUserBubble content={message.content} colors={colors} session={session} display={display} previewEnabled={previewEnabled}
           onOpenRich={onRich} onImage={onImage} onFile={onFile} attachments={message.attachmentsList} />
       ) : <>
-        {hasTrace && <MessageTrace message={message} colors={colors} display={display} temporary={temporary} loaders={actions} onImage={onImage} assetAccess={{ session, previewEnabled }} />}
-        {!mediaReply && <MessageMarkdown content={message.content} colors={colors} origin={session.origin} session={session} previewEnabled={previewEnabled}
+        {process && display.showTrace && hasSystemTrace(message.processTrace) && <MessageTrace {...traceProps} scope="system" />}
+        {process ? <ReplyProcessDisclosure key={message.publicID} message={message} colors={colors}>{trace}</ReplyProcessDisclosure> : trace}
+        {process && attachments}
+        {!mediaReply && <MessageMarkdown content={process?.finalText ?? message.content} colors={colors} origin={session.origin} session={session} previewEnabled={previewEnabled}
           streaming={message.streaming} plain={!display.markdown} fontDelta={display.fontDelta} fontFamily={display.fontFamily}
           fontWeight={display.fontWeight} onOpenRich={onRich} onImage={onImage} onFile={onFile} attachments={message.attachmentsList} />}
         {message.streaming && (!message.content || Boolean(message.activity)) && !hasTrace && (

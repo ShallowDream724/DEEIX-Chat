@@ -1,5 +1,6 @@
 "use client";
 
+import { agentTraceDurationMS, agentTraceEventKind, isAgentTraceActive } from "@deeix/core/chat/reply-process";
 import * as React from "react";
 
 import { CircleAlert, Sparkles } from "lucide-react";
@@ -57,27 +58,13 @@ function traceEventToBlock(event: ChatTraceEvent): ChatTraceBlock {
   };
 }
 
-function isToolTraceEvent(event: ChatTraceEvent): boolean {
-  if (event.stage === "think" || event.phase === "upstream_think" || event.eventType === "think") {
-    return false;
-  }
-  return event.stage === "tool" || event.phase === "tools" || event.eventType === "tool";
-}
-
-function isThinkTraceEvent(event: ChatTraceEvent): boolean {
-  return event.stage === "think" || event.phase === "upstream_think" || event.eventType === "think";
-}
-
 function buildTraceDisplayEvents(events: ChatTraceEvent[]): TraceDisplayEvent[] {
   return events
-    .filter((event) => isToolTraceEvent(event) || isThinkTraceEvent(event))
-    .sort((left, right) => left.seq - right.seq)
-    .map((event) => {
-      if (isThinkTraceEvent(event)) {
-        return { event, kind: "think" };
-      }
-      return { event, kind: "tool" };
-    });
+    .flatMap<TraceDisplayEvent>((event) => {
+      const kind = agentTraceEventKind(event);
+      return kind ? [{ event, kind }] : [];
+    })
+    .sort((left, right) => left.event.seq - right.event.seq);
 }
 
 function traceBlockDisplayText(block: Pick<ChatTraceBlock, "contentMarkdown" | "summary">): string {
@@ -489,7 +476,7 @@ export function MessageAgentTrace({
   const hasActiveStep = items.some((item) =>
     item.kind === "think" ? item.streaming : item.kind === "tool" && isToolChainStepActive(item.step),
   );
-  const traceRunActive = messageStreaming && (hasActiveStep || !autoCollapseReady);
+  const traceRunActive = isAgentTraceActive({ messageStreaming, hasActiveStep, autoCollapseReady });
   const { open, onOpenChange } = useAutoExpandDisclosure({
     active: traceRunActive,
     autoExpand: true,
@@ -508,11 +495,7 @@ export function MessageAgentTrace({
 
   const renderedToolSteps = items.flatMap((item) => (item.kind === "tool" ? [item.step] : []));
   const thinkRounds = items.filter((item) => item.kind === "think").length;
-  const traceDurationMS = timelineDurationMS([
-    ...displayEvents.map(({ event }) => event),
-    ...(activeThinkBlock ? [activeThinkBlock] : []),
-    ...(activeToolBlock ? [activeToolBlock] : []),
-  ]);
+  const traceDurationMS = agentTraceDurationMS(traceEvents, activeThinkBlock, activeToolBlock);
   const durationText = traceRunActive ? undefined : formatDurationMS(traceDurationMS);
 
   const subtitleParts: string[] = [];

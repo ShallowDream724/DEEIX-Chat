@@ -1,6 +1,6 @@
 "use client";
 
-import { isAssistantTextEvent } from "@deeix/core/chat/reply-process";
+import { visibleAgentTraceEvents } from "@deeix/core/chat/reply-process";
 import { currentEditValue } from "@/shared/lib/conversation-edit-conflict";
 import { MessageEditConflict } from "@/features/chat/components/message/message-edit-conflict";
 import { Check, ChevronDown, CircleAlert, Film, GalleryHorizontalEnd, Hash } from "lucide-react";
@@ -322,15 +322,7 @@ export function ChatMessageBot({
   const streamdownContent = leadingImagePreview?.rest ?? renderableContent;
   const hasInlineContent = streamdownContent.trim().length > 0;
   const postProcessEvents = React.useMemo(
-    () =>
-      traceEvents.filter(
-        (event) =>
-          event.phase === "tools" ||
-          event.phase === "upstream_think" ||
-          event.eventType === "tool" ||
-          event.eventType === "think" ||
-          (!messageStreaming && isAssistantTextEvent(event)),
-      ),
+    () => visibleAgentTraceEvents(traceEvents, messageStreaming),
     [messageStreaming, traceEvents],
   );
   const hasTraceEvents = postProcessEvents.length > 0;

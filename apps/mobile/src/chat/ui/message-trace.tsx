@@ -1,4 +1,5 @@
 import type { ConversationToolCallDetailResponse } from '@deeix/api-contract';
+import { agentTraceDurationMS, formatReplyProcessDuration } from '@deeix/core/chat/reply-process';
 import {
   toolSearchIconLimit, toolSearchIconSites, toolTraceCallID, toolTraceCategory, toolTraceSearchSites, toolTraceStatus,
   type ToolResultCategory, type ToolSearchSite,
@@ -11,10 +12,10 @@ import type { ChatMessage } from '../runtime/types';
 import type { ChatRuntime } from '../runtime/use-chat-runtime';
 import { MessageMarkdown } from './message-markdown';
 import { messageTraceCacheFor } from './message-trace-cache';
-import { buildInlineTraceSteps, type InlineTraceStep } from './message-trace-model';
+import { buildInlineTraceSteps, type InlineTraceStep, type TraceScope } from './message-trace-model';
 import { ToolTraceContent, type TraceAssetAccess } from './message-tool-trace-content';
 import type { ChatTheme } from './theme';
-import { TimelinePinContext, messageKey } from './timeline-anchor';
+import { TimelinePinContext, TimelineTraceExpansionContext, messageKey } from './timeline-anchor';
 import { useVisibleMessageResource } from './timeline-visibility';
 
 type ToolStep = Extract<InlineTraceStep, { kind: 'tool' }>;
@@ -75,7 +76,7 @@ function useDisclosureMotion(expanded: boolean) {
 
 function TraceDisclosure({ anchorKey, title, status, duration, expanded, change, icon: Icon, children, adornment, colors }: {
   anchorKey: string; title: string; status?: string; duration?: string; expanded: boolean; change?: () => void;
-  icon: typeof Wrench; adornment?: ReactNode; children?: ReactNode; colors: ChatTheme;
+  icon?: typeof Wrench; adornment?: ReactNode; children?: ReactNode; colors: ChatTheme;
 }) {
   const hold = useContext(TimelinePinContext);
   const { phase, height, setHeight, animatedHeight } = useDisclosureMotion(expanded);
@@ -91,7 +92,7 @@ function TraceDisclosure({ anchorKey, title, status, duration, expanded, change,
     <Pressable accessibilityRole={change ? 'button' : undefined} accessibilityState={change ? { expanded } : undefined}
       onPress={change && (() => { finish.current = hold?.(anchorKey, expanded ? height : 0); change(); })}
       disabled={!change} hitSlop={{ top: 6, bottom: 6, right: 12 }} style={({ pressed }) => [styles.trigger, pressed && styles.pressed]}>
-      <Icon size={14} strokeWidth={1.75} color={status === '失败' ? colors.danger : colors.muted} />
+      {Icon && <Icon size={14} strokeWidth={1.75} color={status === '失败' ? colors.danger : colors.muted} />}
       <Text numberOfLines={1} style={[styles.title, { color: status === '失败' ? colors.danger : colors.muted }]}>{title}</Text>
       {adornment}
       {Boolean(status) && <Text numberOfLines={1} style={[styles.meta, { color: status === '失败' ? colors.danger : colors.muted }]}>{status}</Text>}
@@ -101,11 +102,27 @@ function TraceDisclosure({ anchorKey, title, status, duration, expanded, change,
     {phase !== 'closed' && <Animated.View style={!natural && { overflow: 'hidden', height: animatedHeight }}
       pointerEvents={expanded ? 'auto' : 'none'} accessibilityElementsHidden={!expanded}
       importantForAccessibility={expanded ? 'auto' : 'no-hide-descendants'}>
-      <View style={[styles.content, !natural && styles.measureContent]} onLayout={event => setHeight(event.nativeEvent.layout.height)}>
+      <View style={[Icon && styles.content, !natural && styles.measureContent]} onLayout={event => setHeight(event.nativeEvent.layout.height)}>
         {children}
       </View>
     </Animated.View>}
   </View>;
+}
+
+export function ReplyProcessDisclosure({ message, colors, children }: { message: ChatMessage; colors: ChatTheme; children: ReactNode }) {
+  const expandedMessages = useContext(TimelineTraceExpansionContext);
+  const key = messageKey(message);
+  const [expanded, setExpanded] = useState(() => expandedMessages?.has(key) ?? false);
+  const change = () => {
+    if (expanded) expandedMessages?.delete(key);
+    else expandedMessages?.add(key);
+    setExpanded(!expanded);
+  };
+  const trace = message.processTrace;
+  const elapsed = useMemo(() => agentTraceDurationMS(trace?.events ?? [], trace?.upstreamThink, trace?.tools), [trace]);
+  return <TraceDisclosure anchorKey={key} title={formatReplyProcessDuration(elapsed)} colors={colors} expanded={expanded} change={change}>
+    {children}
+  </TraceDisclosure>;
 }
 
 function DetailStatus({ failed, retry, colors }: { failed: boolean; retry: () => void; colors: ChatTheme }) {
@@ -194,9 +211,9 @@ function TextRow({ step, message, display, colors, origin, request, pending, fai
   </TraceDisclosure>;
 }
 
-export function MessageTrace({ message, display, colors, temporary, loaders, onImage, assetAccess }: {
+export function MessageTrace({ message, display, colors, temporary, loaders, onImage, assetAccess, lastProcessSeq, scope = 'all' }: {
   message: ChatMessage; display: ChatDisplay; colors: ChatTheme; temporary: boolean; loaders: TraceLoaders;
-  onImage: (url: string, name: string) => void; assetAccess: TraceAssetAccess;
+  onImage: (url: string, name: string) => void; assetAccess: TraceAssetAccess; lastProcessSeq?: number; scope?: TraceScope;
 }) {
   const { getMessageTrace, getToolCallDetail } = loaders;
   const traceCache = messageTraceCacheFor(getMessageTrace);
@@ -205,8 +222,8 @@ export function MessageTrace({ message, display, colors, temporary, loaders, onI
   const [attempt, setAttempt] = useState(0);
   const [requested, setRequested] = useState(false);
   const [failed, setFailed] = useState(false);
-  const steps = useMemo(() => buildInlineTraceSteps(trace ?? message.processTrace, message.reasoningText, display.showTrace),
-    [trace, message.processTrace, message.reasoningText, display.showTrace]);
+  const steps = useMemo(() => buildInlineTraceSteps(trace ?? message.processTrace, message.reasoningText, display.showTrace,
+    message.streaming ? -Infinity : lastProcessSeq, scope), [trace, message.processTrace, message.reasoningText, display.showTrace, message.streaming, lastProcessSeq, scope]);
   const needsTrace = Boolean(!trace && message.processTrace?.detailOmitted && !temporary && !message.streaming && message.publicID);
   const visibleForPrefetch = useVisibleMessageResource(needsTrace && !requested && assetAccess.previewEnabled);
   if (visibleForPrefetch) setRequested(true);
@@ -235,6 +252,9 @@ export function MessageTrace({ message, display, colors, temporary, loaders, onI
   return <View style={styles.timeline} onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}>
     {steps.map((step) => step.kind === 'tool'
       ? <ToolRow key={step.key} step={step} message={message} display={display} colors={colors} temporary={temporary} width={width} load={getToolCallDetail} onImage={onImage} assetAccess={assetAccess} />
+      : step.kind === 'assistant_text' ? <MessageMarkdown key={step.key} content={step.text} colors={colors} origin={assetAccess.session.origin}
+        session={assetAccess.session} previewEnabled={assetAccess.previewEnabled} onImage={onImage} plain={!display.markdown}
+        fontDelta={display.fontDelta} fontFamily={display.fontFamily} fontWeight={display.fontWeight} />
       : <TextRow key={step.key} step={step} message={message} display={display} colors={colors} origin={assetAccess.session.origin}
         request={needsTrace ? () => setAttempt((value) => value + 1) : undefined} pending={loading && !failed} failed={failed} />)}
   </View>;

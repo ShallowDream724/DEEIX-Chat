@@ -21,12 +21,14 @@ import type { UpstreamDebug } from '../runtime/upstream-debug';
 import { ChatHeader } from './chat-header';
 import { ChatSidebar } from './chat-sidebar';
 import { AnchoredMenu } from './anchored-menu';
-import { TimelinePinContext, messageKey, timelineAnchorIndex } from './timeline-anchor';
+import { TimelinePinContext, TimelineTraceExpansionContext, captureReplyCompletionAnchor, messageKey,
+  settleReplyCompletionAnchor, timelineAnchorIndex, type ReplyCompletionAnchor } from './timeline-anchor';
 import { createTimelineVisibility, MessageVisibilityContext } from './timeline-visibility';
 import { ConversationActions, HistoryActionsContext } from './conversation-actions';
 import { isScreenshotMessage, LatestConversationScreenshot, maxScreenshotMessages, ScreenshotMenuRows, ScreenshotPreview, ScreenshotSelectionBar, type ScreenshotMode } from './conversation-screenshot';
 import { IconButton, MenuRow, Panel, TextButton, type PanelAnchor } from './controls';
 import { isImageAttachment, MessageRow, type RowActions } from './message-row';
+import { completedReplyProcess } from './message-trace-model';
 import { ReplyDetails } from './reply-details';
 import { UpstreamDebugPanel } from './upstream-debug-panel';
 import { RichReader } from './rich-reader';
@@ -80,10 +82,13 @@ function TimelineMessageResources({ visibility, id, children }: {
   return <MessageVisibilityContext.Provider value={source}>{children}</MessageVisibilityContext.Provider>;
 }
 
-const LiveReply = memo(function LiveReply({ stream, environment, active, selecting, speakingID }: { stream: StreamRegion; environment: RowEnvironment; active: boolean; selecting: boolean; speakingID?: string }) {
+const LiveReply = memo(function LiveReply({ stream, environment, active, selecting, speakingID, committedRunID, viewRef }: {
+  stream: StreamRegion; environment: RowEnvironment; active: boolean; selecting: boolean; speakingID?: string;
+  committedRunID?: string; viewRef: React.RefObject<View | null>;
+}) {
   const message = useSyncExternalStore(stream.subscribe, stream.read);
-  if (!message) return null;
-  return <View pointerEvents={selecting ? 'none' : 'auto'} accessibilityElementsHidden={selecting}
+  if (!message || (committedRunID && message.runID === committedRunID)) return null;
+  return <View ref={viewRef} collapsable={false} pointerEvents={selecting ? 'none' : 'auto'} accessibilityElementsHidden={selecting}
     importantForAccessibility={selecting ? 'no-hide-descendants' : 'auto'} style={[styles.messageWidth, { maxWidth: environment.display.maxWidth }]}>
     <MessageRow message={message} {...environment} previewEnabled={active} busy speaking={(message.runID || message.publicID) === speakingID} editing={false} />
   </View>;
@@ -101,6 +106,13 @@ function timelineContentView(list: FlatList<ChatMessage> | null) {
     ? scroll.getInnerViewRef() as View | null : null;
 }
 
+function timelineBounds(list: FlatList<ChatMessage> | null) {
+  const scroll = list?.getNativeScrollRef() as View | null | undefined;
+  const viewport = scroll?.getBoundingClientRect?.();
+  const content = timelineContentView(list)?.getBoundingClientRect?.();
+  return viewport?.height && content?.height ? { viewport, content } : undefined;
+}
+
 const ChatTimeline = memo(function ChatTimeline({ active, messages, stream, environment, hasEarlier, loadingEarlier, loadEarlier, loading, busy, speakingID, editID, list, selected, onToggle, onBlankTap }: {
   active: boolean;
   messages: ChatMessage[]; stream: StreamRegion; environment: RowEnvironment;
@@ -111,9 +123,53 @@ const ChatTimeline = memo(function ChatTimeline({ active, messages, stream, envi
 }) {
   const reverse = useMemo(() => messages.slice().reverse(), [messages]);
   const selecting = selected !== undefined;
-  const live = useMemo(() => <LiveReply stream={stream} environment={environment} active={active} selecting={selecting} speakingID={speakingID} />, [stream, environment, active, selecting, speakingID]);
+  const liveView = useRef<View>(null);
+  const footerView = useRef<View>(null);
+  const snapshot = stream.read();
+  const latest = messages.at(-1);
+  const committedRunID = latest?.role === 'assistant' && latest.status !== 'pending' && !latest.streaming ? latest.runID : undefined;
+  const live = useMemo(() => <LiveReply stream={stream} environment={environment} active={active} selecting={selecting}
+    speakingID={speakingID} committedRunID={committedRunID} viewRef={liveView} />,
+    [stream, environment, active, selecting, speakingID, committedRunID]);
   const { colors } = environment;
   const [visibility] = useState(createTimelineVisibility);
+  const [expandedProcesses] = useState(() => new Set<string>());
+  const viewportHeight = useRef(0);
+  const [pin, setPin] = useState<{ key: string | null; count: number; reserve: number }>();
+  const closing = useRef<{
+    pin: NonNullable<typeof pin>; finalHeight?: number; native?: { height: number; offset: number };
+  } | undefined>(undefined);
+  const [handedOff, setHandedOff] = useState<string>();
+  const [completion, setCompletion] = useState<ReplyCompletionAnchor>();
+  const layoutPins = useRef<{ completion?: ReplyCompletionAnchor; manual: boolean }>({ manual: false });
+  const timelinePadding = styles.timelineContent.paddingVertical;
+  if (pin && pin.count !== reverse.length) setPin(undefined);
+  if (completion && (committedRunID !== handedOff || (snapshot && snapshot.runID !== handedOff))) setCompletion(undefined);
+  if (latest && committedRunID && snapshot?.runID === committedRunID && handedOff !== committedRunID) {
+    setHandedOff(committedRunID);
+    if (active && completedReplyProcess(latest)) {
+      // Read the outgoing header before React mounts the saved cell. Including
+      // both in this commit would shift the native start of the saved reply.
+      const bounds = timelineBounds(list.current);
+      const outgoing = liveView.current?.getBoundingClientRect?.();
+      closing.current = undefined;
+      setPin(undefined);
+      setCompletion(bounds && outgoing ? captureReplyCompletionAnchor(bounds.viewport, bounds.content, outgoing, timelinePadding) : undefined);
+    }
+  }
+  useLayoutEffect(() => {
+    layoutPins.current = { completion, manual: Boolean(pin) };
+  }, [completion, pin]);
+  const settleCompletion = useCallback(() => {
+    const { completion, manual } = layoutPins.current;
+    if (!completion || manual) return;
+    const bounds = timelineBounds(list.current);
+    const footer = footerView.current?.getBoundingClientRect?.();
+    if (!bounds || !footer?.width) return;
+    const next = settleReplyCompletionAnchor(completion, bounds.viewport, bounds.content, footer.top,
+      timelinePadding, StyleSheet.hairlineWidth);
+    if (next !== completion) setCompletion(current => current === completion ? next : current);
+  }, [list, timelinePadding]);
   const tapStart = useRef<NativeTouchEvent | null>(null);
   const momentumTarget = useRef<GestureResponderEvent['currentTarget'] | null>(null);
   const clearTap = () => { tapStart.current = null; };
@@ -152,7 +208,8 @@ const ChatTimeline = memo(function ChatTimeline({ active, messages, stream, envi
     const disabled = !selectable || selected.size >= maxScreenshotMessages && !checked;
     const summary = selectable && (item.content.trim().replace(/\s+/g, ' ') || item.attachmentsList.map((file) => file.fileName).join('、') || item.errorMessage || '').slice(0, 100);
     const label = selectable ? [item.role === 'user' ? '你的消息' : '助手回复', summary].filter(Boolean).join(' · ') : undefined;
-    return <View style={[styles.messageWidth, styles.selectionRow, { maxWidth: environment.display.maxWidth }]}>
+    return <View onLayout={completion && item.runID === committedRunID ? settleCompletion : undefined}
+      style={[styles.messageWidth, styles.selectionRow, { maxWidth: environment.display.maxWidth }]}>
       {selectable && <View accessible={false} style={[styles.selectionCheck, { borderColor: checked ? colors.accent : colors.muted, backgroundColor: checked ? colors.accent : 'transparent' }]}>
         {checked && <Check size={13} strokeWidth={2.1} color={colors.background} />}
       </View>}
@@ -161,14 +218,8 @@ const ChatTimeline = memo(function ChatTimeline({ active, messages, stream, envi
       {selectable && <Pressable accessibilityRole="checkbox" accessibilityLabel={label} accessibilityState={{ checked, disabled }}
         disabled={disabled} onPress={() => onToggle(item.publicID)} style={StyleSheet.absoluteFill} />}
     </View>;
-  }, [active, colors, environment, busy, speakingID, editID, visibility, selected, onToggle]);
+  }, [active, colors, environment, busy, speakingID, editID, visibility, selected, onToggle, completion, committedRunID, settleCompletion]);
   const load = useCallback(() => { if (active && hasEarlier && !loadingEarlier) loadEarlier(); }, [active, hasEarlier, loadingEarlier, loadEarlier]);
-  const viewportHeight = useRef(0);
-  const [pin, setPin] = useState<{ key: string | null; count: number; reserve: number }>();
-  const closing = useRef<{
-    pin: NonNullable<typeof pin>; finalHeight?: number; native?: { height: number; offset: number };
-  } | undefined>(undefined);
-  if (pin && pin.count !== reverse.length) setPin(undefined);
   const releaseClosingSpace = useCallback(() => {
     const pending = closing.current;
     if (!pending?.native || pending.finalHeight === undefined) return;
@@ -184,6 +235,7 @@ const ChatTimeline = memo(function ChatTimeline({ active, messages, stream, envi
     releaseClosingSpace();
   }, [releaseClosingSpace]);
   const hold = useCallback((key: string, closingHeight: number) => {
+    settleCompletion();
     const liveMessage = stream.read();
     const contentView = closingHeight ? timelineContentView(list.current) : null;
     const fits = contentView && contentView.getBoundingClientRect().height <= viewportHeight.current;
@@ -197,29 +249,33 @@ const ChatTimeline = memo(function ChatTimeline({ active, messages, stream, envi
       closing.current.finalHeight = contentView.getBoundingClientRect().height;
       releaseClosingSpace();
     };
-  }, [reverse.length, stream, releaseClosingSpace, list]);
-  const release = useCallback(() => { closing.current = undefined; setPin(undefined); }, []);
+  }, [reverse.length, stream, releaseClosingSpace, list, settleCompletion]);
+  const release = useCallback(() => { closing.current = undefined; setPin(undefined); setCompletion(undefined); }, []);
   const reserve = pin?.reserve ?? 0;
   // Android clamps to its new scroll limit before applying MVCP. Leave room beyond the footer
   // during collapse so only MVCP moves the viewport. Preserve top alignment for short threads.
-  const closingSpace = reserve > 0 && { minHeight: viewportHeight.current + reserve, paddingBottom: styles.timelineContent.paddingVertical + reserve };
+  const closingSpace = (reserve > 0 || completion) && {
+    minHeight: Math.max(reserve > 0 ? viewportHeight.current + reserve : 0, completion?.minHeight ?? 0),
+    paddingBottom: timelinePadding + reserve + (completion?.trailing ?? 0),
+  };
+  const completionSpace = completion && { justifyContent: 'flex-start' as const, paddingTop: completion.leading };
   const anchorKey = pin?.key;
   const renderScroll = useCallback((props: ScrollViewProps) => <TimelineScrollView {...props} anchorKey={anchorKey} />, [anchorKey]);
   if (!messages.length && !busy) return <View style={styles.empty} {...blankTapHandlers}>
     {loading ? <ActivityIndicator color={colors.muted} /> : <Text style={{ color: colors.muted, fontSize: 17, fontWeight: '500' }}>有什么想聊的？</Text>}
   </View>;
-  return <TimelinePinContext.Provider value={hold}><FlatList data={reverse} ref={list} inverted renderItem={render} keyboardShouldPersistTaps={onBlankTap ? 'always' : 'handled'} style={styles.timeline}
+  return <TimelineTraceExpansionContext.Provider value={expandedProcesses}><TimelinePinContext.Provider value={hold}><FlatList data={reverse} ref={list} inverted renderItem={render} keyboardShouldPersistTaps={onBlankTap ? 'always' : 'handled'} style={styles.timeline}
     {...blankTapHandlers} onScrollBeginDrag={() => { release(); clearTap(); }}
-    onScroll={reserve > 0 ? observeClosingScroll : undefined}
+    onScroll={reserve > 0 ? observeClosingScroll : undefined} onContentSizeChange={completion ? settleCompletion : undefined}
     onLayout={event => { viewportHeight.current = event.nativeEvent.layout.height; release(); }} renderScrollComponent={renderScroll}
     onMomentumScrollBegin={(event) => { momentumTarget.current = event.currentTarget; clearTap(); }} onMomentumScrollEnd={() => { momentumTarget.current = null; }}
     keyExtractor={messageKey} viewabilityConfig={attachmentViewability} onViewableItemsChanged={updateVisible} initialNumToRender={11} maxToRenderPerBatch={8} windowSize={7}
-    contentContainerStyle={[styles.timelineContent, closingSpace]} ListHeaderComponent={live} onEndReached={load} onEndReachedThreshold={0.35}
-    ListFooterComponent={hasEarlier ? <View style={styles.loadEarlier}>{loadingEarlier ? <ActivityIndicator color={colors.muted} /> : <TextButton colors={colors} label="加载更早消息" onPress={load} />}</View> : timelineEnd} /></TimelinePinContext.Provider>;
+    contentContainerStyle={[styles.timelineContent, completionSpace, closingSpace]} ListHeaderComponent={live} onEndReached={load} onEndReachedThreshold={0.35}
+    ListFooterComponent={hasEarlier
+      ? <View ref={footerView} collapsable={false} style={styles.loadEarlier}>{loadingEarlier ? <ActivityIndicator color={colors.muted} /> : <TextButton colors={colors} label="加载更早消息" onPress={load} />}</View>
+      : <View ref={footerView} collapsable={false} />} /></TimelinePinContext.Provider></TimelineTraceExpansionContext.Provider>;
 });
 
-// The oldest message needs a row above it for the pin to hold.
-const timelineEnd = <View />;
 const noParams: Record<string, unknown> = {};
 const emptySavedFiles: readonly ComposerSavedFile[] = [];
 const StableComposer = memo(ChatComposer);

@@ -1,30 +1,46 @@
 import type { MessageProcessTraceResponse, MessageTraceBlockResponse, MessageTraceEventResponse } from '@deeix/api-contract';
+import { agentTraceEventKind, isAssistantTextEvent, splitReplyProcess } from '@deeix/core/chat/reply-process';
 import { parseToolTraceCalls, toolTraceCallID, toolTraceStatus, type ToolTraceCall } from '@deeix/core/chat/tool-result-presentation';
+import type { ChatMessage } from '../runtime/types';
 
 type TraceBlock = MessageTraceBlockResponse | MessageTraceEventResponse;
+export type TraceScope = 'all' | 'agent' | 'system';
 export type InlineTraceStep =
-  | { key: string; kind: 'think' | 'process'; block: TraceBlock; text: string }
+  | { key: string; kind: 'think' | 'process' | 'assistant_text'; block: TraceBlock; text: string }
   | { key: string; kind: 'tool'; block: TraceBlock; call: ToolTraceCall; text: string };
 
 function traceKind(event: MessageTraceEventResponse): InlineTraceStep['kind'] {
-  if (event.stage === 'think' || event.phase === 'upstream_think' || event.eventType === 'think') return 'think';
-  if (event.stage === 'tool' || event.phase === 'tools' || event.eventType === 'tool') return 'tool';
-  return 'process';
+  if (isAssistantTextEvent(event)) return 'assistant_text';
+  return agentTraceEventKind(event) ?? 'process';
+}
+
+export function hasSystemTrace(trace: MessageProcessTraceResponse | undefined) {
+  return Boolean(trace?.process?.contentMarkdown?.trim() || trace?.events?.some(event => traceKind(event) === 'process' && event.contentMarkdown?.trim()));
 }
 
 export function hasInlineTrace(trace: MessageProcessTraceResponse | undefined, reasoningText: string | undefined, showProcess: boolean) {
   return Boolean(reasoningText?.trim() || trace?.upstreamThink?.contentMarkdown?.trim() || trace?.tools
     || (showProcess && trace?.process?.contentMarkdown?.trim()) || trace?.events?.some((event) => {
       const kind = traceKind(event);
-      return kind === 'tool' || ((kind === 'think' || showProcess) && event.contentMarkdown?.trim());
+      return kind === 'tool' || ((kind === 'think' || (kind === 'process' && showProcess)) && event.contentMarkdown?.trim());
     }));
 }
 
-export function buildInlineTraceSteps(trace: MessageProcessTraceResponse | undefined, reasoningText: string | undefined, showProcess: boolean): InlineTraceStep[] {
+export function completedReplyProcess(message: ChatMessage) {
+  if (message.role !== 'assistant' || message.streaming || message.status !== 'success') return undefined;
+  return splitReplyProcess({
+    status: message.status, hasProcess: hasInlineTrace(message.processTrace, message.reasoningText, false),
+    events: message.processTrace?.events, content: message.content, hasAttachments: message.attachmentsList.length > 0,
+  });
+}
+
+export function buildInlineTraceSteps(trace: MessageProcessTraceResponse | undefined, reasoningText: string | undefined, showProcess: boolean,
+  lastProcessSeq = Infinity, scope: TraceScope = 'all'): InlineTraceStep[] {
   const steps: InlineTraceStep[] = [];
   const toolIndexes = new Map<string, number>();
 
   function add(kind: InlineTraceStep['kind'], key: string, block: TraceBlock) {
+    if ((scope === 'agent' && kind === 'process') || (scope === 'system' && kind !== 'process')) return;
     if (kind === 'tool') {
       const calls = parseToolTraceCalls(block.payloadJSON);
       for (const [index, call] of (calls.length ? calls : [{}]).entries()) {
@@ -54,13 +70,14 @@ export function buildInlineTraceSteps(trace: MessageProcessTraceResponse | undef
   const kinds = new Set<InlineTraceStep['kind']>();
   for (const event of events) {
     const kind = traceKind(event);
+    if (kind === 'assistant_text' && event.seq > lastProcessSeq) continue;
     add(kind, event.eventID || `event:${event.seq}`, event);
     kinds.add(kind);
   }
 
   const thinking = trace?.upstreamThink;
   const fallback = thinking?.contentMarkdown || reasoningText || '';
-  if (fallback.trim()) {
+  if (scope !== 'system' && fallback.trim()) {
     const lastThought = steps.findLastIndex((step) => step.kind === 'think');
     if (lastThought < 0) {
       const block = thinking || { contentMarkdown: fallback, status: '', title: '', summary: '', updatedAt: '' };
