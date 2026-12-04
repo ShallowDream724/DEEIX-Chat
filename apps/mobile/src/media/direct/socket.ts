@@ -82,6 +82,10 @@ export async function connect(options: SocketOptions) {
     notify();
   };
   socket.onopen = () => {
+    if (closed) {
+      try { socket.close(); } catch { /* The peer may already have closed. */ }
+      return;
+    }
     settleOpen?.();
     notify();
   };

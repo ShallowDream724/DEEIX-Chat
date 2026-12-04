@@ -3,6 +3,10 @@ import type { Connection } from './socket';
 
 export const REJECTED = '语音服务拒识了本机设备';
 
+export class IncompleteAudioError extends Error {
+  constructor() { super('这段录音未能完整转写，请重新录制'); }
+}
+
 /** HTTP-style failures describe the request, not the identity of the microphone or device. */
 export function providerStatusError(status: number, fallback: string): Error {
   if (status === 401 || status === 403) return new Error('语音服务未授权本次请求');

@@ -237,7 +237,7 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
 
   // `sequence === 0` re-sends an end request without audio, which is how the
   // protocol polls for a late whole-recording correction.
-  const upload = async (end: boolean, resend = false): Promise<string> => {
+  const upload = async (frames: Uint8Array[], end: boolean, resend = false): Promise<string> => {
     if (closed) return '';
     let audio = new Uint8Array(0);
     if (resend) {
@@ -246,10 +246,9 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
       sequence++;
       const parts: Uint8Array[] = [];
       if (sequence === 1) parts.push(OPUS_HEADER, new Uint8Array([2, 1, 0]));
-      for (const frame of batch) parts.push(new Uint8Array([frame.byteLength & 0xff, frame.byteLength >> 8]), frame);
+      for (const frame of frames) parts.push(new Uint8Array([frame.byteLength & 0xff, frame.byteLength >> 8]), frame);
       audio = concat(parts);
       total += audio.byteLength;
-      batch = [];
     }
     const payload = new ProtoWriter().string(2, voiceId);
     if (audio.byteLength) payload.bytes(4, audio);
@@ -284,14 +283,7 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
       batch = [];
       pending = pending.then(async () => {
         if (closed) return;
-        // Frames captured while the previous batch is in flight stay queued.
-        const held = batch;
-        batch = frames;
-        try {
-          await upload(false);
-        } finally {
-          batch = held.concat(batch);
-        }
+        await upload(frames, false);
       });
       // A rejected upload would otherwise surface only at `finish`, after the
       // user has waited for a result. Marking the pipeline lets the next flush
@@ -301,12 +293,14 @@ export async function createWetypeTransport(options: WetypeOptions): Promise<Wet
     async finish() {
       await pending;
       if (closed) return text;
-      let polished = await upload(true);
+      const remaining = batch;
+      batch = [];
+      let polished = await upload(remaining, true);
       // Only an end acknowledgement establishes the whole-recording correction;
       // an earlier utterance may already have carried a stale one.
       for (let attempt = 0; attempt < 8 && !polished; attempt++) {
         await delay(250, options.signal);
-        polished = await upload(true, true);
+        polished = await upload([], true, true);
       }
       if (polished) text = polished;
       release(true);

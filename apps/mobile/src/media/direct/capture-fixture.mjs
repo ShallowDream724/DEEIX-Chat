@@ -46,7 +46,7 @@ const mocks = {
 globalThis.__captureMocks = mocks;
 const { outputFiles: [bundle] } = await build({
   stdin: {
-    contents: "export { createDirectCapture } from './capture';",
+    contents: "export { createDirectCapture } from './capture'; export { IncompleteAudioError } from './transport';",
     resolveDir: fileURLToPath(new URL('.', import.meta.url)),
     loader: 'ts',
   },
@@ -64,7 +64,7 @@ const { outputFiles: [bundle] } = await build({
   }],
 });
 const source = bundle.text + '\n//# sourceURL=deeix-offline-capture-fixture.mjs';
-const { createDirectCapture } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const { createDirectCapture, IncompleteAudioError } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 delete globalThis.__captureMocks;
 
 /** A transport whose finish behaviour the case scripts. */
@@ -116,4 +116,4 @@ function fixture(script) {
 
 const pcm = (...values) => ({ data: new Int16Array(values).buffer, channels: 1, sampleRate: 16_000 });
 
-export { codec, createDirectCapture, fixture, pcm, refuse, storage, succeed, transport };
+export { codec, createDirectCapture, fixture, IncompleteAudioError, pcm, refuse, storage, succeed, transport };

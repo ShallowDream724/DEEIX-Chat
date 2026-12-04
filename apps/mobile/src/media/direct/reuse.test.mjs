@@ -86,7 +86,7 @@ function pair(name, value) {
 // A genuine ECDH per connection, so a reused connection carries a secret only
 // the peer knows: if the adapter failed to re-handshake after reconnecting, the
 // decrypt below would fail instead of quietly passing.
-const peer = { connections: [], paths: [], batches: [], dieNext: false, shared: undefined };
+const peer = { connections: [], paths: [], batches: [], frames: [], gate: undefined, firstVoice: undefined, dieNext: false, shared: undefined };
 
 function fakePeer() {
   const socket = {
@@ -158,10 +158,20 @@ function respond(socket, message) {
     // body is snappy-compressed and wrapped in field 1, as the wire requires.
     const outer = parse(api.snappyDecode(decrypt(peer.shared, body)));
     const payload = parse(one(outer, 1) ?? Buffer.alloc(0));
-    const audio = one(payload, 4) ?? Buffer.alloc(0);
+    const audio = Buffer.from(one(payload, 4) ?? Buffer.alloc(0));
     peer.batches.push(audio.length);
+    let offset = audio.subarray(0, 13).toString() === '#!OPUS_RAW_V1' ? 16 : 0;
+    while (offset + 2 <= audio.length) {
+      const size = audio.readUInt16LE(offset); offset += 2;
+      peer.frames.push(audio[offset]); offset += size;
+    }
     const spoken = Buffer.from('这一段的文字', 'utf8');
     const result = Buffer.concat([len(4, spoken), len(14, spoken)]);
+    if (peer.gate) {
+      const gate = peer.gate; peer.gate = undefined;
+      peer.firstVoice?.();
+      return void gate.then(() => socket.reply(encrypt(peer.shared, nested(1, result))));
+    }
     return socket.reply(encrypt(peer.shared, nested(1, result)));
   }
   throw new Error(`unexpected path ${path}`);
@@ -187,6 +197,9 @@ test.beforeEach(() => {
   peer.connections.length = 0;
   peer.paths.length = 0;
   peer.batches.length = 0;
+  peer.frames.length = 0;
+  peer.gate = undefined;
+  peer.firstVoice = undefined;
   peer.shared = undefined;
   peer.dieNext = false;
   api.clearWarmed();
@@ -227,6 +240,20 @@ async function speak(transport) {
 }
 
 const handshakes = () => peer.paths.filter((path) => !path.includes('#4548')).length;
+
+test('WeType sends thirteen frames in order while an upload is in flight', async () => {
+  const transport = await open('ordered-frames');
+  const gate = Promise.withResolvers();
+  const sent = Promise.withResolvers();
+  peer.gate = gate.promise;
+  peer.firstVoice = sent.resolve;
+  for (let i = 1; i <= 7; i++) transport.push(Uint8Array.of(i));
+  await sent.promise;
+  for (let i = 8; i <= 13; i++) transport.push(Uint8Array.of(i));
+  gate.resolve();
+  await transport.finish();
+  assert.deepEqual(peer.frames, Array.from({ length: 13 }, (_, i) => i + 1));
+});
 
 test('a clean finish warms the connection so the next attempt skips the handshake', async () => {
   const first = await open('acct-a');

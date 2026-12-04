@@ -76,8 +76,8 @@ for (const [status, message] of [
 test('Doubao handshake consumes expected and started events with one reader', { timeout: 1500 }, async () => {
   const events = [
     { binary: false, event: { event: 'TaskFailed', status_code: EXPECT_START_TASK } },
-    { binary: false, event: { event: 'TaskStarted' } },
-    { binary: false, event: { event: 'SessionStarted' } },
+    { binary: false, event: { event: 'TaskStarted', status_code: 20000000 } },
+    { binary: false, event: { event: 'SessionStarted', status_code: 20000000 } },
   ];
   let active = 0;
   let maxActive = 0;
@@ -101,8 +101,8 @@ test('Doubao refuses audio after the upstream session ends early', async () => {
   const payload = new TextEncoder().encode(JSON.stringify({ results: [{ text: '前半句' }] }));
   const ended = new ProtoWriter().string(4, 'SessionFinished').varint(5, 20000000).bytes(7, payload).finish();
   const events = [
-    { binary: false, event: { event: 'TaskStarted' } },
-    { binary: false, event: { event: 'SessionStarted' } },
+    { binary: false, event: { event: 'TaskStarted', status_code: 20000000 } },
+    { binary: false, event: { event: 'SessionStarted', status_code: 20000000 } },
     { binary: true, bytes: ended },
   ];
   const { options } = fixture({ async receive() { return events.shift() ?? await new Promise(() => {}); } });
@@ -115,6 +115,18 @@ test('Doubao refuses audio after the upstream session ends early', async () => {
 test('Doubao rejects a successful event name with an unsuccessful binary status', async () => {
   const bytes = new ProtoWriter().string(4, 'TaskStarted').varint(5, 500).finish();
   const { options, socket } = fixture({ async receive() { return { binary: true, bytes }; } });
+  await assert.rejects(createDoubaoTransport(options), /语音服务拒识了本机设备/);
+  assert.equal(socket.isOpen, false);
+});
+
+test('Doubao rejects a successful JSON event name with an unsuccessful status', async () => {
+  const { options, socket } = fixture({ async receive() { return { binary: false, event: { event: 'SessionStarted', status_code: 500 } }; } });
+  let count = 0;
+  socket.receive = async () => {
+    if (++count === 1) return { binary: false, event: { event: 'TaskStarted', status_code: 20000000 } };
+    if (count === 2) return { binary: false, event: { event: 'SessionStarted', status_code: 500 } };
+    return new Promise(() => {});
+  };
   await assert.rejects(createDoubaoTransport(options), /语音服务拒识了本机设备/);
   assert.equal(socket.isOpen, false);
 });

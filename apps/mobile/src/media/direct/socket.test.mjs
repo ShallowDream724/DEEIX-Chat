@@ -11,12 +11,14 @@ const { connect, setSocketFactory } = await import(`data:text/javascript;base64,
 
 test('opening cancellation closes the underlying socket', async () => {
   const controller = new AbortController();
-  const socket = { readyState: 0, closeCalls: 0, close() { this.closeCalls++; } };
+  const socket = { readyState: 0, close() { if (this.readyState === 1) this.readyState = 3; } };
   setSocketFactory(() => socket);
   try {
     const opening = connect({ url: 'wss://test.invalid', signal: controller.signal, openTimeout: 1000 });
     controller.abort();
     await assert.rejects(opening, /录音已取消/);
-    assert.equal(socket.closeCalls, 1);
+    socket.readyState = 1;
+    socket.onopen();
+    assert.equal(socket.readyState, 3);
   } finally { setSocketFactory(); }
 });

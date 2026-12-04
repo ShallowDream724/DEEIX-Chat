@@ -1,6 +1,6 @@
 import { fieldData, fieldVarint, parseProto, ProtoWriter } from './proto';
 import { connect, type Connection } from './socket';
-import { REJECTED, hex, providerStatusError, send, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
+import { IncompleteAudioError, REJECTED, hex, providerStatusError, send, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
 
 // Wire adapter for the Doubao input-method transport.
 //
@@ -133,7 +133,7 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
     ready: Promise.resolve(),
     push(packet) {
       if (!packet.byteLength || closed) return;
-      if (!live) throw new Error('这段录音未能完整转写，请重新录制');
+      if (!live) throw new IncompleteAudioError();
       // The first frame must carry the sender flag so the gateway routes it.
       const kind = frameIndex === 0 ? 1 : 3;
       const meta = metaJSON(started + frameIndex++ * FRAME_MS);
@@ -196,7 +196,10 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
         continue;
       }
       const control = inbound.event as Control;
-      if (control.event === event) return;
+      if (control.event === event) {
+        if (control.status_code !== OK) throw sessionError();
+        return;
+      }
       if (control.event?.endsWith('Failed') && control.status_code !== EXPECT_START_TASK) {
         throw sessionError();
       }

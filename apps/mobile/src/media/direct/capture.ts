@@ -5,7 +5,7 @@ import { Platform } from 'react-native';
 import { resampleToMono16k } from '../pcm';
 import { createDoubaoTransport } from './doubao';
 import { createDirectIdentityStore } from './identity';
-import { REJECTED, type DirectIdentity, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
+import { IncompleteAudioError, REJECTED, type DirectIdentity, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
 import { createWetypeTransport } from './wetype';
 
 // Adapter between the composer's raw PCM and a provider transport. It owns
@@ -84,6 +84,9 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   let closed = false;
   let ready = false;
   let disposed = false;
+  let cancelled = false;
+  let failure: Error | undefined;
+  let latestSnapshot = '';
   const pendingPCM: Uint8Array[] = [];
   const queue: Uint8Array[] = [];
   let totalFrames = 0;
@@ -101,6 +104,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     try { await transport.ready; } catch (error) { transport.close(); throw error; }
     transport.onSnapshot = (text) => {
       if (closed || disposed) return;
+      latestSnapshot = text;
       options.onSnapshot?.(text);
     };
     return transport;
@@ -200,11 +204,12 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   const failCapture = (cause: unknown) => {
     if (disposed) return;
     disposed = true;
+    failure = cause instanceof Error ? cause : new Error('语音识别失败，请重试');
     options.signal.removeEventListener('abort', onAbort);
     clearTimeout(readyTimer);
     transport.close();
     void codec.close(options.sessionID).catch(() => {});
-    options.fail(cause instanceof Error ? cause : new Error('语音识别失败，请重试'));
+    if (!(failure instanceof IncompleteAudioError && latestSnapshot)) options.fail(failure);
   };
 
   /** Waits until the encoder pipeline is drained, then flushes the tail. */
@@ -215,8 +220,8 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     for (const frame of packets(await codec.finish(options.sessionID))) {
       try {
         send(frame);
-      } catch {
-        const error = new Error('录音末尾传输失败，本段未能完整转写');
+      } catch (cause) {
+        const error = cause instanceof IncompleteAudioError ? cause : new Error('录音末尾传输失败，本段未能完整转写');
         failCapture(error);
         throw error;
       }
@@ -253,14 +258,20 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     },
     async finish() {
       if (!pcmBytes) throw new Error('录音太短，请再说一次');
-      await settle();
-      // Cancelled while draining: nothing left to wait for.
-      if (disposed) return '';
       try {
+        try { await settle(); } catch (cause) {
+          if (!(cause instanceof IncompleteAudioError && latestSnapshot)) throw cause;
+        }
+        if (cancelled || options.signal.aborted) return '';
+        if (failure instanceof IncompleteAudioError && latestSnapshot) return `${latestSnapshot}（转写可能不完整）`;
+        if (failure) throw failure;
+        if (disposed) return '';
         if (!totalFrames) throw new Error('音频编码未产生可转写的录音');
         return await finishOnce();
       } catch (error) {
-        if (disposed || options.signal.aborted) return '';
+        if (cancelled || options.signal.aborted) return '';
+        if (failure instanceof IncompleteAudioError && latestSnapshot) return `${latestSnapshot}（转写可能不完整）`;
+        if (failure) throw failure;
         throw error;
       } finally {
         closed = true;
@@ -271,6 +282,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
       }
     },
     dispose() {
+      cancelled = true;
       if (disposed) return;
       disposed = true;
       options.signal.removeEventListener('abort', onAbort);

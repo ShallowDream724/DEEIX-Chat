@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { codec, createDirectCapture, fixture, pcm, refuse, storage, succeed, transport } from './capture-fixture.mjs';
+import { codec, createDirectCapture, fixture, IncompleteAudioError, pcm, refuse, storage, succeed, transport } from './capture-fixture.mjs';
 
 // These tests exercise an ongoing recording. Cold start is checked independently
 // in encoder-start.test.mjs, starting with no encoder owner.
@@ -115,4 +115,15 @@ test('cancel wins over a late failure during finalization', async () => {
   pending.reject(new Error('服务拒绝了本次识别'));
   assert.equal(await result, '');
   assert.equal(f.made.length, 1);
+});
+
+test('an early provider end retains the partial transcript with an incomplete warning', async () => {
+  const f = fixture([succeed]);
+  f.options.provider = 'doubao-ime';
+  const capture = await createDirectCapture(f.options);
+  f.made[0].onSnapshot('已经说出的前半句');
+  f.made[0].push = () => { throw new IncompleteAudioError(); };
+  capture.push(pcm(1, 2));
+  await new Promise(setImmediate);
+  assert.match(await capture.finish(), /已经说出的前半句.*不完整/);
 });
