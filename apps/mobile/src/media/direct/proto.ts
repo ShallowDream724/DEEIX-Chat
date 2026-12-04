@@ -44,7 +44,8 @@ function appendVarint(out: number[], value: number) {
   let rest = value;
   while (rest >= 0x80) {
     out.push((rest & 0x7f) | 0x80);
-    rest >>>= 7;
+    // The low seven bits fit a bitwise operation, but a saved UIN can exceed 32 bits.
+    rest = Math.floor(rest / 0x80);
   }
   out.push(rest);
 }

@@ -59,12 +59,12 @@ const all = (fields, number) => fields.filter((field) => field.number === number
 const one = (fields, number) => all(fields, number)[0];
 function varintBytes(value) {
   const out = [];
-  let rest = value;
-  while (rest >= 0x80) {
-    out.push((rest & 0x7f) | 0x80);
-    rest >>>= 7;
+  let rest = BigInt(value);
+  while (rest >= 0x80n) {
+    out.push(Number((rest & 0x7fn) | 0x80n));
+    rest >>= 7n;
   }
-  out.push(rest);
+  out.push(Number(rest));
   return Buffer.from(out);
 }
 function field(number, wire, payload) {
@@ -86,7 +86,7 @@ function pair(name, value) {
 // A genuine ECDH per connection, so a reused connection carries a secret only
 // the peer knows: if the adapter failed to re-handshake after reconnecting, the
 // decrypt below would fail instead of quietly passing.
-const peer = { connections: [], paths: [], batches: [], frames: [], gate: undefined, firstVoice: undefined, dieNext: false, shared: undefined };
+const peer = { connections: [], paths: [], batches: [], frames: [], gate: undefined, firstVoice: undefined, dieNext: false, shared: undefined, issuedUin: 123 };
 
 function fakePeer() {
   const socket = {
@@ -143,7 +143,10 @@ function respond(socket, message) {
 
   if (path === '/timestamp') return socket.reply(Buffer.alloc(0));
   if (path === '/oauth_pubkey_v2') {
-    const clientPublic = text(one(parse(decrypt(BOOT_KEY, body)), 1));
+    const request = parse(decrypt(BOOT_KEY, body));
+    const clientPublic = text(one(request, 1));
+    const savedUin = request.find((field) => field.number === 5)?.value;
+    socket.validUin = savedUin === undefined || savedUin === peer.issuedUin;
     const serverKey = createECDH('secp128r1');
     serverKey.generateKeys();
     peer.shared = Buffer.from(serverKey.computeSecret(Buffer.from(clientPublic, 'hex')).toString('hex').toUpperCase(), 'ascii');
@@ -153,8 +156,11 @@ function respond(socket, message) {
     ]);
     return socket.reply(encrypt(BOOT_KEY, reply));
   }
-  if (path === '/gen_uin_v2') return socket.reply(encrypt(peer.shared, field(2, 0, varintBytes(123))));
-  if (command === '8074') return socket.reply(Buffer.alloc(0));
+  if (path === '/gen_uin_v2') return socket.reply(encrypt(peer.shared, field(2, 0, varintBytes(peer.issuedUin))));
+  if (command === '8074') {
+    const valid = socket.validUin && headers.get('Kb-Uin') === String(peer.issuedUin);
+    return socket.reply(Buffer.alloc(0), valid ? 200 : 400);
+  }
   if (command === '4548') {
     // Decrypting proves the request was rebuilt with the current secret. The
     // body is snappy-compressed and wrapped in field 1, as the wire requires.
@@ -204,6 +210,7 @@ test.beforeEach(() => {
   peer.firstVoice = undefined;
   peer.shared = undefined;
   peer.dieNext = false;
+  peer.issuedUin = 123;
   api.clearWarmed();
 });
 test.after(() => api.setSocketFactory(undefined));
@@ -217,12 +224,12 @@ const identity = () => {
   };
 };
 
-async function open(scope) {
+async function open(scope, identityPort = identity()) {
   const promise = api.createWetypeTransport({
     sessionID: crypto.randomUUID(),
     signal: new AbortController().signal,
     randomBytes: nodeRandomBytes,
-    identity: identity(),
+    identity: identityPort,
     scope,
   });
   // The socket factory runs inside the adapter, but only after an await, so the
@@ -242,6 +249,20 @@ async function speak(transport) {
 }
 
 const handshakes = () => peer.paths.filter((path) => !path.includes('#4548')).length;
+
+test('WeType opens a new connection using the full persisted UIN', async () => {
+  peer.issuedUin = 2 ** 40 + 123;
+  const identityPort = identity();
+  const first = await open('large-uin', identityPort);
+  first.close();
+  assert.equal((await identityPort.load()).uin, String(peer.issuedUin));
+
+  peer.paths.length = 0;
+  const second = await open('large-uin', identityPort);
+  second.close();
+  assert.equal(peer.connections.length, 2);
+  assert.deepEqual(peer.paths, ['/timestamp#0', '/oauth_pubkey_v2', '/api_v2#8074']);
+});
 
 test('WeType sends thirteen frames in order while an upload is in flight', async () => {
   const transport = await open('ordered-frames');
