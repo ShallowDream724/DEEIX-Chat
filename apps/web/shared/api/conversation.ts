@@ -179,6 +179,7 @@ const STREAM_MESSAGE_EVENT_TYPES = [
   "file_proc",
   "rag_search",
   "process_update",
+  "tool_turn_started",
   "upstream_think_delta",
   "delta",
   "usage",
@@ -279,6 +280,11 @@ function handleStreamEvent(event: ParsedStreamEvent, options: ConversationStream
 
   if (event.type === "process_update") {
     options.onProcessUpdate?.(event);
+    return null;
+  }
+
+  if (event.type === "tool_turn_started") {
+    options.onToolTurnStarted?.();
     return null;
   }
 
@@ -1238,6 +1244,7 @@ export type ConversationStreamOptions = {
   onMediaImageDelta?: (event: Extract<StreamMessageEvent, { type: "media_image_delta" }>) => void;
   onCompactDone?: (event: CompactDoneEvent) => void;
   onProcessUpdate?: (event: Extract<StreamMessageEvent, { type: "process_update" }>) => void;
+  onToolTurnStarted?: () => void;
   onUpstreamThinkDelta?: (event: Extract<StreamMessageEvent, { type: "upstream_think_delta" }>) => void;
   onUsage?: (event: Extract<StreamMessageEvent, { type: "usage" }>) => void;
   onInterrupted?: (event: Extract<StreamMessageEvent, { type: "error" }>) => void;

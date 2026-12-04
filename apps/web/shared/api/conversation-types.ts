@@ -293,6 +293,7 @@ export type TemporaryChatMessageRequest = Omit<ContractTemporaryChatMessageReque
 };
 
 export type StreamMessageEvent =
+  | { type: "tool_turn_started"; seq?: number }
   | {
       type: "file_proc";
       seq?: number;

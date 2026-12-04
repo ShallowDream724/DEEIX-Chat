@@ -278,6 +278,7 @@ func TestExecuteAssistantToolCallsEphemeralSkipsToolCallPersistence(t *testing.T
 		row:    model.ToolCall{ToolName: "search", InputJSON: `{"query":"privacy"}`, OutputJSON: `{"ok":true}`, Status: "success"},
 		result: llm.ToolResult{ToolName: "search", OutputJSON: `{"ok":true}`, Status: "success"},
 	})
+	markers := 0
 
 	result := svc.executeAssistantToolCalls(t.Context(), executeAssistantToolCallsInput{
 		RunID: "temporary-run",
@@ -290,6 +291,13 @@ func TestExecuteAssistantToolCallsEphemeralSkipsToolCallPersistence(t *testing.T
 		MCPBindings: map[string]mcpToolCallBinding{"search": {}},
 		Ledger:      ledger,
 		Ephemeral:   true,
+		TraceRecorder: &messageTraceRecorder{onEvent: func(eventType string, payload map[string]any) error {
+			if eventType != "tool_turn_started" || len(payload) != 0 {
+				t.Fatalf("trace-disabled round exposed a trace event: %s %v", eventType, payload)
+			}
+			markers++
+			return nil
+		}},
 	})
 
 	if len(result.Rows) != 1 || result.Rows[0].Status != "reused" {
@@ -297,6 +305,9 @@ func TestExecuteAssistantToolCallsEphemeralSkipsToolCallPersistence(t *testing.T
 	}
 	if repo.toolCallWrites != 0 {
 		t.Fatalf("ephemeral tool call wrote %d persistence rows", repo.toolCallWrites)
+	}
+	if markers != 1 {
+		t.Fatalf("got %d tool turn markers, want 1", markers)
 	}
 }
 

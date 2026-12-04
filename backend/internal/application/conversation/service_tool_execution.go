@@ -70,8 +70,14 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 	}
 	executedToolCalls := append([]llm.ToolCall(nil), toolCalls...)
 	if input.TraceRecorder != nil {
-		summary, markdown, payload := buildBoundToolTrace(buildRequestedToolCallRows(toolCalls, input.ToolNameMap, input.RunID), toolCalls, input.MCPBindings)
-		input.TraceRecorder.syncToolSection(summary, markdown, payload, messageTraceStatusStreaming)
+		if input.TraceRecorder.enabled() {
+			summary, markdown, payload := buildBoundToolTrace(buildRequestedToolCallRows(toolCalls, input.ToolNameMap, input.RunID), toolCalls, input.MCPBindings)
+			input.TraceRecorder.syncToolSection(summary, markdown, payload, messageTraceStatusStreaming)
+		} else {
+			// The follow-up replaces the tool preamble in final assistant content
+			// even when the site hides process traces.
+			emitEvent(input.TraceRecorder.onEvent, "tool_turn_started", nil)
+		}
 	}
 
 	slots := make([]toolExecutionSlot, len(toolCalls))
