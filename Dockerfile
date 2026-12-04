@@ -29,7 +29,7 @@ RUN npm install -g "$(node -p "require('./package.json').packageManager")"
 
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm config set store-dir /pnpm/store \
-    && pnpm install --frozen-lockfile --prefer-offline --filter @deeix/web
+    && pnpm install --frozen-lockfile --prefer-offline --filter '@deeix/web...'
 
 COPY VERSION /src/VERSION
 COPY scripts /src/scripts
