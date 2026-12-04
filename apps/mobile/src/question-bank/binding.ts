@@ -2,7 +2,6 @@ import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from 'expo-crypt
 import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import { Linking } from 'react-native';
 import { clearCacheFile } from '../chat/ui/cache-file';
 
 export type BankOwner = { origin: string; userId: string };
@@ -15,7 +14,7 @@ export class QuestionBankImportError extends Error { }
 
 export class QuestionBankBindingRequired extends Error {
   constructor(expired = false) {
-    super(expired ? '移动云盘登录已过期，请重新导入授权文件。' : '请先绑定移动云盘题库。');
+    super(expired ? '移动云盘登录已过期，请重新登录。' : '请先登录移动云盘题库。');
   }
 }
 
@@ -68,21 +67,25 @@ export async function clearQuestionBankBinding(owner: BankOwner, revision?: stri
   });
 }
 
-export async function openQuestionBankLogin() {
-  // The user's export helper runs in their browser, outside an app-owned auth tab.
-  await Linking.openURL('https://yun.139.com/archive-book-h5/');
+export const questionBankLoginURL = 'https://yun.139.com/archive-book-h5/';
+
+async function saveToken(owner: BankOwner, value: unknown, message: string) {
+  const token = typeof value === 'string' ? value.trim() : '';
+  if (!token || token.length > 8192 || !/^[\x20-\x7e]+$/.test(token)) throw new QuestionBankImportError(message);
+  const key = await bindingKey(owner);
+  await serialWrite(key, () => SecureStore.setItemAsync(key, JSON.stringify({ token, revision: randomUUID() })));
+}
+
+/** Stores the token the cloud's own sign-in page issued inside the app login sheet. */
+export async function saveQuestionBankLogin(owner: BankOwner, token: string) {
+  await saveToken(owner, token, '移动云盘没有返回可用的登录信息，请重新登录。');
 }
 
 export async function importQuestionBankConfig(owner: BankOwner, raw: string) {
   if (raw.length > MAX_CONFIG_SIZE) throw new QuestionBankImportError('授权配置过大，请重新导出。');
   // Desktop proxy exports can end the outer object with a trailing comma.
   const value = decode(raw.trim().replace(/,\s*}\s*$/, '}'));
-  const token = typeof value.token === 'string' ? value.token.trim() : '';
-  if (!token || token.length > 8192 || !/^[\x20-\x7e]+$/.test(token)) {
-    throw new QuestionBankImportError('请使用题库导出助手生成的完整 JSON 配置。');
-  }
-  const key = await bindingKey(owner);
-  await serialWrite(key, () => SecureStore.setItemAsync(key, JSON.stringify({ token, revision: randomUUID() })));
+  await saveToken(owner, value.token, '请使用题库导出助手生成的完整 JSON 配置。');
 }
 
 export async function importQuestionBankBinding(owner: BankOwner) {
