@@ -59,6 +59,14 @@ export function VoiceSurface({ label, color, disabled, held, handlesTouch, acces
     return frame;
   }
 
+  function startHold(frame: VoiceHold) {
+    if (track.current !== frame || !frame.tapEligible || !latest.current.enabled) return;
+    if (timeout.current !== null) clearTimeout(timeout.current);
+    timeout.current = null;
+    frame.tapEligible = false;
+    frame.began = latest.current.onStart();
+  }
+
   useLayoutEffect(() => () => { clearTrack(); }, []);
   useLayoutEffect(() => {
     if (!enabled) {
@@ -103,16 +111,10 @@ export function VoiceSurface({ label, color, disabled, held, handlesTouch, acces
         if (!latest.current.enabled || held || touches.length !== 1) return;
         const frame: VoiceHold = { x: pageX, y: pageY, timestamp, identifier, began: false, tapEligible: true, action: "send" };
         track.current = frame;
-        const start = () => {
-          timeout.current = null;
-          if (track.current !== frame || !frame.tapEligible || !latest.current.enabled) return;
-          frame.tapEligible = false;
-          frame.began = latest.current.onStart();
-        };
         if (onTap) {
           onPrepare?.();
-          timeout.current = setTimeout(start, holdDelay);
-        } else start();
+          timeout.current = setTimeout(() => startHold(frame), holdDelay);
+        } else startHold(frame);
       }}
       onResponderStart={({ nativeEvent }) => { if (nativeEvent.touches.length > 1) finish(); }}
       onResponderMove={({ nativeEvent }) => {
@@ -120,14 +122,18 @@ export function VoiceSurface({ label, color, disabled, held, handlesTouch, acces
         if (!frame) return;
         if (!latest.current.enabled || nativeEvent.identifier !== frame.identifier || nativeEvent.touches.length !== 1) {
           finish();
-        } else if (!frame.began) {
-          if (!withinTapSlop(frame, nativeEvent)) frame.tapEligible = false;
-        } else {
-          const action = releaseAction(frame, nativeEvent);
-          if (action === frame.action) return;
-          frame.action = action;
-          onActionChange(action);
+          return;
         }
+        // The move can reach JS before the timer, even though the finger already held long enough.
+        if (!frame.began && nativeEvent.timestamp - frame.timestamp >= holdDelay) startHold(frame);
+        if (!frame.began) {
+          if (!withinTapSlop(frame, nativeEvent)) frame.tapEligible = false;
+          return;
+        }
+        const action = releaseAction(frame, nativeEvent);
+        if (action === frame.action) return;
+        frame.action = action;
+        onActionChange(action);
       }}
       onResponderRelease={({ nativeEvent }) => finish(nativeEvent)} onResponderTerminate={() => finish()} onTouchCancel={() => finish()}
       onResponderTerminationRequest={() => !track.current?.began}

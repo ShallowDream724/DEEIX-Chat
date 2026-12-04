@@ -6,47 +6,7 @@ import { act, createElement, createRef, useImperativeHandle, useLayoutEffect, us
 import { createRoot } from 'react-dom/client';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import * as React from 'react';
-
-// React DOM supplies reconciliation and ref/effect ordering. The host records
-// React Native props and models just the focus and responder events under test.
-class HostNode extends EventTarget {
-  constructor(ownerDocument, nodeType, name) {
-    super();
-    Object.assign(this, { ownerDocument, nodeType, nodeName: name.toUpperCase(), tagName: name.toUpperCase(),
-      childNodes: [], namespaceURI: 'http://www.w3.org/1999/xhtml' });
-  }
-  get firstChild() { return this.childNodes[0] ?? null; }
-  get lastChild() { return this.childNodes.at(-1) ?? null; }
-  get textContent() { return this.nodeValue ?? this.childNodes.map((child) => child.textContent).join(''); }
-  set textContent(value) {
-    this.childNodes.forEach((child) => this.removeChild(child));
-    if (value) this.appendChild(this.ownerDocument.createTextNode(value));
-  }
-  insertBefore(child, before) {
-    child.parentNode?.removeChild(child);
-    const index = before ? this.childNodes.indexOf(before) : this.childNodes.length;
-    this.childNodes.splice(index, 0, child);
-    child.parentNode = this;
-    return child;
-  }
-  appendChild(child) { return this.insertBefore(child, null); }
-  removeChild(child) {
-    this.childNodes = this.childNodes.filter((entry) => entry !== child);
-    child.parentNode = null;
-    return child;
-  }
-}
-
-function makeDocument() {
-  const document = new HostNode(null, 9, '#document');
-  document.createElement = (name) => new HostNode(document, 1, name);
-  document.createTextNode = (value) => Object.assign(new HostNode(document, 3, '#text'), { nodeValue: value });
-  document.createComment = (value) => Object.assign(new HostNode(document, 8, '#comment'), { nodeValue: value });
-  document.body = document.appendChild(document.createElement('deeix-root'));
-  document.activeElement = document.body;
-  document.defaultView = { document, HTMLElement: HostNode, HTMLIFrameElement: class {} };
-  return document;
-}
+import { makeDocument } from '../test/host-document.mjs';
 
 const noop = () => {};
 const noListener = () => ({ remove: noop });
@@ -461,6 +421,32 @@ test('a stale native change cannot clear an existing draft as dictation starts',
   await act(async () => recording.snapshot('继续听写'));
   assert.equal(chat.input().props.value, '保留原稿\n继续听写');
 });
+
+for (const [action, dx] of [['cancel', -68], ['edit', 68]]) {
+  test(`a long press on the empty editor can slide to ${action} before the JS hold timer runs`, async (t) => {
+    const chat = await mount(t);
+    const surface = chat.label('发消息或按住说话');
+    assert.equal(surface.node, chat.surface().node);
+    const event = (x, time, touches = 1) => ({
+      nativeEvent: { ...contact(x, touches).nativeEvent, timestamp: time },
+    });
+    await act(async () => surface.props.onResponderGrant(event(0, 1000)));
+    assert.equal(chat.captures.length, 0);
+    // Android's move was sampled after the hold threshold; its JS timer is still queued.
+    await act(async () => chat.surface().props.onResponderMove(event(dx, 1340)));
+    assert.ok(chat.text(action === 'cancel' ? '松手取消' : '松手编辑文字'));
+    await act(async () => t.mock.timers.tick(250));
+    assert.equal(chat.captures.length, 1);
+    const [recording] = chat.captures;
+    await act(async () => recording.snapshot('转写预览'));
+    await act(async () => chat.surface().props.onResponderRelease(event(dx, 1450, 0)));
+    assert.equal(recording.signal.aborted, action === 'cancel');
+    assert.equal(recording.finishes, action === 'cancel' ? 0 : 1);
+    await act(async () => recording.resolve('待编辑'));
+    assert.deepEqual(chat.writes, action === 'cancel' ? [] : ['待编辑']);
+    assert.deepEqual(chat.sends, []);
+  });
+}
 
 test('holding an empty draft shows the live preview and releases to exactly one send', async (t) => {
   const chat = await mount(t);
