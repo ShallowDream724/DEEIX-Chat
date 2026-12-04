@@ -2,6 +2,8 @@ import type { FileEmbeddingSubmissionResponse, FileListResponse, FileObjectRespo
 import { ArrowDownUp, Check, DatabaseZap, Ellipsis, Filter, PanelLeftClose, PanelLeftOpen, PencilLine, Plus, Search, SquareDashedMousePointer, Trash2, X, Zap } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Keyboard, StyleSheet, Text, View } from "react-native";
+import { AnchoredMenu } from "../../chat/ui/anchored-menu";
+import { MenuRow } from "../../chat/ui/controls";
 import type { MobileSession } from "../../session/types";
 import { useMobileTheme } from "../../theme/mobile-theme";
 import { filePath, ResourceFilePreview, shareResourceFile, uploadResourceDocuments } from "./file-attachments";
@@ -10,7 +12,7 @@ import { fileIcon } from "./file-presentation";
 import {
   CollectionState, ResourceButton, ResourceChoice, ResourceEmpty, ResourceEntry, ResourceFeed, ResourceIcon, ResourceInput,
   ResourceListActions, ResourcePanel, ResourceSplit, ResourceText, ResourceToolbar, resourceQuery, resourceRequest, sizeLabel,
-  useCollection, useResourceAction,
+  useCollection, useMenuAnchors, useResourceAction,
 } from "./resource-ui";
 
 const pageSize = 35;
@@ -29,7 +31,7 @@ async function findFile(session: MobileSession, fileID: string, signal: AbortSig
 }
 
 export function NativeFiles({ session, initialFileID }: { session: MobileSession; initialFileID?: string }) {
-  const { colors } = useMobileTheme();
+  const { colors, dark } = useMobileTheme();
   const action = useResourceAction();
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
@@ -47,6 +49,9 @@ export function NativeFiles({ session, initialFileID }: { session: MobileSession
   const openingRequest = useRef<AbortController | null>(null);
   const [notice, setNotice] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
+  const anchors = useMenuAnchors();
+  const optionsAnchor = useCallback(() => anchors.get(options), [anchors, options]);
+  const menuAnchor = useCallback(() => anchors.get(menu?.fileID), [anchors, menu]);
 
   const load = useCallback((page: number, signal: AbortSignal) => resourceRequest<FileListResponse>(
     session, "/files" + resourceQuery({ page, page_size: pageSize, q: search, kind: kinds.join(","), sort }), signal,
@@ -187,9 +192,9 @@ export function NativeFiles({ session, initialFileID }: { session: MobileSession
             <ResourceIcon icon={Trash2} label="删除所选文件" disabled={action.busy || !selectedFiles.length} onPress={deleteSelection} />
             <Text style={[styles.meta, { color: colors.muted }]}>已选 {selected.length}</Text>
           </> : <>
-            <ResourceIcon icon={Filter} label="按文件类型筛选" accessibilityState={{ selected: !!kinds.length }}
-              color={kinds.length ? colors.accent : undefined} onPress={() => setOptions("filter")} />
-            <ResourceIcon icon={ArrowDownUp} label="排序文件" onPress={() => setOptions("sort")} />
+            {anchors.wrap("filter", <ResourceIcon icon={Filter} label="按文件类型筛选" accessibilityState={{ selected: !!kinds.length, expanded: options === "filter" }}
+              color={kinds.length ? colors.accent : undefined} onPress={() => setOptions("filter")} />)}
+            {anchors.wrap("sort", <ResourceIcon icon={ArrowDownUp} label="排序文件" accessibilityState={{ expanded: options === "sort" }} onPress={() => setOptions("sort")} />)}
           </>}
         </ResourceToolbar>
       </>}
@@ -209,7 +214,7 @@ export function NativeFiles({ session, initialFileID }: { session: MobileSession
           onPress={() => open(item)}
           tail={<ResourceToolbar>
             {item.fileCategory !== "image" && item.embedStatus === "ready" && <Zap accessible={false} size={13} strokeWidth={1.5} color={item.ragOptOut ? colors.subtle : colors.accent} />}
-            <ResourceIcon icon={Ellipsis} label={`${item.fileName}的操作`} size={32} hitSlop={2} disabled={action.busy} onPress={() => setMenu(item)} />
+            {anchors.wrap(item.fileID, <ResourceIcon icon={Ellipsis} label={`${item.fileName}的操作`} size={32} hitSlop={2} disabled={action.busy} onPress={() => setMenu(item)} />)}
           </ResourceToolbar>} />)}
         <CollectionState busy={collection.busy} error={collection.error} empty={false}
           emptyLabel="暂无文件" retry={collection.retry} hasMore={collection.hasMore} loadMore={collection.more} />
@@ -225,20 +230,22 @@ export function NativeFiles({ session, initialFileID }: { session: MobileSession
         onShare={() => void action.run((signal) => shareResourceFile(session, item, signal))}
         onVectorize={() => void vectorizeSelection([item.fileID])} onToggleRag={() => void update(item, { ragOptOut: !item.ragOptOut })} />;
     }} />
-    {options && <ResourcePanel title={options === "filter" ? "文件类型" : "排序"} onClose={() => setOptions(undefined)}>
-      {options === "filter" ? filters.map(([id, label]) => <ResourceEntry key={id} title={label} icon={id ? fileIcon({ fileCategory: id, mimeType: "" }) : Filter}
-        active={id ? kinds.includes(id) : kinds.length === 0} tail={(id ? kinds.includes(id) : !kinds.length) && <Check size={16} color={colors.accent} />}
-        onPress={() => setKinds((old) => !id ? [] : old.includes(id) ? old.filter((value) => value !== id) : [...old, id])} />)
-        : sorts.map(([id, label]) => <ResourceEntry key={id} title={label} icon={ArrowDownUp} active={sort === id}
-          tail={sort === id && <Check size={16} color={colors.accent} />} onPress={() => { setSort(id); setOptions(undefined); }} />)}
-    </ResourcePanel>}
-    {menu && <ResourcePanel title={menu.fileName} onClose={() => setMenu(undefined)}>
-      <ResourceEntry title={selected.includes(menu.fileID) ? "取消选择" : "选择"} icon={Check} onPress={() => { toggleFile(menu.fileID); setMenu(undefined); }} />
-      <ResourceEntry title="重命名" icon={PencilLine} onPress={() => { action.clearError(); setName(menu.fileName); setRenaming(menu); setMenu(undefined); }} />
-      {menu.canVectorize && <ResourceEntry title={menu.embedStatus === "stale" ? "更新索引" : "提交检索处理"} icon={DatabaseZap}
+    {options && <AnchoredMenu getAnchor={optionsAnchor} stage={`files-${options}`} colors={colors} dark={dark} onClose={() => setOptions(undefined)}>
+      {options === "filter" ? filters.map(([id, label]) => {
+        const checked = id ? kinds.includes(id) : !kinds.length;
+        return <MenuRow key={id} label={label} colors={colors} icon={id ? fileIcon({ fileCategory: id, mimeType: "" }) : Filter}
+          accessibilityRole="checkbox" accessibilityState={{ checked }} tail={checked ? <Check size={16} color={colors.accent} /> : undefined}
+          onPress={() => setKinds((old) => !id ? [] : old.includes(id) ? old.filter((value) => value !== id) : [...old, id])} />;
+      }) : sorts.map(([id, label]) => <MenuRow key={id} label={label} colors={colors} accessibilityState={{ selected: sort === id }}
+        tail={sort === id ? <Check size={16} color={colors.accent} /> : undefined} onPress={() => { setSort(id); setOptions(undefined); }} />)}
+    </AnchoredMenu>}
+    {menu && <AnchoredMenu getAnchor={menuAnchor} stage="file-actions" colors={colors} dark={dark} onClose={() => setMenu(undefined)}>
+      <MenuRow label={selected.includes(menu.fileID) ? "取消选择" : "选择"} icon={Check} colors={colors} onPress={() => { toggleFile(menu.fileID); setMenu(undefined); }} />
+      <MenuRow label="重命名" icon={PencilLine} colors={colors} onPress={() => { action.clearError(); setName(menu.fileName); setRenaming(menu); setMenu(undefined); }} />
+      {menu.canVectorize && <MenuRow label={menu.embedStatus === "stale" ? "更新索引" : "提交检索处理"} icon={DatabaseZap} colors={colors}
         onPress={() => { setMenu(undefined); void vectorizeSelection([menu.fileID]); }} />}
-      <ResourceEntry title="删除" icon={Trash2} onPress={() => { setMenu(undefined); confirmDelete(menu); }} />
-    </ResourcePanel>}
+      <MenuRow label="删除" icon={Trash2} colors={colors} danger onPress={() => { setMenu(undefined); confirmDelete(menu); }} />
+    </AnchoredMenu>}
     {renaming && <ResourcePanel title="重命名文件" onClose={() => { if (!action.busy) setRenaming(undefined); }}>
       <ResourceInput autoFocus label="文件名" value={name} onChangeText={setName} maxLength={255} editable={!action.busy} />
       {action.error && <ResourceText error>{action.error}</ResourceText>}

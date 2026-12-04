@@ -2,6 +2,8 @@ import type { AddKnowledgeBaseFilesRequest, FileEmbeddingSubmissionResponse, Kno
 import { ArrowDownUp, BookOpen, Check, DatabaseZap, Ellipsis, Link2Off, PanelLeftClose, PanelLeftOpen, PencilLine, Plus, RefreshCw, Search, SquareDashedMousePointer, Trash2, Upload, X } from "lucide-react-native";
 import { useCallback, useEffect, useState } from "react";
 import { Alert, Keyboard, StyleSheet, Text, View } from "react-native";
+import { AnchoredMenu } from "../../chat/ui/anchored-menu";
+import { MenuRow } from "../../chat/ui/controls";
 import type { MobileSession } from "../../session/types";
 import { useMobileTheme } from "../../theme/mobile-theme";
 import { ResourceFilePreview, uploadResourceDocuments } from "./file-attachments";
@@ -9,7 +11,7 @@ import { fileIcon, processingLabel } from "./file-presentation";
 import {
   CollectionState, ResourceButton, ResourceChoice, ResourceEmpty, ResourceEntry, ResourceFeed, ResourceHeading, ResourceIcon,
   ResourceInput, ResourceListActions, ResourcePanel, ResourceSplit, ResourceSwitch, ResourceText, ResourceToolbar, resourceQuery,
-  resourceRequest, sizeLabel, useCollection, useResourceAction, type Page,
+  resourceRequest, sizeLabel, useCollection, useMenuAnchors, useResourceAction, type Page,
 } from "./resource-ui";
 
 const basesPath = "/knowledge-bases";
@@ -20,7 +22,7 @@ const sorts = [["", "默认"], ["name", "名称"], ["created", "创建时间"], 
 type BaseDraft = WriteMyKnowledgeBaseRequest & { target?: KnowledgeBaseResponse };
 
 export function NativeKnowledgeBases({ session }: { session: MobileSession }) {
-  const { colors } = useMobileTheme();
+  const { colors, dark } = useMobileTheme();
   const [selected, setSelected] = useState<KnowledgeBaseResponse>();
   const [form, setForm] = useState<BaseDraft>();
   const [sort, setSort] = useState("");
@@ -30,6 +32,9 @@ export function NativeKnowledgeBases({ session }: { session: MobileSession }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [checked, setChecked] = useState<string[]>([]);
   const [menu, setMenu] = useState<KnowledgeBaseResponse>();
+  const anchors = useMenuAnchors();
+  const sortAnchor = useCallback(() => anchors.get("sort"), [anchors]);
+  const menuAnchor = useCallback(() => anchors.get(menu?.publicID), [anchors, menu]);
   const [deleteTargets, setDeleteTargets] = useState<KnowledgeBaseResponse[]>([]);
   const [deleteFiles, setDeleteFiles] = useState(false);
   const action = useResourceAction();
@@ -117,7 +122,7 @@ export function NativeKnowledgeBases({ session }: { session: MobileSession }) {
           {checked.length ? <>
             <ResourceIcon icon={Trash2} label="删除所选知识库" disabled={action.busy || !checkedItems.length} onPress={() => requestDelete(checkedItems)} />
             <Text style={[styles.meta, { color: colors.muted }]}>已选 {checked.length}</Text>
-          </> : <ResourceIcon icon={ArrowDownUp} label="排序知识库" onPress={() => setSortOpen(true)} />}
+          </> : anchors.wrap("sort", <ResourceIcon icon={ArrowDownUp} label="排序知识库" accessibilityState={{ expanded: sortOpen }} onPress={() => setSortOpen(true)} />)}
         </ResourceToolbar>
       </>}
       </ResourceListActions>
@@ -131,7 +136,7 @@ export function NativeKnowledgeBases({ session }: { session: MobileSession }) {
           leading={<ResourceChoice label={`选择 ${item.name}`} checked={checked.includes(item.publicID)}
             disabled={item.scope !== "user" || action.busy} onPress={() => selectBase(item.publicID)} />}
           onPress={() => { Keyboard.dismiss(); action.clearError(); setSelected(item); }}
-          tail={item.scope === "user" && <ResourceIcon icon={Ellipsis} size={36} label={`${item.name}的操作`} disabled={action.busy} onPress={() => setMenu(item)} />} />)}
+          tail={item.scope === "user" && anchors.wrap(item.publicID, <ResourceIcon icon={Ellipsis} size={36} label={`${item.name}的操作`} disabled={action.busy} onPress={() => setMenu(item)} />)} />)}
         <CollectionState busy={collection.busy} error={collection.error} empty={false} emptyLabel="暂无知识库"
           retry={collection.retry} hasMore={collection.hasMore} loadMore={collection.more} />
       </ResourceFeed>}
@@ -141,15 +146,15 @@ export function NativeKnowledgeBases({ session }: { session: MobileSession }) {
       return base ? <KnowledgeBaseFiles key={base.publicID} session={session} base={base} wide={wide} back={wide ? undefined : back}
         onFilesChanged={collection.reload} /> : <ResourceEmpty title="选择一个知识库" description="从列表中选择知识库，查看其中的文件。" />;
     }} />
-    {sortOpen && <ResourcePanel title="排序" onClose={() => setSortOpen(false)}>
-      {sorts.map(([value, label]) => <ResourceEntry key={value} title={label} icon={ArrowDownUp} active={sort === value}
-        tail={sort === value && <Check size={16} color={colors.accent} />} onPress={() => { setSort(value); setSortOpen(false); }} />)}
-    </ResourcePanel>}
-    {menu && <ResourcePanel title={menu.name} onClose={() => setMenu(undefined)}>
-      <ResourceEntry title={checked.includes(menu.publicID) ? "取消选择" : "选择"} icon={Check} onPress={() => { selectBase(menu.publicID); setMenu(undefined); }} />
-      <ResourceEntry title="编辑知识库" icon={PencilLine} onPress={() => { edit(menu); setMenu(undefined); }} />
-      <ResourceEntry title="删除知识库" icon={Trash2} onPress={() => { requestDelete([menu]); setMenu(undefined); }} />
-    </ResourcePanel>}
+    {sortOpen && <AnchoredMenu getAnchor={sortAnchor} stage="knowledge-sort" colors={colors} dark={dark} onClose={() => setSortOpen(false)}>
+      {sorts.map(([value, label]) => <MenuRow key={value} label={label} colors={colors} accessibilityState={{ selected: sort === value }}
+        tail={sort === value ? <Check size={16} color={colors.accent} /> : undefined} onPress={() => { setSort(value); setSortOpen(false); }} />)}
+    </AnchoredMenu>}
+    {menu && <AnchoredMenu getAnchor={menuAnchor} stage="knowledge-actions" colors={colors} dark={dark} onClose={() => setMenu(undefined)}>
+      <MenuRow label={checked.includes(menu.publicID) ? "取消选择" : "选择"} icon={Check} colors={colors} onPress={() => { selectBase(menu.publicID); setMenu(undefined); }} />
+      <MenuRow label="编辑知识库" icon={PencilLine} colors={colors} onPress={() => { edit(menu); setMenu(undefined); }} />
+      <MenuRow label="删除知识库" icon={Trash2} colors={colors} danger onPress={() => { requestDelete([menu]); setMenu(undefined); }} />
+    </AnchoredMenu>}
     {form && <ResourcePanel title={form.target ? "编辑知识库" : "新建知识库"} onClose={() => { if (!action.busy) setForm(undefined); }}>
       <ResourceInput value={form.name} label="名称" maxLength={80} onChangeText={(name) => setForm({ ...form, name })} />
       <ResourceInput value={form.description} label="简介" maxLength={255} multiline onChangeText={(description) => setForm({ ...form, description })} />

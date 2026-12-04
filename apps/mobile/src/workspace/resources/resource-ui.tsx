@@ -1,5 +1,5 @@
 import { ArrowLeft, Check, type LucideIcon } from "lucide-react-native";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps } from "react-native";
 import { IconButton, Panel, TextButton } from "../../chat/ui/controls";
 import { readData } from "../../session/host";
@@ -277,6 +277,16 @@ export function ResourceSwitch({ label, value, onChange, disabled }: { label: st
     <Text style={{ color: colors.foreground, flex: 1 }}>{label}</Text>
     <MobileSwitch label={label} value={value} disabled={disabled} onChange={onChange} />
   </View>;
+}
+
+// Keeps refs to menu triggers so anchored menus open beside the control that opened them.
+export function useMenuAnchors() {
+  const anchors = useRef(new Map<string, View>());
+  return useMemo(() => ({
+    wrap: (key: string, child: ReactNode) => <View collapsable={false}
+      ref={(view) => { if (view) anchors.current.set(key, view); else anchors.current.delete(key); }}>{child}</View>,
+    get: (key: string | undefined) => key === undefined ? null : anchors.current.get(key) ?? null,
+  }), []);
 }
 
 export function ResourcePanel({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
