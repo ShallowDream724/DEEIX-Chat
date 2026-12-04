@@ -5,8 +5,12 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import expo.modules.kotlin.AppContext
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.viewevent.EventDispatcher
@@ -15,6 +19,11 @@ import expo.modules.kotlin.views.ExpoView
 class ComposerKeyboardModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("DeeixComposerKeyboard")
+
+    AsyncFunction("setDictationEditorMode") { inputTag: Int, recordingID: Int, mode: String ->
+      val input = appContext.findView<EditText>(inputTag) ?: return@AsyncFunction
+      (input.parent as? ComposerKeyboardView)?.setDictationEditorMode(input, recordingID, mode)
+    }.runOnQueue(Queues.MAIN)
 
     View(ComposerKeyboardView::class) {
       Events("onKeyboardSubmit")
@@ -26,10 +35,52 @@ class ComposerKeyboardModule : Module() {
 }
 
 class ComposerKeyboardView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
+  private data class DictationEditor(
+    val input: EditText,
+    val recordingID: Int,
+    val showSoftInputOnFocus: Boolean,
+    val silentlyFocused: Boolean,
+  )
+
   var submitWithEnter = true
   private val onKeyboardSubmit by EventDispatcher<Map<String, String>>()
   private var composingEnterDownTime: Long? = null
   private var submittedEnterDownTime: Long? = null
+  private var dictationEditor: DictationEditor? = null
+
+  fun setDictationEditorMode(input: EditText, recordingID: Int, mode: String) {
+    val current = dictationEditor
+    if (mode == "recording") {
+      if (current?.recordingID == recordingID && current.input === input) return
+      current?.let { finishDictationEditor(it, false) }
+      if (!input.isEnabled || !input.isAttachedToWindow) return
+      val showSoftInput = input.showSoftInputOnFocus
+      val keyboardHidden = !input.isImeVisible()
+      if (keyboardHidden) input.showSoftInputOnFocus = false
+      val silentlyFocused = keyboardHidden && !input.hasFocus() && input.requestFocus()
+      dictationEditor = DictationEditor(input, recordingID, showSoftInput, silentlyFocused)
+    } else if (current?.recordingID == recordingID && current.input === input) {
+      finishDictationEditor(current, mode == "editing")
+    }
+  }
+
+  private fun finishDictationEditor(editor: DictationEditor, editing: Boolean) {
+    dictationEditor = null
+    val input = editor.input
+    if (editor.silentlyFocused && !editing) input.clearFocus()
+    input.showSoftInputOnFocus = editor.showSoftInputOnFocus
+    if (!editing || !input.isEnabled || !editor.showSoftInputOnFocus || input.isImeVisible()) return
+    if (!input.hasFocus()) input.requestFocus()
+    input.post {
+      if (dictationEditor == null && input.isAttachedToWindow && input.hasFocus()) {
+        input.context.getSystemService(InputMethodManager::class.java)
+          ?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+      }
+    }
+  }
+
+  private fun EditText.isImeVisible(): Boolean =
+    ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
 
   // React Native lays out the input and voice overlay independently.
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) = Unit
@@ -56,6 +107,11 @@ class ComposerKeyboardView(context: Context, appContext: AppContext) : ExpoView(
         }
       }
     }
+  }
+
+  override fun onViewRemoved(child: View) {
+    dictationEditor?.takeIf { it.input === child }?.let { finishDictationEditor(it, false) }
+    super.onViewRemoved(child)
   }
 
   override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean {

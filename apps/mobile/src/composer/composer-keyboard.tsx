@@ -1,13 +1,23 @@
 import { requireNativeView, requireOptionalNativeModule } from "expo";
-import { Platform, View, type NativeSyntheticEvent, type ViewProps } from "react-native";
+import { findNodeHandle, Platform, View, type NativeSyntheticEvent, type TextInput, type ViewProps } from "react-native";
 
 type KeyboardScopeProps = ViewProps & {
   submitWithEnter: boolean;
   onKeyboardSubmit: (event: NativeSyntheticEvent<{ text: string }>) => void;
 };
 
-export const hasNativeComposerKeyboard = Platform.OS === "android" && Boolean(requireOptionalNativeModule("DeeixComposerKeyboard"));
+type DictationEditorMode = "recording" | "normal" | "editing";
+type NativeKeyboardModule = { setDictationEditorMode?: (inputTag: number, recordingID: number, mode: DictationEditorMode) => Promise<void> };
+
+const nativeKeyboard = Platform.OS === "android" ? requireOptionalNativeModule<NativeKeyboardModule>("DeeixComposerKeyboard") : null;
+export const hasNativeComposerKeyboard = Boolean(nativeKeyboard);
+export const hasNativeDictationEditor = Boolean(nativeKeyboard?.setDictationEditorMode);
 const NativeKeyboardScope = hasNativeComposerKeyboard ? requireNativeView<KeyboardScopeProps>("DeeixComposerKeyboard") : null;
+
+export function setNativeDictationEditorMode(input: TextInput, recordingID: number, mode: DictationEditorMode) {
+  const inputTag = findNodeHandle(input);
+  if (inputTag !== null) void nativeKeyboard?.setDictationEditorMode?.(inputTag, recordingID, mode).catch(() => {});
+}
 
 export function ComposerKeyboardScope({ submitWithEnter, onKeyboardSubmit, ...viewProps }: KeyboardScopeProps) {
   return NativeKeyboardScope

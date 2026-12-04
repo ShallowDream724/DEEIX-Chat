@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { TextInput, type TextInputProps } from "react-native";
+import { hasNativeDictationEditor, setNativeDictationEditorMode } from "./composer-keyboard";
 import type { ComposerRecording } from "./use-composer-speech-actions";
 import { useVoicePreview } from "./use-voice-preview";
 import { insertVoiceText } from "./voice-draft";
@@ -21,11 +22,21 @@ export function SpeechDraftInput({ field, recording, tint, takeOver, ...input }:
   const acquiredFocus = useRef(false);
   const handedOffRecording = useRef<number | null>(null);
   const reopenKeyboard = useRef(false);
-  const suppressKeyboard = Boolean(recording && !recording.keyboardVisible);
+  const recordingID = recording?.id;
+  const suppressKeyboard = !hasNativeDictationEditor && Boolean(recording && !recording.keyboardVisible);
   const needsSilentFocus = suppressKeyboard && !recording?.fieldFocused;
   useLayoutEffect(() => {
     handedOffRecording.current = null;
-  }, [recording?.id]);
+  }, [recordingID]);
+  useEffect(() => {
+    const editor = field.current;
+    if (!hasNativeDictationEditor || recordingID === undefined || !editor) return;
+    setNativeDictationEditorMode(editor, recordingID, "recording");
+    return () => {
+      setNativeDictationEditorMode(editor, recordingID, reopenKeyboard.current ? "editing" : "normal");
+      reopenKeyboard.current = false;
+    };
+  }, [field, recordingID]);
   useEffect(() => {
     if (!needsSilentFocus) return;
     acquiredFocus.current = true;
@@ -35,13 +46,17 @@ export function SpeechDraftInput({ field, recording, tint, takeOver, ...input }:
       if (acquiredFocus.current) field.current?.blur();
       acquiredFocus.current = false;
     };
-  }, [field, recording?.id, needsSilentFocus]);
+  }, [field, recordingID, needsSilentFocus]);
   useEffect(() => {
-    if (recording || !reopenKeyboard.current) return;
+    if (hasNativeDictationEditor || recording || !reopenKeyboard.current) return;
+    const editor = field.current;
+    if (editor?.isFocused()) {
+      // Wait for native blur before requesting focus again on an already-focused editor.
+      editor.blur();
+      return;
+    }
     reopenKeyboard.current = false;
-    // The first tap can reach the native field before the handoff restores its keyboard policy.
-    field.current?.blur();
-    field.current?.focus();
+    editor?.focus();
   }, [field, recording]);
   function handOff(id: number) {
     if (handedOffRecording.current === id) return true;
@@ -56,9 +71,22 @@ export function SpeechDraftInput({ field, recording, tint, takeOver, ...input }:
     selectionColor={recording ? tint : input.selectionColor}
     selectionHandleColor={recording ? tint : input.selectionHandleColor}
     selection={selection}
+    onBlur={(event) => {
+      input.onBlur?.(event);
+      if (!hasNativeDictationEditor && !recording && reopenKeyboard.current) {
+        reopenKeyboard.current = false;
+        field.current?.focus();
+      }
+    }}
     onPressIn={(event) => {
-      if (recording && !handOff(recording.id)) return;
-      if (suppressKeyboard && input.showSoftInputOnFocus !== false) reopenKeyboard.current = true;
+      if (recording) {
+        const shouldReopen = (hasNativeDictationEditor || suppressKeyboard) && input.showSoftInputOnFocus !== false;
+        if (shouldReopen) reopenKeyboard.current = true;
+        if (!handOff(recording.id)) {
+          if (shouldReopen) reopenKeyboard.current = false;
+          return;
+        }
+      }
       if (preview) input.onChangeText?.(preview.text);
       input.onPressIn?.(event);
     }}
