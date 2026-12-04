@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Script } from "node:vm";
 import { transformSync } from "next/dist/build/swc/index.js";
+import { preserveMessageEdit } from "../model/message-edit-merge.ts";
 
 const compiled = transformSync(readFileSync(new URL("./use-chat-data.ts", import.meta.url), "utf8"), {
   jsc: { parser: { syntax: "typescript" }, target: "es2022" }, module: { type: "commonjs" },
@@ -58,6 +59,7 @@ function harness() {
     if (name === "next-intl") return { useTranslations: () => translate };
     if (name === "@/shared/auth/resolve-access-token") return { resolveAccessToken: async () => "token" };
     if (name === "@/shared/api/conversation") return { listMessagesPage: (_token, id, options) => { const request = { ...deferred(), id, options }; requests.push(request); return request.promise; } };
+    if (name === "@/features/chat/model/message-edit-merge") return { preserveMessageEdit };
     if (name === "@/features/chat/model/message-submit-recovery") return { RecoveredGenerationTracker: class { collect() { return []; } } };
     return {};
   }, module, module.exports);
