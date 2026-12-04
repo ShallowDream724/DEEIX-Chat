@@ -86,7 +86,7 @@ const mocks = {
     createWaveCapture: () => { fixture.events.push('relay:wave'); return relayCapture(); },
   },
   './android-direct-capture': {
-    androidDirectCaptureFor: () => async (options) => {
+    androidDirectCaptureFor: (provider) => !['wetype', 'doubao-ime'].includes(provider) ? undefined : async (options) => {
       fixture.events.push(['direct', options.sessionID ? 'session' : 'no-session']);
       // Expose the live options so a case can drive snapshots and finish.
       fixture.direct = options;
@@ -183,7 +183,8 @@ function mount({ origin = 'https://speech.test', user = 'alice', policy = new Pr
         });
       }
       if (path.endsWith('/asr/sessions')) {
-        const { provider } = JSON.parse(init.body);
+        const { provider, client_platform } = JSON.parse(init.body);
+        assert.equal(client_platform, 'android');
         current.events.push(['session', provider]);
         return Response.json({ data: { id: 'speech', provider, max_duration_ms: 3500, max_bytes: 200000 } });
       }
@@ -591,6 +592,7 @@ test('a direct failure reports the upstream message and keeps later attempts usa
     assert.equal(current.state.includes('语音连接已中断，请重试'), true);
     assert.equal(current.events.includes('direct:dispose'), true);
     current.directFinishError = undefined;
+    assert.equal(current.events.some(event => Array.isArray(event) && event[0] === 'session'), false);
     assert.equal(current.start(), true);
     await nextTurn();
     assert.equal(await current.finish(), 'direct transcript');
@@ -622,7 +624,7 @@ test('a direct interruption stops the microphone and preserves the supplied text
   } finally { current.unmount(); }
 });
 
-test('a direct channel marked unavailable falls back to the relay path', async () => {
+test('an explicit metered route opens a DEEIX session', async () => {
   const current = mount({ user: 'direct-relay', policy: relay('wetype') });
   try {
     await nextTurn();
@@ -634,6 +636,19 @@ test('a direct channel marked unavailable falls back to the relay path', async (
     assert.deepEqual(current.events.filter((event) => Array.isArray(event) && event[0] === 'session'), [['session', 'wetype']]);
   } finally { current.unmount(); }
 });
+
+for (const provider of ['wetype', 'doubao-ime']) {
+  test(`an ambiguous legacy policy never sends ${provider} audio to DEEIX`, async () => {
+    const current = mount({ user: 'legacy', policy: network(provider, { android_transport: undefined }) });
+    try {
+      await nextTurn();
+      current.start();
+      await nextTurn();
+      assert.ok(current.state.includes('站点未提供语音连接方式，请联系管理员更新 DEEIX 服务端'));
+      assert.deepEqual(current.events, ['policy:read']);
+    } finally { current.unmount(); }
+  });
+}
 
 test('switching provider after capture started keeps the buffered audio for the new attempt', async () => {
   // First attempt warms the hint so the second one starts the microphone before

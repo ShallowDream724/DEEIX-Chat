@@ -1,8 +1,6 @@
 import { bytesToHex } from './bytes';
 import type { Connection } from './socket';
 
-export const REJECTED = '语音服务拒识了本机设备';
-
 export class IncompleteAudioError extends Error {
   constructor() { super('这段录音未能完整转写，请重新录制'); }
 }
@@ -52,7 +50,6 @@ export type DirectIdentity = { deviceID: string; uin?: string };
 export type DirectIdentityPort = {
   load: () => Promise<DirectIdentity | undefined>;
   save: (identity: DirectIdentity) => Promise<void>;
-  reject: () => Promise<boolean>;
 };
 
 /** Sends one protobuf frame. Synchronous wrappers are lifted so callers can await. */

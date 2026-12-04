@@ -1,6 +1,6 @@
 # Android 语音直连交付
 
-对应[交接文档](mobile-speech-direct-handoff.md)。验收步骤见[验收文档](mobile-speech-direct-acceptance.md)，本文只讲改了什么、怎么回退、以及风险在哪。
+本文是 12 月 3 日版本的交付记录。12 月 4 日起，微信和豆包在 Android 免费时必须直连，开启输入收费才走 DEEIX，Web 始终走 DEEIX。直连失败保留草稿和设备身份。下文中的独立开关、身份重建和回退步骤仅适用于历史版本。当前配置见[语音设置](speech-settings.md)，验证步骤见[验收文档](mobile-speech-direct-acceptance.md)。
 
 ## 1. 一句话
 

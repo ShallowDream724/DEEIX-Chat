@@ -28,10 +28,7 @@ type Config struct {
 	MaxConcurrentPerUser   int
 	MaxConcurrent          int
 	MaxAudioBytes          int64
-	// AndroidDirect announces the direct transport; ChargeASR suppresses it
-	// because a direct recording never reaches the metering path.
-	AndroidDirect bool
-	ChargeASR     bool
+	ChargeASR              bool
 }
 
 const APIBasePath = "/api/v1"
@@ -39,10 +36,14 @@ const APIBasePath = "/api/v1"
 // AndroidTransportDirect tells an Android client to reach the provider itself.
 const AndroidTransportDirect = "direct"
 
-// directInputProvider reports whether a provider owns an Android transport the
-// app can drive without DEEIX, i.e. the two input-method channels.
-func directInputProvider(provider string) bool {
-	return provider == "wetype" || provider == "doubao-ime"
+func androidInputTransport(provider string, chargeASR bool) string {
+	if provider != "wetype" && provider != "doubao-ime" {
+		return ""
+	}
+	if chargeASR {
+		return "relay"
+	}
+	return AndroidTransportDirect
 }
 
 type Service struct {
@@ -91,6 +92,7 @@ type SessionInput struct {
 	SampleRate         int    `json:"sample_rate"`
 	DraftID            string `json:"draft_id"`
 	ReadyAfterProvider bool   `json:"ready_after_provider,omitempty"`
+	ClientPlatform     string `json:"client_platform,omitempty"`
 }
 type Session struct {
 	ID                 string    `json:"id"`
@@ -210,12 +212,7 @@ func (s *Service) Capabilities() Capabilities {
 			v := *a
 			v.MaxDurationMS, v.MaxBytes = cfg.inputLimits(a)
 			c.MaxRecordingDurationMS = v.MaxDurationMS
-			// Direct is only announced for channels that own a third-party
-			// transport, and only while billing is off: a direct recording never
-			// reaches CreateSession, so the server cannot meter it.
-			if cfg.AndroidDirect && directInputProvider(cfg.SelectedInputProvider) && !cfg.ChargeASR {
-				v.AndroidTransport = AndroidTransportDirect
-			}
+			v.AndroidTransport = androidInputTransport(v.ID, cfg.ChargeASR)
 			c.ASR = append(c.ASR, v)
 		}
 	}
@@ -344,6 +341,11 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		in.Provider = cfg.SelectedInputProvider
 	}
 	if in.Provider != cfg.SelectedInputProvider || in.Provider == "browser" {
+		return Session{}, domain.ErrProviderChanged
+	}
+	// Billing can change after Android reads capabilities but before it opens
+	// the relay. Reject before reserving usage or issuing an upload ticket.
+	if in.ClientPlatform == "android" && androidInputTransport(in.Provider, cfg.ChargeASR) == AndroidTransportDirect {
 		return Session{}, domain.ErrProviderChanged
 	}
 	p := s.provider(in.Provider)

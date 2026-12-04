@@ -48,11 +48,17 @@ function selectInput(capabilities: SpeechCapabilities) {
   const provider = capabilities.selected_input_provider;
   if (provider === 'browser') return { kind: 'system' } as const;
   const input = capabilities.asr?.find((entry) => entry.id === provider);
-  if (Platform.OS === 'android' && input?.android_transport === 'direct') {
+  if (Platform.OS === 'android' && input && input.android_transport !== 'relay') {
     const createCapture = androidDirectCaptureFor(provider);
-    return createCapture
-      ? { kind: 'direct', input, createCapture } as const
-      : { kind: 'unavailable', message: '此设备暂无法使用站点选用的语音直连服务' } as const;
+    if (input.android_transport === 'direct') {
+      return createCapture
+        ? { kind: 'direct', input, createCapture } as const
+        : { kind: 'unavailable', message: '此设备暂无法使用站点选用的语音直连服务' } as const;
+    }
+    // Older servers omit the route for both metered and unmetered input.
+    if (createCapture) {
+      return { kind: 'unavailable', message: '站点未提供语音连接方式，请联系管理员更新 DEEIX 服务端' } as const;
+    }
   }
   const format = input?.streaming ? 'opus' : 'wav';
   return input?.formats.includes(format)
@@ -315,7 +321,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
             onSnapshot: reportSnapshot,
           });
         } else {
-          const relay = await openSpeechSession(request, input.id, route.format, draftID);
+          const relay = await openSpeechSession(request, input.id, route.format, draftID, Platform.OS);
           if (!relay.id) throw new Error('语音服务没有返回会话');
           if (signal.aborted) {
             releaseSpeechSession(request, relay.id);

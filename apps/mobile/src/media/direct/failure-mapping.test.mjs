@@ -86,8 +86,8 @@ function doubaoRequest(bytes) {
 }
 
 for (const [status, message] of [
-  [401, '语音服务拒识了本机设备'],
-  [403, '语音服务拒识了本机设备'],
+  [401, '语音服务未授权本次请求'],
+  [403, '语音服务未授权本次请求'],
   [429, '语音请求过于频繁，请稍后重试'],
   [503, '语音服务暂不可用，请稍后重试'],
   [418, '语音服务未能完成握手'],
@@ -250,7 +250,7 @@ for (const cancel of ['close', 'abort']) {
 test('Doubao rejects a successful event name with an unsuccessful binary status', async () => {
   const bytes = new ProtoWriter().string(4, 'TaskStarted').varint(5, 500).finish();
   const { options, socket } = fixture({ async receive() { return { binary: true, bytes }; } });
-  await assert.rejects(createDoubaoTransport(options), /语音服务拒识了本机设备/);
+  await assert.rejects(createDoubaoTransport(options), /语音服务未能开始识别/);
   assert.equal(socket.isOpen, false);
 });
 
@@ -262,7 +262,7 @@ test('Doubao rejects a successful JSON event name with an unsuccessful status', 
     if (count === 2) return { binary: false, event: { event: 'SessionStarted', status_code: 500 } };
     return new Promise(() => {});
   };
-  await assert.rejects(createDoubaoTransport(options), /语音服务拒识了本机设备/);
+  await assert.rejects(createDoubaoTransport(options), /语音服务未能开始识别/);
   assert.equal(socket.isOpen, false);
 });
 
@@ -288,7 +288,7 @@ test('Doubao reports a JSON handshake failure', { timeout: 1500 }, async () => {
       return { binary: false, event: { event: 'TaskFailed', status_text: '语音服务拒识了本机设备' } };
     },
   });
-  await assert.rejects(createDoubaoTransport(options), { message: '语音服务拒识了本机设备' });
+  await assert.rejects(createDoubaoTransport(options), { message: '语音服务未能开始识别' });
   assert.equal(socket.sent, 1);
   assert.equal(socket.isOpen, false);
   assert.deepEqual(mutations, []);
@@ -303,7 +303,7 @@ test('Doubao reports a binary handshake rejection', { timeout: 1500 }, async () 
       return { binary: true, bytes };
     },
   });
-  await assert.rejects(createDoubaoTransport(options), { message: '语音服务拒识了本机设备' });
+  await assert.rejects(createDoubaoTransport(options), { message: '语音服务未能开始识别' });
   assert.equal(socket.sent, 1);
   assert.equal(socket.isOpen, false);
   assert.deepEqual(mutations, []);
@@ -317,7 +317,7 @@ test('Doubao keeps the JSON handshake exception for the expected StartTask statu
       return { binary: false, event: { event: 'TaskFailed' } };
     },
   });
-  await assert.rejects(createDoubaoTransport(options), { message: '语音服务拒识了本机设备' });
+  await assert.rejects(createDoubaoTransport(options), { message: '语音服务未能开始识别' });
   assert.equal(reads, 2);
   assert.equal(socket.sent, 1);
   assert.equal(socket.isOpen, false);

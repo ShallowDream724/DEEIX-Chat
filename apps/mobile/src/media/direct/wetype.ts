@@ -5,7 +5,7 @@ import { fieldData, fieldVarint, parseProto, ProtoWriter } from './proto';
 import { snappyDecode, snappyEncode } from './snappy';
 import { connect, type Connection } from './socket';
 import { keepWarmed, takeWarmed, type WetypeSession } from './warm-pool';
-import { REJECTED, providerStatusError, type DirectIdentity, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
+import { providerStatusError, type DirectIdentity, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
 
 // Wire adapter for the WeType input-method transport. Field numbers come from
 // the server-side Go adapter in infra/speech, which was itself checked against
@@ -339,7 +339,6 @@ function assertResponseOK(status: number, fallback: string) {
 
 function assertHandshakeOK(status: number) {
   if (!status) throw new Error('语音服务返回了不完整的响应');
-  if (status === 401 || status === 403) throw new Error(REJECTED);
   if (status !== 200) throw providerStatusError(status, '语音服务未能完成握手');
 }
 

@@ -60,6 +60,7 @@ export async function openSpeechSession(
   provider: string,
   format: 'wav' | 'opus',
   draftID: string,
+  clientPlatform: string,
 ) {
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), 12000);
@@ -67,7 +68,7 @@ export async function openSpeechSession(
     return await speechRequest<SpeechSession>(request, '/asr/sessions', {
       method: 'POST',
       body: JSON.stringify({
-        provider, format, sample_rate: 16000, draft_id: draftID,
+        provider, format, sample_rate: 16000, draft_id: draftID, client_platform: clientPlatform,
         ...(format === 'opus' && { ready_after_provider: true }),
       }),
       headers: { 'Content-Type': 'application/json' },

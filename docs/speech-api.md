@@ -8,7 +8,7 @@
 
 - `selected_input_provider`：管理员统一选择的 `browser`、`doubao-ime`、`wetype` 或 `deepseek`，默认 `browser`。
 - `max_recording_duration_ms`：当前所选渠道的有效单段录音上限，浏览器识别也使用此值。
-- `asr[]`：`id,name,streaming,formats,sample_rate,max_duration_ms,max_bytes`。仅返回当前所选渠道可用的能力；浏览器识别由端侧执行。启用 Android 直连时，`wetype` 与 `doubao-ime` 的条目额外带 `android_transport:"direct"`。
+- `asr[]` 只返回所选渠道可用的能力。微信和豆包的条目必须带 `android_transport`，语音输入收费关闭时为 `direct`，开启时为 `relay`。其余渠道沿用原契约。
 - `selected_tts_provider`：管理员选择的朗读渠道，支持 `deepseek`、`mimo` 和 `fish-audio`，升级保留原选择。
 - `auto_read_replies_default`：用户自动朗读偏好为 `inherit` 时生效的站点默认值。实际播放还要求当前渠道可用。
 - `tts[]`：仅返回当前已启用且配置有效的朗读渠道，字段包含 `id,name,streaming,formats,voices:[{id,name}],default_voice,max_weighted_characters,max_text_bytes`；支持速度与风格的渠道另提供 `speeds:[{id,name}],default_speed,supports_style,default_style,max_style_characters`。
@@ -46,7 +46,7 @@ Android 麦克风在开始约 200 ms 内按约 20 ms 一次读取 PCM，随后�
 
 ## Android 直连
 
-管理员开启 `android_direct` 且当前渠道为 `doubao-ime` 或 `wetype` 时，能力响应把该渠道标为 `android_transport:"direct"`。Android 随后**不创建本站 ASR 会话、不上传音频**，直接连供应商的输入法在线接入：
+选择 `doubao-ime` 或 `wetype` 并关闭输入收费时，Android 读取本站能力后直接向厂商发送音频。本站只提供路由和限额，本段不会创建本站 ASR 会话。
 
 - 地址与鉴权：微信为 `wss://wetype.weixin.qq.com/`，子协议 `wxws_pb`，secp128r1 ECDH 协商后 AES-256-ECB 加密；豆包为 `wss://frontier-audio-ime-ws.doubao.com/ocean/api/v1/ws`，`device_id` 由 `log-klink.zijieapi.com` 的设备注册换取。参数与线上字节已逐项对齐，`wetype-compat.test.mjs` 把每处常量钉住。
 - 音频格式：16 kHz 单声道 20 ms 裸 Opus 包，与转发路径相同，设备侧复用同一编码器。
@@ -55,13 +55,13 @@ Android 麦克风在开始约 200 ms 内按约 20 ms 一次读取 PCM，随后�
 
 直连分支在建立连接前就选定，不会先开本站会话再换地址。设备身份（豆包 `device_id`、微信 UIN）按「账号+站点+渠道」保存在本机安全存储，DEEIX 不下发。站点登录令牌只发给 DEEIX。
 
-直连失败会保留草稿。权限、网络和取消沿用各自的处理；微信握手 401/403 和豆包握手 `Failed` 事件标记为拒绝，已存设备身份可重建并重试一次，每小时最多更换一次。微信其他非成功状态按请求错误报告，不更换身份。两条接入均无已证实的独立设备拒绝码，握手拒绝并不证明设备身份一定是原因。提交音频后的失败不会重试，也不会改发本站转发接口。
+直连失败会停止本段并保留草稿和设备身份。微信握手 401/403 提示请求未获授权，豆包启动失败提示识别未开始。用户可重新录制。
 
 豆包会话在本端收尾前结束时，App 立即停止采音，单独显示中断提示。已经识别的文字保存在输入框，用户可以编辑、续写或手动发送。长按松手自动发送只使用正常收尾后的定稿。
 
-管理员关闭开关或切换渠道只影响下一段录音，正在进行的这一段按开始时的选择完成。选择 `android_transport` 后客户端再次解析渠道，若与已开始的采音方式不一致则报 `speech.input_provider_changed` 并要求重新录制。
+开启 `charge_asr` 时，Android 按 `relay` 创建本站会话并由服务端计量。App 缓存能力最多 15 秒。创建转发会话时携带 `client_platform:"android"`，服务端再次核对当前收费设置。若已关闭收费，返回 `speech.input_provider_changed`，App 刷新配置并提示重录。本段录音一旦开始传输，目的地固定。
 
-直连期间服务端不经手，`CreateSession` 的预留与实际毫秒结算都不发生。因此开启 `charge_asr` 时能力响应不再下发 `android_transport`，以保证站内账本完整；关闭收费即可用直连（见[语音设置](speech-settings.md)）。旧客户端与 Web 忽略新增字段，继续走转发。
+升级时建议先部署服务端。新 App 遇到旧服务端省略这两条渠道的路由时会提示更新并停止。Web 上这两条渠道始终通过本站语音会话。
 
 ## 朗读与复用
 

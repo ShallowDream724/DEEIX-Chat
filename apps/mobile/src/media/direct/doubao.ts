@@ -1,6 +1,6 @@
 import { fieldData, fieldVarint, parseProto, ProtoWriter } from './proto';
 import { connect, type Connection } from './socket';
-import { IncompleteAudioError, REJECTED, hex, providerStatusError, send, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
+import { IncompleteAudioError, hex, providerStatusError, send, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
 
 // Wire adapter for the Doubao input-method transport.
 //
@@ -100,7 +100,7 @@ export async function createDoubaoTransport(options: DoubaoOptions): Promise<Dir
   };
 
   function sessionError() {
-    return new Error(started ? '语音识别未正常结束' : REJECTED);
+    return new Error(started ? '语音识别未正常结束' : '语音服务未能开始识别');
   }
 
   function update(raw: Uint8Array) {

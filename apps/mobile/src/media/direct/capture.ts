@@ -5,7 +5,7 @@ import { Platform } from 'react-native';
 import { resampleToMono16k } from '../pcm';
 import { createDoubaoTransport } from './doubao';
 import { createDirectIdentityStore } from './identity';
-import { IncompleteAudioError, REJECTED, type DirectIdentity, type DirectIdentityPort, type DirectOptions, type DirectTransport } from './transport';
+import { IncompleteAudioError, type DirectOptions, type DirectTransport } from './transport';
 import { createWetypeTransport } from './wetype';
 
 // Adapter between the composer's raw PCM and a provider transport. It owns
@@ -76,7 +76,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   const codec = requireOptionalNativeModule<OpusModule>('DeeixOpus');
   if (!codec) throw new Error('此设备无法使用站点选用的语音直连服务');
 
-  const identity = withCache(directIdentityStore(options));
+  const identity = directIdentityStore(options);
   const startupController = new AbortController();
   const shared: DirectOptions = {
     sessionID: options.sessionID, signal: startupController.signal, randomBytes,
@@ -119,14 +119,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   const codecOpen = codec.open(options.sessionID).then(() => {
     if (abandoned || options.signal.aborted) closeCodec();
   }, () => { throw new Error('设备编码器不可用，请重试'); });
-  const openWithRetry = async () => {
-    try { return await open(); }
-    catch (cause) {
-      if (abandoned || options.signal.aborted || !(cause instanceof Error) || cause.message !== REJECTED || !(await identity.reject()) || abandoned || options.signal.aborted) throw cause;
-      return open();
-    }
-  };
-  const transportOpen = openWithRetry().then((value) => {
+  const transportOpen = open().then((value) => {
     if (abandoned || options.signal.aborted) {
       value.close();
       throw failure ?? new Error('录音已取消');
@@ -289,17 +282,6 @@ function mapHandshakeError(cause: unknown, signal: AbortSignal) {
   if (signal.aborted) return new Error('录音已取消');
   if (!(cause instanceof Error)) return new Error('无法连接语音服务，请重试');
   return cause;
-}
-
-// SecureStore round trips are cheap but repeated per attempt; cache within the
-// attempt so the handshake never re-reads the keychain twice.
-function withCache(store: ReturnType<typeof createDirectIdentityStore>): DirectIdentityPort {
-  let loaded: Promise<DirectIdentity | undefined> | undefined;
-  return {
-    load: () => loaded ??= store.load(),
-    save: async (value) => { loaded = Promise.resolve(value); await store.save(value); },
-    reject: async () => { const rejected = await store.reject(); if (rejected) loaded = undefined; return rejected; },
-  };
 }
 
 function randomBytes(length: number) {

@@ -72,19 +72,19 @@ node --test apps/mobile/src/media/direct/failure-mapping.test.mjs apps/mobile/sr
 
 至少一台手机，分别用内置麦克风和可用耳机。记录按下、首个本机音频帧、识别连接就绪、首个可见文字、松手和定稿的时间。冷启动与连续录第二段分别测量。
 
-### E. 管理开关
+### E. 升级旧站点
 
-在「管理 → 语音」把 `android_direct` 打开，重启 App 后录音走直连；关掉后再录，应回到原生转发。开关只对下一段录音生效，正在录的那一段不受影响。
+分别从旧设置 `android_direct=false` 和 `true` 升级。两种情况下，管理员原选的渠道和收费状态均应保留。新 App 连接未更新的站点时，如果这两条渠道缺少路由，录音应提示更新，本站应收到零个转发会话。
 
 ### F. 计费互斥
 
-开启 `charge_asr` 后，能力响应不再下发直连标记，App 回落转发。关掉即恢复直连。
+分别选微信和豆包。关闭 `charge_asr` 应返回 `direct`，App 的音频只发厂商；开启应返回 `relay`，App 通过本站会话转写。Web 在两种设置下都应使用本站会话。App 获得收费路由后、建立转发会话前关闭收费，应在上传前被拒绝并刷新路由。
 
 ### G. 连接复用与失败提示
 
 **复用**：连续说两段，第二段应在按下时立刻进入录音态（没有握手等待）。隔两分钟再说一段，应照常走冷启动但同样出字。
 
-**失败提示**：用受控识别服务返回微信握手拒绝或豆包握手 `Failed` 事件，另测微信 429、5xx、权限错误、断网和取消。握手拒绝时可限频重建身份并重试一次；限流、服务故障、权限、网络和取消不更换身份。失败时保留草稿，本段音频不自动二次提交。
+**失败提示**：用受控服务返回握手拒绝、限流、断网或识别中断。核对对应提示和草稿保留情况。两条直连渠道都应停止本段，保留设备身份，本站应收到零个转发会话。
 
 ## 3. 自动化怎么跑
 
@@ -131,7 +131,7 @@ cd backend && go test -race ./internal/application/speech ./internal/transport/h
 - 设备身份持久化：`direct/identity.ts`。
 - 空闲连接池：`direct/warm-pool.ts`，出口在 `media/android-direct-capture.ts` 的 `releaseWarmedDirect`。
 - 路由：`apps/mobile/src/media/useVoiceComposer.ts` 的 `selectInput` 与 direct 分支。
-- 服务端：`domain/speech/types.go` 的 `AndroidTransport`，`application/speech/service.go` 的下发与互斥，`settings/registry_speech.go` 的 `android_direct`。
+- 服务端路由和转发会话准入均使用 `application/speech/service.go` 的 `androidInputTransport`。
 - 文档：[speech-api.md](speech-api.md#android-直连)、[speech-settings.md](speech-settings.md)、[apps/mobile/README.md](../apps/mobile/README.md)。
 
 ## 6. 已知未验的部分

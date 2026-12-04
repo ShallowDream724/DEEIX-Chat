@@ -41,6 +41,24 @@ func TestSpeechProviderMigrationAlwaysDefaultsBrowser(t *testing.T) {
 		})
 	}
 }
+func TestRetireAndroidDirectSwitchPreservesChannelAndBilling(t *testing.T) {
+	for _, flag := range []string{"true", "false"} {
+		for _, charge := range []string{"true", "false"} {
+			repo := newSettingsSeedRepo(
+				domain.SystemSetting{Namespace: "speech", Key: "android_direct", Value: flag, ValueType: "bool"},
+				domain.SystemSetting{Namespace: "speech", Key: "charge_asr", Value: charge, ValueType: "bool"},
+				domain.SystemSetting{Namespace: "speech", Key: "input_provider", Value: "doubao-ime", ValueType: "string"},
+			)
+			if err := NewService(repo, nil).Seed(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := repo.items["speech:android_direct"]; ok || repo.items["speech:charge_asr"].Value != charge || repo.items["speech:input_provider"].Value != "doubao-ime" {
+				t.Fatalf("migration did not preserve routing policy for switch=%s billing=%s", flag, charge)
+			}
+		}
+	}
+}
+
 func TestSpeechSelectionRequiresIndependentKeyAndClearDisablesConsumers(t *testing.T) {
 	s, _, _ := newNativeToolPricingTestService()
 	for _, patch := range []PatchItem{{Namespace: "speech", Key: "input_provider", Value: "deepseek"}, {Namespace: "speech", Key: "deepseek_tts_enabled", Value: "true"}} {
