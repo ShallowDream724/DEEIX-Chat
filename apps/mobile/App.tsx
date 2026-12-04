@@ -21,6 +21,7 @@ import {
 	initialWindowMetrics,
 } from "react-native-safe-area-context";
 import { ChatScreen } from "./src/chat/ui/chat-screen";
+import { AnnouncementHost } from "./src/announcements/announcement-host";
 import { LoginScreen } from "./src/session/LoginScreen";
 import { needsOnboarding, OnboardingScreen } from "./src/session/OnboardingScreen";
 import {
@@ -121,11 +122,13 @@ function AuthenticatedApp({ host }: { host: SessionHost }) {
 		? <NativeWorkspaceScreen route={workspace} session={host} onSection={openSection} />
 		: <NativeResourceScreen route={workspace} session={host} onBack={back}
 			onConversation={openConversation} onNewConversation={openProjectChat} />);
-	return <ChatScreen session={host} active={!workspace} workspacePanel={panel} onReturnToChat={back}
-		initialConversationId={chatTarget?.kind === "conversation" ? chatTarget.id : undefined}
-		initialConversationProject={chatTarget?.kind === "conversation" ? chatTarget.project : undefined}
-		initialProject={chatTarget?.kind === "project" ? chatTarget.project : undefined}
-		onWorkspace={openWorkspace} onLogout={signOut} />;
+	return <AnnouncementHost session={host}>
+		<ChatScreen session={host} active={!workspace} workspacePanel={panel} onReturnToChat={back}
+			initialConversationId={chatTarget?.kind === "conversation" ? chatTarget.id : undefined}
+			initialConversationProject={chatTarget?.kind === "conversation" ? chatTarget.project : undefined}
+			initialProject={chatTarget?.kind === "project" ? chatTarget.project : undefined}
+			onWorkspace={openWorkspace} onLogout={signOut} />
+	</AnnouncementHost>;
 }
 
 function ApplicationWindow({ children }: { children: React.ReactNode }) {

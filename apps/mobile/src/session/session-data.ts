@@ -40,6 +40,14 @@ export function useSessionAnnouncements(session: MobileSession, includeDismissed
   return { ...snapshot, rows: snapshot.value ?? noAnnouncements, refresh: store.refresh };
 }
 
+export async function refreshSessionAnnouncements(session: MobileSession, includeDismissed: boolean) {
+  const store = announcementStore(session, includeDismissed);
+  await store.refresh();
+  const { value, error } = store.read();
+  if (error !== undefined) throw error;
+  return value ?? noAnnouncements;
+}
+
 export function recordClosedAnnouncements(session: MobileSession, closed: AnnouncementResponse[]) {
   if (!closed.length || !session.sessionID) return;
   const versions = new Map(closed.map((item) => [item.id, item.updatedAt]));
@@ -48,4 +56,10 @@ export function recordClosedAnnouncements(session: MobileSession, closed: Announ
     versions.get(item.id) === item.updatedAt ? { ...item, closedAt } : item);
   announcementStore(session, false).update(update);
   announcementStore(session, true).update(update);
+}
+
+export function recordDismissedAnnouncements(session: MobileSession, dismissed: AnnouncementResponse[]) {
+  if (!dismissed.length || !session.sessionID) return;
+  const versions = new Map(dismissed.map((item) => [item.id, item.updatedAt]));
+  announcementStore(session, false).update((items) => items.filter((item) => versions.get(item.id) !== item.updatedAt));
 }

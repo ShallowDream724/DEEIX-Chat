@@ -1,4 +1,4 @@
-import type { AnnouncementDTO } from "@/shared/api/announcements-types";
+import type { AnnouncementResponse as AnnouncementDTO } from "@deeix/api-contract";
 
 export const ANNOUNCEMENT_SORT_MODES = ["default", "type", "time"] as const;
 export type AnnouncementSortMode = (typeof ANNOUNCEMENT_SORT_MODES)[number];
