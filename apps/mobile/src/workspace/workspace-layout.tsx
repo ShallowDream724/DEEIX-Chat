@@ -2,6 +2,7 @@ import { ArrowLeft, ChevronRight } from "lucide-react-native";
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { BackHandler, Image, Linking, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { AdminRefreshScrollView } from "../admin/AdminRefreshScrollView";
 import { IconButton, MenuRow } from "../chat/ui/controls";
 import { useMobileTheme } from "../theme/mobile-theme";
 
@@ -67,9 +68,10 @@ export function WorkspacePanelLayout({ title, navigationLabel, rows, selected, a
     const target = selected && bounds.current.get(selected);
     if (wide || !target || !viewport.current) return;
     const { x, width } = target;
-    const end = x + width - viewport.current;
-    const next = admin ? x - (viewport.current - width) / 2 : Math.min(x, Math.max(end, scrollOffset.current));
-    tabs.current?.scrollTo({ x: Math.max(0, next), animated: false });
+    const inset = admin ? adminTabInset : 0;
+    const end = x + width + inset - viewport.current;
+    const next = Math.max(0, Math.min(x - inset, Math.max(end, scrollOffset.current)));
+    if (next !== scrollOffset.current) tabs.current?.scrollTo({ x: next, animated: false });
   }, [admin, selected, wide]);
 
   useEffect(revealSelectedTab, [revealSelectedTab]);
@@ -105,9 +107,12 @@ export function WorkspacePanelLayout({ title, navigationLabel, rows, selected, a
       {!!rows.length && (wide ? (
         <View accessibilityRole="tablist" accessibilityLabel={navigationLabel} style={panelStyles.verticalTabs}>{entries}</View>
       ) : (
-        <ScrollView ref={tabs} horizontal showsHorizontalScrollIndicator={false} accessibilityRole="tablist"
-          accessibilityLabel={navigationLabel} style={panelStyles.tabsViewport} contentContainerStyle={panelStyles.horizontalTabs}
+        <ScrollView ref={tabs} horizontal showsHorizontalScrollIndicator={Boolean(admin)} accessibilityRole="tablist"
+          fadingEdgeLength={admin ? 12 : undefined}
+          accessibilityLabel={navigationLabel} style={panelStyles.tabsViewport}
+          contentContainerStyle={[panelStyles.horizontalTabs, admin && panelStyles.adminTabs]}
           onLayout={({ nativeEvent }) => { viewport.current = nativeEvent.layout.width; revealSelectedTab(); }}
+          onContentSizeChange={admin ? revealSelectedTab : undefined}
           onScroll={({ nativeEvent }) => { scrollOffset.current = nativeEvent.contentOffset.x; }} scrollEventThrottle={32}>
           {entries}
         </ScrollView>
@@ -118,11 +123,11 @@ export function WorkspacePanelLayout({ title, navigationLabel, rows, selected, a
   return (
     <View style={[panelStyles.screen, { backgroundColor: colors.background }]}>
       {admin ? (
-        <ScrollView key={wide ? "wide" : "mobile"} style={panelStyles.screen} showsVerticalScrollIndicator={false}
+        <AdminRefreshScrollView key={wide ? "wide" : "mobile"} style={panelStyles.screen} showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled" contentContainerStyle={shell}>
           {navigation}
           <View style={[panelStyles.content, wide && panelStyles.wideContent]}>{children}</View>
-        </ScrollView>
+        </AdminRefreshScrollView>
       ) : (
         <View style={[panelStyles.screen, shell]}>
           {navigation}
@@ -155,6 +160,7 @@ const styles = StyleSheet.create({
   separator: { borderTopWidth: StyleSheet.hairlineWidth },
 });
 
+const adminTabInset = 4;
 const panelStyles = StyleSheet.create({
   screen: { flex: 1, minHeight: 0, minWidth: 0 },
   shell: { width: "100%", maxWidth: 1230, alignSelf: "center", gap: 16, paddingVertical: 16 },
@@ -167,6 +173,7 @@ const panelStyles = StyleSheet.create({
   wideHeadingText: { fontSize: 24, lineHeight: 32 },
   tabsViewport: { flexGrow: 0 },
   horizontalTabs: { flexDirection: "row", gap: 6, paddingBottom: 4 },
+  adminTabs: { paddingHorizontal: adminTabInset },
   verticalTabs: { gap: 4 },
   tab: { height: 32, borderRadius: 6, paddingHorizontal: 12, flexShrink: 0, justifyContent: "center" },
   wideTab: { height: 36, paddingHorizontal: 14 },

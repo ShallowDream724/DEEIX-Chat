@@ -17,7 +17,8 @@ import { AdminImagePriceFields } from './AdminNativeToolPricing';
 import { AdminModelCapabilitiesInline, type AdminModelCapabilitiesProps } from './AdminModelCapabilities';
 import { AdminModelCapabilityPresets } from './AdminModelCapabilityPresets';
 import { AdminModelParameters, applyModelParameters, modelParameters, parametersValid } from './AdminModelParameters';
-import { RelationInput, adminRequest } from './AdminResourceForm';
+import { adminRequest } from './admin-request';
+import { RelationInput } from './AdminRelationInput';
 import {
   adminReasoningLabel, automaticContextWindow, contextAliases, modelCapabilityProtocols, outputAliases, preferredReasoningDefault,
   readLimit, reasoningFormats, reasoningLevels, reasoningLevelsForFormat, stringifyModelCapabilities,

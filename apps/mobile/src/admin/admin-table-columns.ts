@@ -1,3 +1,4 @@
+import { parseKindsJSON } from '@deeix/core';
 import { choiceLabel, fieldLabel, isRow } from './admin-resource-data';
 import type { AdminRow, LocalLabel, Resource } from './admin-types';
 
@@ -16,6 +17,24 @@ export type AdminTableColumn = {
 };
 
 const label = (zh: string, en: string): LocalLabel => [zh, en];
+export const modelKindLabels: Record<string, LocalLabel> = {
+  chat: label('对话', 'Chat'),
+  audio: label('语音', 'Audio'),
+  image_gen: label('图像生成', 'Image generation'),
+  image_edit: label('图像编辑', 'Image editing'),
+  embedding: label('向量', 'Embedding'),
+  video_gen: label('视频生成', 'Video generation'),
+  video_extension: label('视频扩展', 'Video extension'),
+};
+
+export function modelKindsLabel(value: unknown, t: Translate) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  const kinds = Array.isArray(value) ? parseKindsJSON(JSON.stringify(value))
+    : /^[\w.-]+$/.test(raw) ? [raw.toLowerCase()] : parseKindsJSON(raw);
+  if (kinds.length === 1 && kinds[0] === 'chat') return '';
+  return kinds.map((kind) => Object.hasOwn(modelKindLabels, kind) ? t(...modelKindLabels[kind]) : kind).join(' · ');
+}
+
 const column = (key: string, width = 112, overrides?: Partial<AdminTableColumn>): AdminTableColumn =>
   ({ key, width, title: fieldLabel(key), ...overrides });
 const main = (key: string, width = 180, overrides?: Partial<AdminTableColumn>) => column(key, width, { emphasis: true, ...overrides });
@@ -55,7 +74,7 @@ const columns: Record<string, readonly AdminTableColumn[]> = {
       ? t('默认权限组', 'Default group') : t(`手动 ${numberValue(r.manualUserCount)} · 订阅 ${numberValue(r.subscriptionUserCount)}`, `Manual ${numberValue(r.manualUserCount)} · Subscription ${numberValue(r.subscriptionUserCount)}`) }),
   ],
   '/admin/llm/models': [
-    main('platformModelName', 204, { fixed: true }), column('kindsJSON', 84, { title: label('类型', 'Type') }),
+    main('platformModelName', 204, { fixed: true }), column('kindsJSON', 156, { title: label('类型', 'Type') }),
     column('protocolsJSON', 196, { title: label('协议', 'Protocols') }),
     company, sources('sourceCount', 96, 'activeSourceCount', 'sourceCount', label('来源', 'Sources')), state('status', 72),
     column('accessScope', 120, { kind: 'badge', title: label('可用范围', 'Access scope') }), time(),
@@ -64,7 +83,7 @@ const columns: Record<string, readonly AdminTableColumn[]> = {
   '/admin/llm/model-display-groups': [main('name'), count('sortOrder'), time()],
   '/admin/llm/icon-assets': [main('ref', 188), column('contentType'), count('width', 64), count('height', 64), column('sizeBytes', 90, { kind: 'bytes' })],
   '/admin/llm/models/:parent/sources': [
-    main('upstreamModelName', 184), column('upstreamModelKindsJSON', 84, { title: label('任务类型', 'Task types') }),
+    main('upstreamModelName', 184), column('upstreamModelKindsJSON', 156, { title: label('任务类型', 'Task types') }),
     column('protocol'), column('upstreamName', 140), state('status', 72),
     count('priority', 72), count('weight', 72), status('circuitOpen'), time(),
   ],

@@ -1,16 +1,18 @@
 import { normalizeBillingDisplayCurrency } from '@deeix/core/billing/billing-display';
-import { Activity, BadgeDollarSign, Braces, CalendarDays, CircleCheck, Filter, RefreshCw, ShieldAlert, Timer, TriangleAlert, type LucideIcon } from 'lucide-react-native';
+import { Activity, BadgeDollarSign, Braces, CalendarDays, CircleCheck, Filter, ShieldAlert, Timer, TriangleAlert, type LucideIcon } from 'lucide-react-native';
 import { useCallback, useState, type ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import type { SessionHost } from '../session/host';
-import { settingRequest, useSettingsResource } from '../settings/api';
+import { settingRequest } from '../settings/api';
 import { ResourceState, SettingActions, SettingButton, SettingInput, SettingNote, useSettingsText } from '../settings/controls';
 import { colorOpacity } from '../settings/settings-layout';
 import { useMobileTheme } from '../theme/mobile-theme';
-import { AdminAction, AdminHeading, AdminPopoverAction, AdminSeparator, AdminTabs, adminPageStyles } from './AdminPageControls';
+import { AdminHeading, AdminPopoverAction, AdminSeparator, AdminTabs, adminPageStyles } from './AdminPageControls';
+import { useAdminRefresh } from './AdminRefreshScrollView';
 import { AdminStatisticsChart, statisticsCost, statisticsLatency, statisticsValue, type ModerationMetric, type StatisticsMetric } from './AdminStatisticsChart';
 import { asRows, calendarRange, isRow, validCalendarRange, withQuery } from './admin-resource-data';
 import type { AdminRow } from './admin-types';
+import { useAdminTableData } from './use-admin-table-data';
 
 type Filters = { params: Record<string, string>; onApply: (next: Record<string, string>) => void };
 
@@ -28,11 +30,14 @@ export function AdminStatisticsDashboard({ session, renderFilters, moderation }:
     start_date: date.start_date, end_date: date.end_date, ...filters, model_rank_by: models, user_rank_by: users,
   });
   const getStatistics = useCallback((signal: AbortSignal) => settingRequest<AdminRow>(session, path, 'GET', undefined, signal), [path, session]);
-  const data = useSettingsResource(getStatistics);
+  const data = useAdminTableData(getStatistics);
+  useAdminRefresh(data.refresh);
   const getBilling = useCallback((signal: AbortSignal) => settingRequest<{ config?: { displayCurrency?: string; usdToCnyRate?: number; usdToCNYRate?: number } }>(
     session, '/admin/billing/config', 'GET', undefined, signal,
   ), [session]);
-  const config = useSettingsResource(getBilling).value?.config;
+  const billingData = useAdminTableData(getBilling);
+  useAdminRefresh(billingData.refresh);
+  const config = billingData.value?.config;
   const billing = { currency: normalizeBillingDisplayCurrency(config?.displayCurrency), usdToCnyRate: config?.usdToCnyRate ?? config?.usdToCNYRate };
   const total = isRow(data.value?.totals) ? data.value.totals : {};
   const periods = asRows(data.value?.trend);
@@ -67,7 +72,6 @@ export function AdminStatisticsDashboard({ session, renderFilters, moderation }:
       <AdminPopoverAction label={t('筛选', 'Filter')} icon={Filter} minWidth={280} badge={activeFilters} active={activeFilters > 0}>
         {(close) => renderFilters({ params: filters, onApply: (next) => { setFilters(next); close(); } })}
       </AdminPopoverAction>
-      <AdminAction label={t('刷新', 'Refresh')} icon={RefreshCw} disabled={loading} onPress={data.retry} />
     </>} />
     <MetricCards metrics={metrics} loading={loading} />
     {data.error && <ResourceState error={data.error} retry={data.retry} />}
@@ -107,7 +111,8 @@ function ModerationStatistics({ session }: { session: SessionHost }) {
   const load = useCallback((signal: AbortSignal) => settingRequest<{ items?: unknown }>(
     session, '/admin/content-moderation/stats', 'GET', undefined, signal,
   ), [session]);
-  const data = useSettingsResource(load);
+  const data = useAdminTableData(load);
+  useAdminRefresh(data.refresh);
   const loading = !data.value && !data.error;
   const locale = session.user.locale || 'zh-CN';
   const byDate = new Map<string, Record<typeof dayCounters[number], number>>();
@@ -130,8 +135,7 @@ function ModerationStatistics({ session }: { session: SessionHost }) {
   const hitsLabel = t('命中次数', 'Hits');
   const failureLabel = t('失败次数', 'Failures');
   return <View style={styles.moderation}>
-    <AdminHeading title={t('内容审核统计', 'Moderation statistics')} actions={
-      <AdminAction label={t('刷新', 'Refresh')} icon={RefreshCw} disabled={loading} onPress={data.retry} />} />
+    <AdminHeading title={t('内容审核统计', 'Moderation statistics')} />
     <MetricCards loading={loading} metrics={[
       { icon: Activity, label: checksLabel, value: totals.checkCount.toLocaleString(locale) },
       { icon: ShieldAlert, label: hitsLabel, value: totals.hitCount.toLocaleString(locale) },

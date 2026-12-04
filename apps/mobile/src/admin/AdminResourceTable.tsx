@@ -7,8 +7,8 @@ import { colorOpacity } from '../settings/settings-layout';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { SwitchIndicator } from '../theme/mobile-switch';
 import { AdminAction, AdminPopoverAction } from './AdminPageControls';
-import { LLMTableCell, modelKindsLabel, supportsLLMCell } from './AdminLLMTableCells';
-import { cellText, tableColumns, type AdminTableColumn } from './admin-table-columns';
+import { LLMTableCell, supportsLLMCell } from './AdminLLMTableCells';
+import { cellText, modelKindsLabel, tableColumns, type AdminTableColumn } from './admin-table-columns';
 import type { AdminRow, Resource } from './admin-types';
 
 type TableSelection = {
@@ -59,11 +59,13 @@ export function AdminResourceTable({
   const [expandedSize, setExpandedSize] = useState<{ key: string; height: number }>();
   const [scrollTop, setScrollTop] = useState(0);
   const headerScroll = useRef<ScrollView>(null);
-  const columns = tableColumns(resource).filter((column) => !hiddenColumns?.includes(column.key))
-    .map((column) => column.fixed && width > 0 && width < 400 ? { ...column, width: Math.min(column.width, 168) } : column);
   const models = resource.path === '/admin/llm/models';
+  const compactModelKinds = models && width < 640;
   const upstreams = resource.path === '/admin/llm/upstreams';
   const llmList = models || upstreams;
+  const columns = tableColumns(resource).filter((column) => !hiddenColumns?.includes(column.key) &&
+    (!compactModelKinds || column.key !== 'kindsJSON'))
+    .map((column) => column.fixed && width > 0 && width < 400 ? { ...column, width: Math.min(column.width, 168) } : column);
   const dataWidth = columns.reduce((sum, column) => sum + column.width, 0);
   const checkWidth = selection || inline ? 44 : 0;
   const actionWidth = plainActions.has(resource.path) || resource.layout === 'mcp-pricing' ? 0 : onEdit || llmList ? 56 : 48;
@@ -71,7 +73,7 @@ export function AdminResourceTable({
   const fixed = hasOverflow && columns[0]?.fixed && width - checkWidth - actionWidth - columns[0].width >= 44 ? columns[0] : undefined;
   const scrollColumns = fixed ? columns.slice(1) : columns;
   const leftover = width - dataWidth - checkWidth - actionWidth - 2;
-  const lineHeight = llmList ? 41 : columns.some((column) => column.detail) ? 48 : 40;
+  const lineHeight = compactModelKinds ? 44 : llmList ? 41 : columns.some((column) => column.detail) ? 48 : 40;
   const headerHeight = inline ? 0 : llmList ? 40 : 32;
   const rowKey = (row: AdminRow, index: number) => `${row[resource.key ?? 'id'] ?? titleFor(row)}:${index}`;
   const expandedAt = sources?.open === undefined ? -1 : rows.findIndex((row) => String(row[resource.key ?? 'id']) === sources.open);
@@ -112,7 +114,9 @@ export function AdminResourceTable({
 
   function renderData(row: AdminRow, items: readonly AdminTableColumn[]) {
     return items.map((column, index) => {
-      const value = cellText(column, row, t, locale);
+      const modelKind = column.key === 'kindsJSON' || column.key === 'upstreamModelKindsJSON';
+      const modelDetail = compactModelKinds && column.key === 'platformModelName' ? modelKindsLabel(row.kindsJSON, t) : undefined;
+      const value = modelKind ? modelKindsLabel(row[column.key], t) : cellText(column, row, t, locale);
       const detail = column.detail?.(row, t, locale);
       const cellWidth = column.width + (index === items.length - 1 && items === scrollColumns ? Math.max(0, leftover) : 0);
       const checked = row[column.key] === true || row[column.key] === 'active';
@@ -130,9 +134,7 @@ export function AdminResourceTable({
       const expansion = !editName && column.kind !== 'switch' && sources;
       const expanded = expansion && String(row[resource.key ?? 'id']) === sources.open;
       const llmContent = resource.path.startsWith('/admin/llm/') && supportsLLMCell(column.key) &&
-        <LLMTableCell row={row} column={column.key} origin={origin} value={value} muted={muted} modelName={models} />;
-      const displayLabel = column.key === 'kindsJSON' || column.key === 'upstreamModelKindsJSON'
-        ? modelKindsLabel(row[column.key], t) || value : value;
+        <LLMTableCell row={row} column={column.key} origin={origin} value={value} muted={muted} modelName={models} modelDetail={modelDetail} />;
       const openCircuit = upstreams && circuitEnabled && row.circuitOpen === true && column.key === 'status';
       const switchLabel = llmList ? `${titleFor(row)} · ${t(...column.title)}${openCircuit ? ` · ${t('熔断中', 'Circuit open')}` : ''}` : undefined;
       const content = inaccessible ? <Shield size={15} strokeWidth={1.6} color={checked ? colors.foreground : colors.subtle} />
@@ -156,7 +158,9 @@ export function AdminResourceTable({
         </View>;
       return <Pressable key={column.key} onPress={action || (editName ? () => onEdit(row) : expansion ? () => expansion.toggle(row) : () => onOpen(row))}
         accessibilityRole={action ? 'switch' : 'button'} accessibilityState={action ? { checked, disabled: busy } : expansion ? { expanded: Boolean(expanded) } : undefined}
-        accessibilityLabel={switchLabel ?? `${t(...column.title)} · ${inaccessible ? checked ? t('已启用', 'Enabled') : t('未启用', 'Disabled') : displayLabel}`}
+        accessible={!modelKind || Boolean(value)}
+        accessibilityLabel={switchLabel ?? [t(...column.title), inaccessible ? checked ? t('已启用', 'Enabled') : t('未启用', 'Disabled') : value,
+          modelDetail].filter(Boolean).join(' · ')}
         disabled={Boolean((action || editName) && busy)} style={cellStyle}
         onPressIn={() => setPressedRow(row)} onPressOut={() => setPressedRow(undefined)}>{content}</Pressable>;
     });

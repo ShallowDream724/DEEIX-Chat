@@ -97,6 +97,12 @@ Android 的状态栏和导航栏属于各自的窗口。聊天、侧栏与设置
 - Web 使用 React DOM。App 的原生界面使用 React Native，两端可复用响应式 DOM 页面。App 通过宿主加载这些页面，由宿主适配页面导航、会话衔接和文件选择等平台差异，遵循 `apps/*` 之间的 import 边界。
 - App 接入后，两端共用平台无关的交互状态、数据模型和协议逻辑，API 类型来自 `packages/api-contract`。鉴权与 token 续期、服务器地址及能力解析已在 `packages/core`。流式响应（NDJSON）解析、消息 reducer 等目前在 `apps/web`，随移动端接入按需提取到 `packages/core`。
 
+### 管理表格
+
+Web 的 `TableToolbar` 和 App 的 `AdminTableToolbar` 接收主要操作、次要操作和批量选择状态，由各端组件统一排布 32 px 或 32 dp 控件。工具栏实际宽度达到 680 px 或 680 dp 时展示次要操作，窄屏通过锚定的「更多操作」菜单访问。支持批量操作的表格在进入选择模式后显示勾选框。Web 在工具栏提供刷新，App 的页面和管理弹层各自通过其纵向滚动容器下拉刷新当前列表。
+
+模型表使用类型文字，省略纯对话模型的类型。Web 视口小于 768 px 或 App 表格宽度小于 640 dp 时，类型移到模型名称下方。
+
 ## 4. 客户端与服务端的契约
 
 原生附件的只读预检、发送策略与客户端状态边界见 [原生附件发送与就绪状态](native-file-readiness.md)；生成文件的下载与存储边界见 [模型生成文件](generated-files.md)。

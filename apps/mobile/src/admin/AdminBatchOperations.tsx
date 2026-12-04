@@ -2,7 +2,7 @@ import { setStringAsync } from 'expo-clipboard';
 import { randomUUID } from 'expo-crypto';
 import { Directory, File, Paths } from 'expo-file-system';
 import { isAvailableAsync, shareAsync } from 'expo-sharing';
-import { ArrowRight, ListChecks, Trash2 } from 'lucide-react-native';
+import { ArrowRight, Trash2 } from 'lucide-react-native';
 import { useState } from 'react';
 import { clearCacheFile } from '../chat/ui/cache-file';
 import type { SessionHost } from '../session/host';
@@ -10,16 +10,17 @@ import {
   ActionState, confirmSetting, SettingActions, SettingButton, SettingDialog, SettingItem, SettingNote,
   useSettingAction, useSettingsText,
 } from '../settings/controls';
-import { AdminAction, AdminPopoverAction } from './AdminPageControls';
-import { AdminResourceForm, adminRequest } from './AdminResourceForm';
+import type { AdminToolbarCommand } from './AdminPageControls';
+import { adminRequest } from './admin-request';
+import { AdminResourceForm } from './AdminResourceForm';
 import { asRows, isRow } from './admin-resource-data';
 import type { AdminRow, BatchSpec, Resource } from './admin-types';
 
 const blank: AdminRow = {};
 
-export function AdminBatchOperations({ session, resource, rows, parent, compact, disabled, onChanged }: {
+export function useAdminBatchOperations({ session, resource, rows, parent, onChanged }: {
   session: SessionHost; resource: Resource; rows: AdminRow[]; parent?: string;
-  compact: boolean; disabled?: boolean; onChanged: () => void;
+  onChanged: () => void;
 }) {
   const t = useSettingsText();
   const active = useSettingAction();
@@ -84,15 +85,11 @@ export function AdminBatchOperations({ session, resource, rows, parent, compact,
   }
 
   const closeResult = () => { setRunning(false); setSummary(undefined); };
-  return <>
-    <AdminPopoverAction label={t('批量操作', 'Batch actions')} icon={ListChecks} iconOnly={compact}
-      variant="toolbar" minWidth={240} disabled={disabled || !rows.length || active.busy}>
-      {(close) => <>
-        <SettingNote>{title}</SettingNote>
-        {resource.batch?.map((spec) => <AdminAction key={spec.label[1]} label={t(...spec.label)} icon={spec.destructive ? Trash2 : ArrowRight}
-          danger={spec.destructive} menuItem onPress={() => { close(); open(spec); }} />)}
-      </>}
-    </AdminPopoverAction>
+  const commands: AdminToolbarCommand[] = (resource.batch ?? []).map((spec) => ({
+    id: spec.label[1], label: t(...spec.label), icon: spec.destructive ? Trash2 : ArrowRight,
+    danger: spec.destructive, onPress: () => open(spec),
+  }));
+  const feedback = <>
     {edit && <AdminResourceForm session={session} form={{
       path: '', method: 'POST', fields: edit.fields ?? [], relations: edit.relations, defaults: edit.defaults,
     }} row={blank} path="" title={t(...edit.label)} existing={false} confirm={edit.confirm}
@@ -106,6 +103,7 @@ export function AdminBatchOperations({ session, resource, rows, parent, compact,
       {!active.busy && <SettingActions><SettingButton label={t('完成', 'Done')} primary onPress={closeResult} /></SettingActions>}
     </SettingDialog>}
   </>;
+  return { commands, feedback, busy: active.busy || Boolean(edit) };
 }
 
 async function shareCodes(rows: AdminRow[], unavailable: string) {

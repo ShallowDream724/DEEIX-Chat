@@ -1,10 +1,11 @@
 import { X } from 'lucide-react-native';
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
-import { AccessibilityInfo, Animated, Easing, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, Animated, Easing, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSettingsText } from '../settings/controls';
 import { AndroidSystemBars } from '../system/android-system-bars';
 import { useMobileTheme } from '../theme/mobile-theme';
+import { AdminRefreshScrollView } from './AdminRefreshScrollView';
 
 export type AdminEditorOverlayHandle = { close: (afterClose?: () => void) => void };
 
@@ -63,8 +64,8 @@ export function AdminEditorOverlay({ ref, title, children, footer, onClose, side
               <X size={16} strokeWidth={1.6} color={colors.subtle} />
             </Pressable>
           </View>
-          <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled showsVerticalScrollIndicator={side}
-            style={side ? styles.sheetContents : styles.dialogContents} contentContainerStyle={styles.content}>{children}</ScrollView>
+          <AdminRefreshScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled showsVerticalScrollIndicator={side}
+            style={side ? styles.sheetContents : styles.dialogContents} contentContainerStyle={styles.content}>{children}</AdminRefreshScrollView>
           {footer && <View style={[styles.footer, { borderColor: side ? colors.border : 'transparent' }]}>{footer}</View>}
         </Animated.View>
       </KeyboardAvoidingView>

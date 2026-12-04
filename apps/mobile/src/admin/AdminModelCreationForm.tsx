@@ -6,7 +6,8 @@ import { SettingNote, useSettingsText } from '../settings/controls';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { saveAdminModelPermissionGroups } from './AdminModelPermissionGroups';
 import { AdminAction } from './AdminPageControls';
-import { AdminResourceForm, adminRequest } from './AdminResourceForm';
+import { adminRequest } from './admin-request';
+import { AdminResourceForm } from './AdminResourceForm';
 import { choiceLabel, isRow, resolvePath } from './admin-resource-data';
 import type { AdminRow, FormSpec } from './admin-types';
 
