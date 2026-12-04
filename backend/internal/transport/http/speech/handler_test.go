@@ -25,6 +25,16 @@ func (testBilling) Authorize(context.Context, domain.Access) (domain.BillingTick
 }
 func (testBilling) Record(context.Context, domain.Usage) error { return nil }
 
+type recordingTestBilling struct {
+	testBilling
+	usages chan domain.Usage
+}
+
+func (b recordingTestBilling) Record(_ context.Context, usage domain.Usage) error {
+	b.usages <- usage
+	return nil
+}
+
 type streamProvider struct{}
 type ttsProvider struct{ streamProvider }
 
@@ -55,7 +65,7 @@ func (p temporarilyBlockedProvider) Stream(ctx context.Context, r domain.StreamR
 		}
 		packetID++
 	}
-	if packetID != 60 {
+	if packetID != 240 {
 		return domain.Transcript{}, errors.New("incomplete input")
 	}
 	return domain.Transcript{Text: "complete audio"}, nil
@@ -235,7 +245,7 @@ func TestDurationLimitHasStablePublicCode(t *testing.T) {
 		t.Fatal(response.Code, body, err)
 	}
 }
-func TestSlowUpstreamHasBoundedBufferAndExplicitBackpressure(t *testing.T) {
+func TestCancelSessionInterruptsBlockedStream(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	store, e := infra.NewFileStore(t.TempDir(), 1<<20, time.Hour)
 	if e != nil {
@@ -244,7 +254,8 @@ func TestSlowUpstreamHasBoundedBufferAndExplicitBackpressure(t *testing.T) {
 	service := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "doubao-ime"} }, map[string]domain.Provider{"doubao-ime": slowProvider{}}, testBilling{}, testBilling{}, store)
 	defer service.Close()
 	router := gin.New()
-	NewModule(NewHandler(service)).RegisterRoutes(router.Group("/unused"), router.Group(app.APIBasePath))
+	auth := router.Group(app.APIBasePath, func(c *gin.Context) { c.Set(middleware.ContextKeyUserID, uint(1)); c.Next() })
+	NewModule(NewHandler(service)).RegisterRoutes(auth, router.Group(app.APIBasePath))
 	server := httptest.NewServer(router)
 	defer server.Close()
 	session, e := service.CreateSession(context.Background(), 1, app.SessionInput{Provider: "doubao-ime", Format: "opus", SampleRate: 16000, DraftID: "draft"})
@@ -268,11 +279,17 @@ func TestSlowUpstreamHasBoundedBufferAndExplicitBackpressure(t *testing.T) {
 	}
 	for i := 0; i < 100; i++ {
 		if e = websocket.Message.Send(ws, []byte{0x98, 1}); e != nil {
-			break
+			t.Fatal(e)
 		}
 	}
-	if e = websocket.JSON.Receive(ws, &event); e != nil || event.Type != "error" || event.Code != "speech.backpressure" {
-		t.Fatalf("unbounded or silent backpressure: %+v %v", event, e)
+	request := httptest.NewRequest(http.MethodDelete, app.APIBasePath+"/speech/asr/sessions/"+session.ID, nil)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("cancel returned %d: %s", response.Code, response.Body.String())
+	}
+	if e = websocket.JSON.Receive(ws, &event); e != nil || event.Type != "error" || event.Code == "speech.backpressure" {
+		t.Fatalf("cancellation did not end the stream: %+v %v", event, e)
 	}
 }
 
@@ -284,7 +301,8 @@ func TestStreamQueueRecoversFromTemporaryUpstreamStall(t *testing.T) {
 	}
 	resume := make(chan struct{})
 	provider := temporarilyBlockedProvider{resume: resume}
-	service := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "test-relay"} }, map[string]domain.Provider{"test-relay": provider}, testBilling{}, testBilling{}, store)
+	billing := recordingTestBilling{usages: make(chan domain.Usage, 2)}
+	service := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "test-relay"} }, map[string]domain.Provider{"test-relay": provider}, billing, billing, store)
 	defer service.Close()
 	router := gin.New()
 	NewModule(NewHandler(service)).RegisterRoutes(router.Group("/unused"), router.Group(app.APIBasePath))
@@ -299,26 +317,46 @@ func TestStreamQueueRecoversFromTemporaryUpstreamStall(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ws.Close()
-	_ = ws.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = ws.SetDeadline(time.Now().Add(8 * time.Second))
 	var event domain.Event
 	if err = websocket.JSON.Receive(ws, &event); err != nil || event.Type != "ready" {
 		t.Fatal(event, err)
 	}
-	for i := range 60 {
-		if err = websocket.Message.Send(ws, []byte{0x98, byte(i)}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err = websocket.JSON.Send(ws, map[string]string{"type": "finish"}); err != nil {
-		t.Fatal(err)
-	}
-	// Let the relay reach capacity before the controlled consumer starts.
+	// The old relay stalled after 32 queued, 16 validated and one in-flight
+	// packet, then aborted three seconds later. Resume while capture is live.
+	timer := time.AfterFunc(4300*time.Millisecond, func() { close(resume) })
+	defer timer.Stop()
+	sent := make(chan error, 1)
 	go func() {
-		time.Sleep(2 * time.Second)
-		close(resume)
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for i := range 240 {
+			<-ticker.C
+			if err := websocket.Message.Send(ws, []byte{0x98, byte(i)}); err != nil {
+				sent <- err
+				return
+			}
+		}
+		sent <- websocket.JSON.Send(ws, map[string]string{"type": "finish"})
 	}()
 	if err = websocket.JSON.Receive(ws, &event); err != nil || event.Type != "final" || !event.Final || event.Text != "complete audio" {
 		t.Fatalf("transient stall lost queued audio: %+v %v", event, err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case usage := <-billing.usages:
+		if usage.OperationID != session.ID || usage.Status != "complete" || usage.ActualUnits != 240*20 {
+			t.Fatalf("incorrect usage for recovered stream: %+v", usage)
+		}
+	default:
+		t.Fatal("final event sent before usage was recorded")
+	}
+	select {
+	case usage := <-billing.usages:
+		t.Fatalf("duplicate usage for recovered stream: %+v", usage)
+	default:
 	}
 }
 func TestReturnedTTSMediaURLUsesActualVersionedRouter(t *testing.T) {

@@ -454,6 +454,11 @@ func (s *Service) SessionUser(id, ticket string) (uint, error) {
 	}
 	return v.user, nil
 }
+
+// Provider operations can wait up to 15 seconds for an upstream response.
+// Leave time for that response and the next handoff before declaring a stall.
+const streamProviderStallTimeout = 20 * time.Second
+
 func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-chan []byte, emit func(domain.Event) error) error {
 	s.mu.Lock()
 	v := s.sessions[id]
@@ -469,32 +474,35 @@ func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-cha
 	defer func() { v.cancel(); v.release(); s.mu.Lock(); delete(s.sessions, id); s.mu.Unlock() }()
 	p := v.provider
 	max := v.maxDurationMS
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(max)*time.Millisecond+20*time.Second)
-	defer cancel()
-	stop := context.AfterFunc(s.ctx, cancel)
-	defer stop()
-	stopSession := context.AfterFunc(v.ctx, cancel)
+	deadlineCtx, stopDeadline := context.WithTimeout(ctx, time.Duration(max)*time.Millisecond+20*time.Second)
+	defer stopDeadline()
+	ctx, cancel := context.WithCancelCause(deadlineCtx)
+	defer cancel(nil)
+	stopSession := context.AfterFunc(v.ctx, func() { cancel(context.Cause(v.ctx)) })
 	defer stopSession()
-	bounded := make(chan []byte, 16)
+	providerAudio := make(chan []byte)
 	guardCtx, stopGuard := context.WithCancel(ctx)
 	defer stopGuard()
 	guardDone := make(chan struct{})
 	var duration, bytes int64
 	var guardErr error
-	var guardMu sync.Mutex
 	go func() {
 		defer close(guardDone)
 		inputClosed := false
 		defer func() {
 			if !inputClosed {
-				close(bounded)
+				close(providerAudio)
 			}
 		}()
 		var tailTimer *time.Timer
 		var tailDeadline <-chan time.Time
+		var stallTimer *time.Timer
 		defer func() {
 			if tailTimer != nil {
 				tailTimer.Stop()
+			}
+			if stallTimer != nil {
+				stallTimer.Stop()
 			}
 		}()
 		for {
@@ -502,18 +510,16 @@ func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-cha
 			case <-guardCtx.Done():
 				return
 			case <-tailDeadline:
-				close(bounded)
+				close(providerAudio)
 				inputClosed = true
 				tailDeadline = nil
 			case f, ok := <-frames:
 				if !ok {
 					return
 				}
-				guardMu.Lock()
 				if !validOpus20ms(f) || bytes+int64(len(f)) > v.maxBytes {
 					guardErr = domain.ErrInvalid
-					guardMu.Unlock()
-					cancel()
+					cancel(guardErr)
 					return
 				}
 				// Opus encoders can flush additional packets containing delayed
@@ -522,19 +528,34 @@ func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-cha
 				// recording duration and cannot extend an input indefinitely.
 				if inputClosed || duration+20 > max+80 {
 					guardErr = domain.ErrDurationLimit
-					guardMu.Unlock()
-					cancel()
+					cancel(guardErr)
 					return
+				}
+				// Measure actual handoff to the provider. Each accepted frame
+				// ends the stall interval, even if the socket queue stays full.
+				select {
+				case providerAudio <- f:
+				case <-guardCtx.Done():
+					return
+				default:
+					if stallTimer == nil {
+						stallTimer = time.NewTimer(streamProviderStallTimeout)
+					} else {
+						stallTimer.Reset(streamProviderStallTimeout)
+					}
+					select {
+					case providerAudio <- f:
+						stallTimer.Stop()
+					case <-guardCtx.Done():
+						return
+					case <-stallTimer.C:
+						cancel(domain.ErrBackpressure)
+						return
+					}
 				}
 				duration += 20
 				bytes += int64(len(f))
 				atLimit, tailFull := duration >= max, duration >= max+80
-				guardMu.Unlock()
-				select {
-				case bounded <- f:
-				case <-guardCtx.Done():
-					return
-				}
 				if atLimit && tailTimer == nil {
 					// Give the client's encoder flush and finish control message a
 					// bounded delivery window, then finish even if it never closes.
@@ -542,7 +563,7 @@ func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-cha
 					tailDeadline = tailTimer.C
 				}
 				if tailFull {
-					close(bounded)
+					close(providerAudio)
 					inputClosed = true
 					tailDeadline = nil
 					tailTimer.Stop()
@@ -573,21 +594,16 @@ func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-cha
 	} else {
 		_ = send(domain.Event{Type: "ready"})
 	}
-	result, err := p.Stream(ctx, request, bounded, send)
+	result, err := p.Stream(ctx, request, providerAudio, send)
 	stopGuard()
 	<-guardDone
-	if ctx.Err() != nil {
-		err = ctx.Err()
-	}
-	guardMu.Lock()
-	actual := duration
-	if actual > max {
-		actual = max
-	}
 	if guardErr != nil {
 		err = guardErr
+	} else if cause := context.Cause(ctx); cause != nil && (err == nil || errors.Is(err, ctx.Err())) {
+		// Preserve a concrete provider error even if the stream was cancelled.
+		err = cause
 	}
-	guardMu.Unlock()
+	actual := min(duration, max)
 	status := "complete"
 	if err != nil {
 		status = "uncertain"
