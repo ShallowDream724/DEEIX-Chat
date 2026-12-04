@@ -1,8 +1,7 @@
-import { requireOptionalNativeModule } from 'expo';
 import type { AudioStreamBuffer } from 'expo-audio';
 import { File, FileMode, Paths } from 'expo-file-system';
-import { Platform } from 'react-native';
 import { deleteCapture } from './attachments';
+import { createOpusSession } from './opus-session';
 import { resampleToMono16k } from './pcm';
 import { limitDuration, speechError, speechRequest, type SpeechConnection, type SpeechSession } from './speech-service';
 
@@ -87,16 +86,6 @@ export function createWaveCapture(
   };
 }
 
-type OpusModule = {
-  open(id: string): Promise<void>;
-  encode(id: string, pcm: Uint8Array): Promise<ArrayBuffer | null>;
-  finish(id: string): Promise<ArrayBuffer | null>;
-  close(id: string): Promise<void>;
-};
-
-let nextCodecID = 0;
-let openingOpus = Promise.resolve();
-
 export async function createStreamingCapture(
   origin: string,
   session: SpeechSession,
@@ -105,8 +94,8 @@ export async function createStreamingCapture(
   fail: (error: Error) => void,
   onSnapshot?: (text: string) => void,
 ): Promise<VoiceCapture> {
-  const nativeCodec = Platform.OS === 'android' ? requireOptionalNativeModule<OpusModule>('DeeixOpus') : null;
-  if (!nativeCodec) throw new Error('此设备无法使用站点配置的实时语音服务');
+  const encoder = createOpusSession();
+  if (!encoder) throw new Error('此设备无法使用站点配置的实时语音服务');
   if (!session.ws_url) throw new Error('语音服务没有返回实时连接');
   const target = new URL(session.ws_url, origin);
   const expectedPath = `/api/v1/speech/asr/sessions/${encodeURIComponent(session.id)}/stream`;
@@ -119,8 +108,6 @@ export async function createStreamingCapture(
   // This native client has no browser document Origin. Authentication uses the one-use session ticket.
   const NativeWebSocket = WebSocket as unknown as new (url: string, protocols: string[], options: { headers: Record<string, string> }) => WebSocket;
   const socket = new NativeWebSocket(target.href, [], { headers: { origin: '' } });
-  const codec = nativeCodec;
-  const codecID = `site-speech-${++nextCodecID}`;
 
   let live = true;
   let ready = false;
@@ -181,22 +168,14 @@ export async function createStreamingCapture(
     }
   }
 
-  async function closeEncoder() {
-    try {
-      await codec.close(codecID);
-    } catch {
-      // Native cleanup can race with the Android module shutting down.
-    }
-  }
-
-  function dispose() {
+  const dispose = () => {
     if (disposed) return;
     disposed = true;
     clearTimeout(readyTimer);
     signal.removeEventListener('abort', abort);
     const cancelled = live;
     live = false;
-    if (encoderReady) void closeEncoder();
+    encoder.dispose();
     if (cancelled) {
       const error = new Error('录音已取消');
       markReady(error);
@@ -212,7 +191,7 @@ export async function createStreamingCapture(
     } catch {
       // The socket is already unavailable.
     }
-  }
+  };
 
   function abort() {
     dispose();
@@ -252,22 +231,10 @@ export async function createStreamingCapture(
   socket.onclose = () => failConnection(new Error('语音连接已中断'));
   socket.onopen = () => { if (disposed) socket.close(); };
   signal.addEventListener('abort', abort, { once: true });
-  // Android has one active encoder. An older bridge call must settle before another open replaces it.
-  openingOpus = openingOpus.then(async () => {
-    if (!live) return;
-    try {
-      await codec.open(codecID);
-    } catch {
-      failConnection(new Error('此设备无法编码站点语音服务所需的音频格式'));
-      return;
-    }
-    if (!live) {
-      void closeEncoder();
-      return;
-    }
+  void encoder.open('此设备无法编码站点语音服务所需的音频格式').then(() => {
     encoderReady = true;
     markCaptureReady();
-  });
+  }, failConnection);
   const initialError = await whenReady;
   if (initialError) throw initialError;
 
@@ -287,7 +254,7 @@ export async function createStreamingCapture(
       pending = pending
         .then(async () => {
           if (!live) return;
-          await sendPackets(await codec.encode(codecID, pcm));
+          await sendPackets(await encoder.encode(pcm));
         })
         .catch((error: Error) => failConnection(error))
         .finally(() => { queuedBytes -= pcm.byteLength; });
@@ -296,7 +263,7 @@ export async function createStreamingCapture(
       if (!pcmBytes) throw new Error('录音太短，请按住说话后再松开');
       await pending;
       if (live) {
-        await sendPackets(await codec.finish(codecID));
+        await sendPackets(await encoder.finish());
         if (live) socket.send(JSON.stringify({ type: 'finish' }));
       }
       const timer = setTimeout(() => failConnection(new Error('等待语音转写超时')), 25000);

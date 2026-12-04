@@ -30,6 +30,8 @@
 
 独立原生探针使用工作区的 Kotlin 模块，Expo 注册桥与数组桥使用替身。在 Android API 36 模拟器上，70 毫秒的合成 PCM 经编码和结束刷新共得到 4 个非空 Opus 包；只有 117 个采样的短段在结束时得到 1 个包。替换会话后，旧 ID 的写入和关闭不影响新段。此项仅覆盖 E0。
 
+随后在 Android 模拟器上通过实际 Expo 桥重复 8 轮“取消正在启动的编码器，立即开启下一段”，每轮向新会话注入 12 帧合成 PCM，共收齐 96 个预期 Opus 包。正常应用包 `492abbca` 已验证签名、安装和冷启动。模拟器的编码结果覆盖 E0，真机麦克风、厂商握手和定稿仍按 A1 单独验收。
+
 在仓库根目录运行 `node --test apps/mobile/src/media/direct/encoder-start.test.mjs apps/mobile/src/media/direct/encoder-identity.test.mjs` 可独立复核 E1 和 E2，均不访问网络。`capture.test.mjs` 另覆盖定稿、取消和错误保留。
 
 `e9c5c324` 验收包的 SHA-256 与交接记录一致，Android v2 签名校验通过。该提交的聊天录音路径向原生编码器写入 PCM 时，编码器没有本段对应的活动会话。按 Kotlin 模块的契约模拟后，有麦克风输入仍会得到零个 Opus 包。当前源码会在本地明确报告编码失败。两条渠道的探针结果只覆盖预编码音频，真机聊天入口仍待取得首个有效音频包和完整定稿。
@@ -111,7 +113,7 @@ cd backend && go test -race ./internal/application/speech ./internal/transport/h
 | 保留统一选渠道、单次时限、草稿与文字发送 | 未改动 |
 | 原生麦克风路由沿用现有策略 | 未改动 |
 | 直连期间零会话、零上传、零音频帧 | 测试断言通过，待真机抓包复核（B） |
-| 分支在开会话前选定，不先开响应再换地址 | 已实现，见 `selectInput` |
+| 分支在开会话前选定，不先开响应再换地址 | 已实现，见 `speech-input-route.ts` 的 `selectSpeechInput` |
 | 授权若需 DEEIX 用独立无音频请求 | 不需要：设备身份存本机，登录令牌不出 DEEIX |
 | 上游失败明确报错、保留草稿、不静默改发 | 已实现并测试 |
 | 管理员可关闭，只对下一段生效 | 已实现 |
@@ -130,7 +132,7 @@ cd backend && go test -race ./internal/application/speech ./internal/transport/h
 - 录音适配（重采样、Opus、背压、限长与回收）：`direct/capture.ts`。
 - 设备身份持久化：`direct/identity.ts`。
 - 空闲连接池：`direct/warm-pool.ts`，出口在 `media/android-direct-capture.ts` 的 `releaseWarmedDirect`。
-- 路由：`apps/mobile/src/media/useVoiceComposer.ts` 的 `selectInput` 与 direct 分支。
+- 路由与转发票据回收见 `apps/mobile/src/media/speech-input-route.ts`，共用的 Android 编码会话见 `apps/mobile/src/media/opus-session.ts`。
 - 服务端路由和转发会话准入均使用 `application/speech/service.go` 的 `androidInputTransport`。
 - 文档：[speech-api.md](speech-api.md#android-直连)、[speech-settings.md](speech-settings.md)、[apps/mobile/README.md](../apps/mobile/README.md)。
 

@@ -1,7 +1,7 @@
-import { requireOptionalNativeModule } from 'expo';
 import type { AudioStreamBuffer } from 'expo-audio';
 import { getRandomValues } from 'expo-crypto';
 import { Platform } from 'react-native';
+import { createOpusSession } from '../opus-session';
 import { resampleToMono16k } from '../pcm';
 import { createDoubaoTransport } from './doubao';
 import { createDirectIdentityStore } from './identity';
@@ -24,13 +24,6 @@ const FINISH_TIMEOUT_BASE_MS = 10_000;
 const FINISH_TIMEOUT_MAX_MS = 60_000;
 
 export type DirectProvider = 'wetype' | 'doubao-ime';
-
-type OpusModule = {
-  open(id: string): Promise<void>;
-  encode(id: string, pcm: Uint8Array): Promise<ArrayBuffer | null>;
-  finish(id: string): Promise<ArrayBuffer | null>;
-  close(id: string): Promise<void>;
-};
 
 /** Splits a packed packet buffer into individual Opus frames. */
 function packets(buffer: ArrayBuffer | null) {
@@ -73,8 +66,9 @@ export function directIdentityStore(options: Pick<DirectCaptureOptions, 'provide
  */
 export async function createDirectCapture(options: DirectCaptureOptions) {
   if (Platform.OS !== 'android') throw new Error('此设备暂不支持语音直连');
-  const codec = requireOptionalNativeModule<OpusModule>('DeeixOpus');
-  if (!codec) throw new Error('此设备无法使用站点选用的语音直连服务');
+  if (options.signal.aborted) throw new Error('录音已取消');
+  const encoder = createOpusSession();
+  if (!encoder) throw new Error('此设备无法使用站点选用的语音直连服务');
 
   const identity = directIdentityStore(options);
   const startupController = new AbortController();
@@ -84,50 +78,62 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     onInterrupted: failCapture,
   };
 
-  let closed = false;
   let disposed = false;
   let cancelled = false;
   let failure: Error | undefined;
+  let interrupt!: (error: Error) => void;
+  const interrupted = new Promise<never>((_, reject) => { interrupt = reject; });
   let latestSnapshot = '';
   let transport: DirectTransport;
   const pendingPCM: Uint8Array[] = [];
   let totalFrames = 0;
   let pendingBytes = 0;
-  let pumping = false;
+  let encoding: Promise<void> | undefined;
   let pcmBytes = 0;
 
   const maxPCMBytes = Math.floor(options.duration * SAMPLE_RATE / 1000) * 2;
   const pcmToMono16k = resampleToMono16k();
 
-  const open = async (): Promise<DirectTransport> => {
-    const transport = options.provider === 'wetype'
+  const closeCapture = (reason?: Error) => {
+    if (disposed) return;
+    disposed = true;
+    options.signal.removeEventListener('abort', onAbort);
+    encoder.dispose();
+    pendingPCM.length = 0;
+    if (reason) {
+      interrupt(reason);
+      startupController.abort();
+    }
+    transport?.close();
+  };
+
+  function onAbort() {
+    cancelled = true;
+    closeCapture(new Error('录音已取消'));
+  }
+
+  const openTransport = async () => {
+    const opened = options.provider === 'wetype'
       ? await createWetypeTransport({ ...shared, identity })
       : await createDoubaoTransport({ ...shared, identity });
-    try { await transport.ready; } catch (error) { transport.close(); throw error; }
-    transport.onSnapshot = (text) => {
-      if (closed || disposed) return;
+    if (disposed) {
+      opened.close();
+      throw failure ?? new Error('录音已取消');
+    }
+    transport = opened;
+    await opened.ready;
+    opened.onSnapshot = (text) => {
+      if (disposed) return;
       latestSnapshot = text;
       options.onSnapshot?.(text);
     };
-    return transport;
   };
 
-  let abandoned = false;
-  const closeCodec = () => { void codec.close(options.sessionID).catch(() => {}); };
-  const onAbort = () => { abandoned = true; startupController.abort(); closeCodec(); };
   options.signal.addEventListener('abort', onAbort, { once: true });
-  const codecOpen = codec.open(options.sessionID).then(() => {
-    if (abandoned || options.signal.aborted) closeCodec();
-  }, () => { throw new Error('设备编码器不可用，请重试'); });
-  const transportOpen = open().then((value) => {
-    if (abandoned || options.signal.aborted) {
-      value.close();
-      throw failure ?? new Error('录音已取消');
-    }
-    return value;
-  }, (cause) => { throw mapHandshakeError(cause, options.signal); });
-  let readyTimer: ReturnType<typeof setTimeout>;
-  let codecTimer: ReturnType<typeof setTimeout>;
+  const codecOpen = encoder.open('设备编码器不可用，请重试');
+  const transportOpen = openTransport().catch((cause) => { throw mapHandshakeError(cause, options.signal); });
+  let readyTimer: ReturnType<typeof setTimeout> | undefined;
+  let codecTimer: ReturnType<typeof setTimeout> | undefined;
   const handshakeTimeout = new Promise<never>((_, reject) => {
     readyTimer = setTimeout(() => reject(new Error('连接语音服务超时，请重试')), READY_TIMEOUT_MS);
   });
@@ -135,23 +141,21 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     codecTimer = setTimeout(() => reject(new Error('设备编码器启动超时，请重试')), READY_TIMEOUT_MS);
   });
   try {
-    if (options.signal.aborted) onAbort();
-    [transport] = await Promise.all([
-      Promise.race([transportOpen, handshakeTimeout]).finally(() => clearTimeout(readyTimer)),
-      Promise.race([codecOpen, codecTimeout]).finally(() => clearTimeout(codecTimer)),
+    await Promise.race([
+      Promise.all([
+        Promise.race([transportOpen, handshakeTimeout]).finally(() => clearTimeout(readyTimer)),
+        Promise.race([codecOpen, codecTimeout]).finally(() => clearTimeout(codecTimer)),
+      ]),
+      interrupted,
     ]);
     if (failure) throw failure;
     if (options.signal.aborted) throw new Error('录音已取消');
   } catch (cause) {
-    abandoned = true;
-    startupController.abort();
-    closeCodec();
-    void transportOpen.then(value => value.close(), () => {});
+    closeCapture(failure ?? mapHandshakeError(cause, options.signal));
     throw failure ?? cause;
   } finally {
-    clearTimeout(readyTimer!);
-    clearTimeout(codecTimer!);
-    if (abandoned) options.signal.removeEventListener('abort', onAbort);
+    clearTimeout(readyTimer);
+    clearTimeout(codecTimer);
   }
   const send = (frame: Uint8Array) => {
     transport.push(frame);
@@ -161,13 +165,11 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   // Encoding is serialized: MediaCodec drains in order and the provider expects
   // ascending packets. A rejection stops the pipeline once.
   const encode = async () => {
-    if (pumping) return;
-    pumping = true;
     try {
       while (!disposed) {
         const pcm = pendingPCM.shift();
         if (!pcm) break;
-        const encoded = await codec.encode(options.sessionID, pcm);
+        const encoded = await encoder.encode(pcm);
         pendingBytes -= pcm.byteLength;
         for (const frame of packets(encoded)) {
           if (disposed) return;
@@ -177,27 +179,22 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
     } catch (cause) {
       failCapture(cause);
     } finally {
-      pumping = false;
+      encoding = undefined;
     }
   };
 
   function failCapture(cause: unknown, partial = latestSnapshot) {
-    if (disposed || abandoned || options.signal.aborted) return;
-    disposed = true;
+    if (disposed || options.signal.aborted) return;
     failure = cause instanceof Error ? cause : new Error('语音识别失败，请重试');
-    options.signal.removeEventListener('abort', onAbort);
-    onAbort();
-    transport?.close();
-    pendingPCM.length = 0;
+    closeCapture(failure);
     options.fail(failure, partial);
   }
 
   /** Waits until the encoder pipeline is drained, then flushes the tail. */
   const settle = async () => {
-    while (pumping && !disposed) await new Promise((resolve) => setTimeout(resolve, 10));
-    clearTimeout(readyTimer);
+    await encoding;
     if (disposed) return;
-    for (const frame of packets(await codec.finish(options.sessionID))) {
+    for (const frame of packets(await encoder.finish())) {
       if (disposed) return;
       try {
         send(frame);
@@ -212,7 +209,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
   const finishOnce = async () => {
     const timer = setTimeout(() => failCapture(new Error('等待语音转写超时')), finishTimeoutMs(totalFrames));
     try {
-      return await transport.finish();
+      return await Promise.race([transport.finish(), interrupted]);
     } finally {
       clearTimeout(timer);
     }
@@ -232,7 +229,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
       pcmBytes += block.byteLength;
       pendingBytes += block.byteLength;
       pendingPCM.push(block);
-      void encode();
+      encoding ??= encode();
     },
     stop() {
       // The composer only stops feeding; recording length stays authoritative.
@@ -241,7 +238,7 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
       try {
         if (failure) throw failure;
         if (!pcmBytes) throw new Error('录音太短，请再说一次');
-        await settle();
+        await Promise.race([settle(), interrupted]);
         if (failure) throw failure;
         if (disposed || options.signal.aborted) return '';
         if (!totalFrames) throw new Error('音频编码未产生可转写的录音');
@@ -252,23 +249,10 @@ export async function createDirectCapture(options: DirectCaptureOptions) {
         if (cancelled || options.signal.aborted) return '';
         throw failure ?? error;
       } finally {
-        closed = true;
-        disposed = true;
-        options.signal.removeEventListener('abort', onAbort);
-        transport.close();
-        void codec.close(options.sessionID).catch(() => {});
+        closeCapture();
       }
     },
-    dispose() {
-      cancelled = true;
-      if (disposed) return;
-      disposed = true;
-      options.signal.removeEventListener('abort', onAbort);
-      clearTimeout(readyTimer);
-      transport.close();
-      pendingPCM.length = 0;
-      void codec.close(options.sessionID).catch(() => {});
-    },
+    dispose: onAbort,
   };
 }
 

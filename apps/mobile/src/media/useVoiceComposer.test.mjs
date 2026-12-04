@@ -90,6 +90,7 @@ const mocks = {
       fixture.events.push(['direct', options.sessionID ? 'session' : 'no-session']);
       // Expose the live options so a case can drive snapshots and finish.
       fixture.direct = options;
+      if (fixture.directReady) await fixture.directReady;
       return {
         duration: options.duration,
         push: (buffer) => fixture.events.push(['direct:push', buffer]),
@@ -186,8 +187,10 @@ function mount({ origin = 'https://speech.test', user = 'alice', policy = new Pr
         const { provider, client_platform } = JSON.parse(init.body);
         assert.equal(client_platform, 'android');
         current.events.push(['session', provider]);
+        if (current.openSession) return Response.json({ data: await current.openSession() });
         return Response.json({ data: { id: 'speech', provider, max_duration_ms: 3500, max_bytes: 200000 } });
       }
+      if (init?.method === 'DELETE') current.events.push(['release', path.split('/').at(-1)]);
       return new Response(null, { status: 204 });
     },
   };
@@ -325,6 +328,29 @@ test('a fresh configuration starts the recorder without another capabilities req
   } finally { current.unmount(); }
 });
 
+test('a relay ticket arriving after cancel is released once and never receives the next recording', async () => {
+  const voice = mount({ policy: relay() });
+  const first = Promise.withResolvers();
+  let requests = 0;
+  voice.openSession = () => ++requests === 1 ? first.promise : { id: 'new', provider: 'wetype' };
+  try {
+    await nextTurn();
+    voice.start();
+    await nextTurn();
+    voice.deliver(audio);
+    voice.cancel();
+    voice.start();
+    await nextTurn();
+    first.resolve({ id: 'old', provider: 'wetype' });
+    await nextTurn();
+    voice.deliver(audio);
+    assert.equal(await voice.finish(), 'transcript');
+    assert.deepEqual(voice.events.filter(e => Array.isArray(e) && e[0] === 'release'), [['release', 'old']]);
+    assert.equal(voice.events.filter(e => e === 'relay:stream').length, 1);
+    assert.deepEqual(voice.events.filter(e => Array.isArray(e) && e[0] === 'transfer'), [['transfer', audio]]);
+  } finally { first.resolve({ id: 'old', provider: 'wetype' }); voice.unmount(); }
+});
+
 test('authorized capture can deliver the first buffer and preview before native start resolves', async () => {
   const mic = Promise.withResolvers();
   const current = mount({ user: 'first-buffer', policy: network(), micReady: mic.promise });
@@ -393,6 +419,28 @@ test('the first PCM arms the recording time limit even while native start is pen
     t.mock.timers.tick(3500);
     assert.ok(current.state.includes('limit'));
   } finally { mic.resolve(); current.unmount(); }
+});
+
+test('recording stops at its configured limit while both native start and recognition are pending', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const mic = Promise.withResolvers();
+  const recognizer = Promise.withResolvers();
+  const voice = mount({ user: 'delayed-capture', policy: network('wetype', { max_duration_ms: 1000 }), micReady: mic.promise });
+  voice.directReady = recognizer.promise;
+  try {
+    await nextTurn();
+    voice.start();
+    await nextTurn();
+    voice.deliver(audio);
+    t.mock.timers.tick(1000);
+    assert.ok(voice.state.includes('limit'));
+    voice.deliver(audio);
+    recognizer.resolve();
+    mic.resolve();
+    await nextTurn();
+    assert.deepEqual(voice.events.filter(e => Array.isArray(e) && e[0] === 'direct:push'), [['direct:push', audio]]);
+    assert.equal(await voice.finish(), 'direct transcript');
+  } finally { mic.resolve(); recognizer.resolve(); voice.unmount(); }
 });
 
 test('system recognition preserves final text when the native microphone naturally ends', async () => {

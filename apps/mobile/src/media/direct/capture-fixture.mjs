@@ -25,6 +25,7 @@ const codec = {
 const mocks = {
   expo: { requireOptionalNativeModule: () => codec },
   'expo-audio': {},
+  'expo-file-system': { File: class {}, FileMode: {}, Paths: {} },
   'react-native': { Platform: { OS: 'android' } },
   'expo-crypto': {
     CryptoDigestAlgorithm: { SHA256: 'sha256' },
@@ -41,12 +42,17 @@ const mocks = {
   // behaviour, so a case controls exactly what every attempt does.
   './wetype': { createWetypeTransport: async (options) => globalThis.__offlineCapture.next(options) },
   './doubao': { createDoubaoTransport: async (options) => globalThis.__offlineCapture.next(options) },
+  './attachments': { deleteCapture() {} },
 };
 
 globalThis.__captureMocks = mocks;
 const { outputFiles: [bundle] } = await build({
   stdin: {
-    contents: "export { createDirectCapture } from './capture'; export { IncompleteAudioError } from './transport';",
+    contents: `
+      export { createDirectCapture } from './capture';
+      export { createStreamingCapture } from '../speech-capture';
+      export { IncompleteAudioError } from './transport';
+    `,
     resolveDir: fileURLToPath(new URL('.', import.meta.url)),
     loader: 'ts',
   },
@@ -64,7 +70,7 @@ const { outputFiles: [bundle] } = await build({
   }],
 });
 const source = bundle.text + '\n//# sourceURL=deeix-offline-capture-fixture.mjs';
-const { createDirectCapture, IncompleteAudioError } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const { createDirectCapture, createStreamingCapture, IncompleteAudioError } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 delete globalThis.__captureMocks;
 
 /** A transport whose finish behaviour the case scripts. */
@@ -116,4 +122,4 @@ function fixture(script) {
 
 const pcm = (...values) => ({ data: new Int16Array(values).buffer, channels: 1, sampleRate: 16_000 });
 
-export { codec, createDirectCapture, fixture, IncompleteAudioError, pcm, refuse, storage, succeed, transport };
+export { codec, createDirectCapture, createStreamingCapture, fixture, IncompleteAudioError, pcm, refuse, storage, succeed, transport };

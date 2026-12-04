@@ -23,6 +23,31 @@ test('the fixture mirrors Android session ownership', async () => {
   assert.equal(await codec.encode('current', samples), null);
 });
 
+for (const cancel of [false, true]) {
+  test(`finishing follows the encoder without a polling tick (cancel=${cancel})`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const encoded = Promise.withResolvers();
+    t.mock.method(codec, 'encode', () => encoded.promise);
+    const f = fixture([async () => '定稿']);
+    const capture = await createDirectCapture(f.options);
+    try {
+      capture.push(pcm(42, 0));
+      let text;
+      const done = capture.finish().then(value => { text = value; });
+      if (cancel) capture.dispose();
+      else encoded.resolve(Uint8Array.of(1, 0, 42).buffer);
+      await new Promise(setImmediate);
+      assert.equal(text, cancel ? '' : '定稿');
+      await done;
+      assert.equal(f.made[0].pushes.length, cancel ? 0 : 1);
+    } finally {
+      encoded.resolve(null);
+      capture.dispose();
+      t.mock.timers.tick(10);
+    }
+  });
+}
+
 test('finishing preserves permission, connection and service errors without changing the device', async () => {
   for (const message of ['麦克风权限被拒绝', '服务器拒绝连接', '语音服务拒识了本机设备', '连接超时']) {
     const original = new Error(message);

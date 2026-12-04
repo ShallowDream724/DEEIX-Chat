@@ -46,6 +46,12 @@ Android 麦克风在开始约 200 ms 内按约 20 ms 一次读取 PCM，随后�
 
 ## Android 直连
 
+Android 的语音输入分三处维护。
+
+- [录音生命周期](../apps/mobile/src/media/useVoiceComposer.ts) 管理权限、麦克风、首帧缓冲和计时。时长从设备实际开始采集算起。成功、失败和取消统一结束本段，只有仍属于本段的回调能更新录音状态。
+- [输入路由](../apps/mobile/src/media/speech-input-route.ts) 根据能力响应确定识别方式。转发录音拥有自己的站内票据，取消后才收到的票据由创建它的账号释放。直连适配器只拿到本段需要的参数。
+- [原生 Opus 会话](../apps/mobile/src/media/opus-session.ts) 管理直连和流式转发共用的 Android 编码器。每段有独立 ID，打开操作按序执行。取消会立即释放本段的连接，迟到的原生回调只能清理原 ID。直连停麦后等待已提交的编码任务完成，随即刷新尾帧并请求定稿。
+
 选择 `doubao-ime` 或 `wetype` 并关闭输入收费时，Android 读取本站能力后直接向厂商发送音频。本站只提供路由和限额，本段不会创建本站 ASR 会话。
 
 - 地址与鉴权：微信为 `wss://wetype.weixin.qq.com/`，子协议 `wxws_pb`，secp128r1 ECDH 协商后 AES-256-ECB 加密；豆包为 `wss://frontier-audio-ime-ws.doubao.com/ocean/api/v1/ws`，`device_id` 由 `log-klink.zijieapi.com` 的设备注册换取。参数与线上字节已逐项对齐，`wetype-compat.test.mjs` 把每处常量钉住。

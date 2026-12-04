@@ -1,14 +1,14 @@
 import { requestRecordingPermissionsAsync, useAudioStream, type AudioStreamBuffer } from 'expo-audio';
-import { randomUUID } from 'expo-crypto';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Animated, AppState, Platform } from 'react-native';
 import { createReadStore, sessionReadStore } from '../session/session-read-cache';
 import type { MobileSession } from '../session/types';
-import { androidDirectCaptureFor, releaseWarmedDirect } from './android-direct-capture';
+import { releaseWarmedDirect } from './android-direct-capture';
 import { pcmSpeechLevel } from './pcm';
-import { createStreamingCapture, createWaveCapture, type VoiceCapture } from './speech-capture';
+import type { VoiceCapture } from './speech-capture';
 import { createSpeechInputHint } from './speech-input-hint';
-import { limitDuration, openSpeechSession, releaseSpeechSession, speechError, SpeechRequestError, speechRequest, type SpeechCapabilities, type SpeechConnection } from './speech-service';
+import { openNetworkRecording, selectSpeechInput, usesLocalMicrophone } from './speech-input-route';
+import { limitDuration, speechError, SpeechRequestError, speechRequest, type SpeechCapabilities, type SpeechConnection } from './speech-service';
 import { createSystemRecognition } from './system-recognition';
 
 export type VoiceStatus = 'idle' | 'preparing' | 'recording' | 'transcribing';
@@ -16,9 +16,7 @@ type InputEnd = 'limit' | 'end';
 
 type Attempt = {
   controller: AbortController;
-  request: SpeechConnection['request'];
   phase: Exclude<VoiceStatus, 'idle'>;
-  sessionID?: string;
   capture?: VoiceCapture;
   timer?: ReturnType<typeof setTimeout>;
   startupTimer?: ReturnType<typeof setTimeout>;
@@ -44,30 +42,6 @@ const CAPABILITIES_READ_OPTIONS = { ttl: 15000, discardOnInvalidation: true };
 // The native direct connection has one warm slot shared by all composers.
 let warmOwner: object | undefined;
 
-function selectInput(capabilities: SpeechCapabilities) {
-  const provider = capabilities.selected_input_provider;
-  if (provider === 'browser') return { kind: 'system' } as const;
-  const input = capabilities.asr?.find((entry) => entry.id === provider);
-  if (Platform.OS === 'android' && input && input.android_transport !== 'relay') {
-    const createCapture = androidDirectCaptureFor(provider);
-    if (input.android_transport === 'direct') {
-      return createCapture
-        ? { kind: 'direct', input, createCapture } as const
-        : { kind: 'unavailable', message: '此设备暂无法使用站点选用的语音直连服务' } as const;
-    }
-    // Older servers omit the route for both metered and unmetered input.
-    if (createCapture) {
-      return { kind: 'unavailable', message: '站点未提供语音连接方式，请联系管理员更新 DEEIX 服务端' } as const;
-    }
-  }
-  const format = input?.streaming ? 'opus' : 'wav';
-  return input?.formats.includes(format)
-    ? { kind: 'relay', input, format } as const
-    : { kind: 'unavailable', message: '站点选用的语音输入服务当前不可用' } as const;
-}
-
-const usesLocalMicrophone = (input: ReturnType<typeof selectInput>) => input.kind === 'direct' || input.kind === 'relay';
-
 export function useVoiceComposer({ origin, request }: SpeechConnection, enabled: boolean, accountScope: string, session?: MobileSession) {
   const [status, setStatus] = useState<VoiceStatus>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -80,7 +54,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
   const userID = sessionID ? session.user.publicID : undefined;
   const hint = useMemo(() => userID ? createSpeechInputHint(origin, userID) : undefined, [origin, userID]);
   const rememberInput = useCallback((capabilities?: SpeechCapabilities) => {
-    if (capabilities) hint?.remember(usesLocalMicrophone(selectInput(capabilities)));
+    if (capabilities) hint?.remember(usesLocalMicrophone(selectSpeechInput(capabilities)));
   }, [hint]);
   const routing = useMemo(() => {
     const read = (signal: AbortSignal) => speechRequest<SpeechCapabilities>(request, '/capabilities', { signal });
@@ -139,22 +113,14 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     }
   }, [stream]);
 
-  const retire = useCallback((attempt: Attempt, succeeded: boolean) => {
+  const endAttempt = useCallback((attempt: Attempt, outcome: 'complete' | 'abort', message: string | null = null) => {
+    if (current.current !== attempt) return;
+    current.current = null;
     clearTimeout(attempt.timer);
     clearTimeout(attempt.startupTimer);
     stopMicrophone(attempt);
     attempt.bufferedAudio.length = 0;
-    if (!current.current || current.current === attempt) {
-      level.setValue(0);
-      setSnapshot('');
-    }
-    if (!succeeded) {
-      attempt.controller.abort();
-      if (attempt.sessionID) {
-        releaseSpeechSession(attempt.request, attempt.sessionID);
-        attempt.sessionID = undefined;
-      }
-    }
+    if (outcome === 'abort') attempt.controller.abort();
     try {
       attempt.capture?.dispose();
     } catch {
@@ -162,27 +128,23 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     } finally {
       attempt.capture = undefined;
     }
+    level.setValue(0);
+    setInputEnd(null);
+    setError(message);
+    setStatus('idle');
+    setSnapshot('');
   }, [level, stopMicrophone]);
 
   const fail = useCallback((attempt: Attempt, cause: unknown) => {
-    if (current.current !== attempt) return;
-    current.current = null;
-    setStatus('idle');
-    setInputEnd(null);
-    setError(cause instanceof Error ? cause.message : '录音失败，请重试');
-    retire(attempt, false);
-  }, [retire]);
+    endAttempt(attempt, 'abort', cause instanceof Error ? cause.message : '录音失败，请重试');
+  }, [endAttempt]);
   onCaptureError.current = fail;
 
   const cancel = useCallback(() => {
     const attempt = current.current;
-    setError(null);
-    if (!attempt) return;
-    current.current = null;
-    setStatus('idle');
-    setInputEnd(null);
-    retire(attempt, false);
-  }, [retire]);
+    if (attempt) endAttempt(attempt, 'abort');
+    else setError(null);
+  }, [endAttempt]);
 
   const stopInput = useCallback((attempt: Attempt, reason: InputEnd) => {
     if (current.current !== attempt || attempt.phase !== 'recording' || attempt.inputEnd) return;
@@ -230,8 +192,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
   const start = useCallback((onPreview?: (text: string) => void) => {
     const appState = AppState.currentState;
     if (!enabled || current.current || micOwner.current || (appState && appState !== 'active')) return false;
-    const draftID = `mobile-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    const attempt: Attempt = { controller: new AbortController(), request, phase: 'preparing', bufferedAudio: [], bufferedBytes: 0 };
+    const attempt: Attempt = { controller: new AbortController(), phase: 'preparing', bufferedAudio: [], bufferedBytes: 0 };
     const { signal } = attempt.controller;
     current.current = attempt;
     setError(null);
@@ -242,7 +203,14 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     attempt.startupTimer = setTimeout(() => fail(attempt, new Error('启动语音输入超时')), STARTUP_TIMEOUT);
 
     const cached = routing.readFresh();
-    let route = cached && selectInput(cached);
+    let route = cached && selectSpeechInput(cached);
+    let duration = MAX_DURATION;
+    const syncRecording = () => {
+      if (attempt.phase === 'preparing') return;
+      if (attempt.capture) clearTimeout(attempt.startupTimer);
+      enforceDuration(attempt, duration);
+    };
+    attempt.onRecordingStarted = syncRecording;
     let permission: Promise<void> | undefined;
     let mic: Promise<void> | undefined;
     const authorize = () => permission ??= requestRecordingPermissionsAsync().then(({ granted }) => {
@@ -270,21 +238,21 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
         if (!capabilities) throw routing.read().error ?? new Error('语音服务暂不可用，请重试');
       }
       if (signal.aborted) return;
-      const resolved = selectInput(capabilities);
+      const resolved = selectSpeechInput(capabilities);
       // Capture may already have started against the earlier policy. A
       // different destination means the buffered audio belongs elsewhere, so the
       // segment restarts instead of being sent to the wrong place.
       if (route && route.kind !== resolved.kind) throw new Error(speechError('speech.input_provider_changed'));
       route = resolved;
       if (route.kind === 'unavailable') throw new Error(route.message);
-      let duration = limitDuration(capabilities.max_recording_duration_ms || DEFAULT_DURATION, MAX_DURATION);
+      duration = limitDuration(capabilities.max_recording_duration_ms || DEFAULT_DURATION, MAX_DURATION);
       const reportError = (cause: Error) => fail(attempt, cause);
       const reportSnapshot = (text: string) => {
         if (current.current !== attempt) return;
         // A hold-to-send preview freezes on release unless the recognizer withdraws it.
         if (attempt.phase === 'transcribing' && text && !attempt.previewWhileTranscribing) return;
-        onPreview?.(text);
         setSnapshot(text);
+        onPreview?.(text);
       };
       let capture: VoiceCapture;
       if (route.kind === 'system') {
@@ -302,63 +270,43 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
         duration = limitDuration(input.max_duration_ms, duration);
         // After permission is granted, the recorder and recognizer can start
         // independently. Android can deliver PCM before stream.start() settles.
-        void startLocal().then(() => enforceDuration(attempt, duration));
+        enforceDuration(attempt, duration);
+        void startLocal();
         await authorize();
         if (signal.aborted) return;
-        if (route.kind === 'direct') {
-          // A direct attempt gets its own identifier and never touches the
-          // DEEIX session API, so nothing about it can reach the relay.
-          if (!userID) throw new Error('语音服务暂不可用，请重试');
-          warmOwner = current;
-          capture = await route.createCapture({
-            sessionID: randomUUID(), duration, signal, origin, userID,
-            fail: (error, partial) => {
-              if (current.current !== attempt || signal.aborted) return;
-              // Preserve the last revision for the draft even if the user just released.
-              if (partial !== undefined) onPreview?.(partial);
-              reportError(error);
-            },
-            onSnapshot: reportSnapshot,
-          });
-        } else {
-          const relay = await openSpeechSession(request, input.id, route.format, draftID, Platform.OS);
-          if (!relay.id) throw new Error('语音服务没有返回会话');
-          if (signal.aborted) {
-            releaseSpeechSession(request, relay.id);
-            return;
-          }
-          attempt.sessionID = relay.id;
-          duration = limitDuration(relay.max_duration_ms, duration);
-          enforceDuration(attempt, duration);
-          capture = input.streaming
-            ? await createStreamingCapture(origin, relay, duration, signal, reportError, reportSnapshot)
-            : createWaveCapture(request, relay, draftID, duration, signal);
-        }
+        if (route.kind === 'direct') warmOwner = current;
+        const recording = await openNetworkRecording(route, {
+          duration, signal, origin, request, userID,
+          onDuration: (effective) => {
+            duration = effective;
+            enforceDuration(attempt, effective);
+          },
+          onError: (error, partial) => {
+            if (current.current !== attempt) return;
+            if (partial !== undefined) onPreview?.(partial);
+            reportError(error);
+          },
+          onSnapshot: reportSnapshot,
+        });
+        if (!recording) return;
+        capture = recording;
       }
 
-      attempt.capture = capture;
       if (signal.aborted) {
-        retire(attempt, false);
+        capture.dispose();
         return;
       }
+      attempt.capture = capture;
       for (const buffer of attempt.bufferedAudio) capture.push?.(buffer);
       attempt.bufferedAudio.length = 0;
       if (signal.aborted) return;
-      if (route.kind === 'system') markRecording(attempt);
-      // PCM can establish recording before Android acknowledges stream.start().
-      // Finalization needs the capture, while native mic ownership lasts until stop.
       duration = limitDuration(capture.duration, duration);
-      const onRecordingStarted = () => {
-        clearTimeout(attempt.startupTimer);
-        if (attempt.inputEnd === 'limit') capture.stop?.();
-        else enforceDuration(attempt, duration);
-      };
-      if (attempt.phase === 'preparing') attempt.onRecordingStarted = onRecordingStarted;
-      else onRecordingStarted();
+      if (attempt.inputEnd === 'limit') capture.stop?.();
+      if (route.kind === 'system' && attempt.phase === 'preparing') markRecording(attempt);
+      else syncRecording();
       return capture;
     })().catch((cause) => {
-      if (signal.aborted) retire(attempt, false);
-      else {
+      if (!signal.aborted) {
         if (cause instanceof SpeechRequestError && cause.code === 'speech.input_provider_changed') {
           routing.invalidate();
           void routing.load();
@@ -368,7 +316,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
       return undefined;
     });
     return true;
-  }, [enabled, enforceDuration, fail, hint, level, markRecording, origin, rememberInput, reportLevel, request, retire, routing, startMicrophone, stopInput, userID]);
+  }, [enabled, enforceDuration, fail, hint, level, markRecording, origin, rememberInput, reportLevel, request, routing, startMicrophone, stopInput, userID]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -409,10 +357,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
         if (!capture || current.current !== attempt) return '';
         const transcript = (await capture.finish()).trim();
         if (current.current !== attempt) return '';
-        current.current = null;
-        retire(attempt, true);
-        setStatus('idle');
-        if (!transcript) setError('未识别到清晰的语音，请重试');
+        endAttempt(attempt, 'complete', transcript ? null : '未识别到清晰的语音，请重试');
         return transcript;
       } catch (cause) {
         fail(attempt, cause);
@@ -427,7 +372,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     });
     attempt.work = Promise.race([transcribe(), cancelled]).finally(() => signal.removeEventListener('abort', onAbort));
     return attempt.work;
-  }, [cancel, fail, level, retire, stopMicrophone]);
+  }, [cancel, endAttempt, fail, level, stopMicrophone]);
 
   useLayoutEffect(() => {
     const releaseWarmConnection = () => {
