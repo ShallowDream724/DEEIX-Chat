@@ -7,7 +7,6 @@ import (
 	model "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/conversation"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/repository"
-	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/tokenestimate"
 )
 
 func stringsEqualFold(a, b string) bool {
@@ -55,30 +54,6 @@ func (s promptScope) activeMessages() []model.Message {
 // 不授予文件权限，也不移除引用；发送前仍通过文件仓储重新验证所属用户与有效状态。
 func (s promptScope) attachmentMessages() []model.Message {
 	return s.FullBranchMessages
-}
-
-// estimatePromptScopeTokens 精确镜像下一次上游请求可用的
-// 滚动快照范围。将该估算放在
-// buildPromptScope 旁边，可防止硬预算预检重复计算
-// 已覆盖的历史，或遗漏摘要与图片 token 预留。
-func estimatePromptScopeTokens(
-	messages []model.Message,
-	snapshot *model.ContextSnapshot,
-	policy contextCompactionPolicy,
-	includeReasoningContent bool,
-) int64 {
-	scope := buildPromptScope(messages, snapshot, policy)
-	activeMessages := scope.activeMessages()
-	imageTokenReserve := conversationImageTokenReserveByMessage(activeMessages)
-	var total int64
-	for index, message := range activeMessages {
-		total += estimateDomainMessageTokens(message, includeReasoningContent)
-		total += imageTokenReserve[index]
-	}
-	if scope.Snapshot != nil {
-		total += tokenestimate.Estimate(scope.Snapshot.SummaryText)
-	}
-	return total
 }
 
 func (s promptScope) historicalMessageScope(conversationID uint, userID uint, currentMessageID uint) repository.HistoricalMessageScope {

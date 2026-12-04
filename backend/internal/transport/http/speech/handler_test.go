@@ -129,7 +129,7 @@ func TestWebSocketTicketOriginsAndFinalTail(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	service := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "doubao-ime"} }, map[string]domain.Provider{"doubao-ime": streamProvider{}}, testBilling{}, testBilling{}, store)
+	service := app.NewService(t.Context(), func() app.Config { return app.Config{SelectedInputProvider: "doubao-ime"} }, map[string]domain.Provider{"doubao-ime": streamProvider{}}, testBilling{}, testBilling{}, store)
 	defer service.Close()
 	router := gin.New()
 	public := router.Group(app.APIBasePath)
@@ -206,7 +206,7 @@ func TestTranscribeKeepsUpstreamRequestIDPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "test-asr"} }, map[string]domain.Provider{"test-asr": uploadProvider{}}, testBilling{}, testBilling{}, store)
+	service := app.NewService(t.Context(), func() app.Config { return app.Config{SelectedInputProvider: "test-asr"} }, map[string]domain.Provider{"test-asr": uploadProvider{}}, testBilling{}, testBilling{}, store)
 	defer service.Close()
 	router := gin.New()
 	auth := router.Group(app.APIBasePath, func(c *gin.Context) { c.Set(middleware.ContextKeyUserID, uint(1)); c.Next() })
@@ -252,7 +252,7 @@ func TestUpstreamFailureClosesIdleWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "doubao-ime"} }, map[string]domain.Provider{"doubao-ime": failingProvider{}}, testBilling{}, testBilling{}, store)
+	service := app.NewService(t.Context(), func() app.Config { return app.Config{SelectedInputProvider: "doubao-ime"} }, map[string]domain.Provider{"doubao-ime": failingProvider{}}, testBilling{}, testBilling{}, store)
 	defer service.Close()
 	router := gin.New()
 	NewModule(NewHandler(service)).RegisterRoutes(router.Group("/unused"), router.Group(app.APIBasePath))
@@ -309,7 +309,7 @@ func TestCancelSessionInterruptsBlockedStream(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	service := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "doubao-ime"} }, map[string]domain.Provider{"doubao-ime": slowProvider{}}, testBilling{}, testBilling{}, store)
+	service := app.NewService(t.Context(), func() app.Config { return app.Config{SelectedInputProvider: "doubao-ime"} }, map[string]domain.Provider{"doubao-ime": slowProvider{}}, testBilling{}, testBilling{}, store)
 	defer service.Close()
 	router := gin.New()
 	auth := router.Group(app.APIBasePath, func(c *gin.Context) { c.Set(middleware.ContextKeyUserID, uint(1)); c.Next() })
@@ -360,7 +360,7 @@ func TestStreamQueueRecoversFromTemporaryUpstreamStall(t *testing.T) {
 	resume := make(chan struct{})
 	provider := temporarilyBlockedProvider{resume: resume}
 	billing := recordingTestBilling{usages: make(chan domain.Usage, 2)}
-	service := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "test-relay"} }, map[string]domain.Provider{"test-relay": provider}, billing, billing, store)
+	service := app.NewService(t.Context(), func() app.Config { return app.Config{SelectedInputProvider: "test-relay"} }, map[string]domain.Provider{"test-relay": provider}, billing, billing, store)
 	defer service.Close()
 	router := gin.New()
 	NewModule(NewHandler(service)).RegisterRoutes(router.Group("/unused"), router.Group(app.APIBasePath))
@@ -423,7 +423,7 @@ func TestReturnedTTSMediaURLUsesActualVersionedRouter(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	service := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "doubao-ime"} }, map[string]domain.Provider{"deepseek": ttsProvider{}}, testBilling{}, testBilling{}, store)
+	service := app.NewService(t.Context(), func() app.Config { return app.Config{SelectedInputProvider: "doubao-ime"} }, map[string]domain.Provider{"deepseek": ttsProvider{}}, testBilling{}, testBilling{}, store)
 	defer service.Close()
 	router := gin.New()
 	auth := router.Group(app.APIBasePath, func(c *gin.Context) { c.Set(middleware.ContextKeyUserID, uint(1)); c.Next() })

@@ -37,6 +37,9 @@ func (b *billing) Authorize(ctx context.Context, a domain.Access) (domain.Billin
 	return domain.BillingTicket{Reference: a.OperationID, Snapshot: []byte(`{"price":1}`)}, nil
 }
 func (b *billing) Record(ctx context.Context, u domain.Usage) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.usages = append(b.usages, u)
@@ -81,7 +84,7 @@ func service(t *testing.T, p *provider, ttl time.Duration) (*app.Service, *billi
 		t.Fatal(e)
 	}
 	b := &billing{}
-	s := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "doubao-ime", MaxConcurrentPerUser: 1} }, map[string]domain.Provider{"deepseek": p, "doubao-ime": p}, b, b, store)
+	s := app.NewService(t.Context(), func() app.Config { return app.Config{SelectedInputProvider: "doubao-ime", MaxConcurrentPerUser: 1} }, map[string]domain.Provider{"deepseek": p, "doubao-ime": p}, b, b, store)
 	t.Cleanup(func() { _ = s.Close() })
 	return s, b
 }
@@ -256,6 +259,27 @@ func TestASRFinalTailAndCapacityReleasedOnClose(t *testing.T) {
 		t.Fatalf("usage wrong %+v", b.usages)
 	}
 }
+
+func TestCancelSessionSettlesAfterRequestCancellation(t *testing.T) {
+	s, b := service(t, &provider{}, time.Hour)
+	in := app.SessionInput{Provider: "doubao-ime", Format: "opus", SampleRate: 16000, DraftID: "draft"}
+	session, err := s.CreateSession(t.Context(), 1, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.CancelSession(ctx, 1, session.ID); err != nil {
+		t.Fatalf("cancel unused session after request cancellation: %v", err)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.usages) != 1 || b.usages[0].Status != "cancelled" ||
+		b.usages[0].OperationID != session.ID || b.usages[0].Ticket.Reference != session.ID {
+		t.Fatalf("want one cancelled settlement for session %s, got %+v", session.ID, b.usages)
+	}
+}
+
 func TestCloseCancelsActiveStreamAndReleasesCapacity(t *testing.T) {
 	s, _ := service(t, &provider{}, time.Hour)
 	in := app.SessionInput{Provider: "doubao-ime", Format: "opus", SampleRate: 16000, DraftID: "draft"}
@@ -299,7 +323,7 @@ func TestCloseInterruptsAuthorizationWhileSynthesisMutexHeld(t *testing.T) {
 	}
 	b := &blockingBilling{entered: make(chan struct{})}
 	p := &provider{}
-	s := app.NewService(nil, map[string]domain.Provider{"deepseek": p}, b, b, store)
+	s := app.NewService(t.Context(), nil, map[string]domain.Provider{"deepseek": p}, b, b, store)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	attempt := make(chan error, 1)

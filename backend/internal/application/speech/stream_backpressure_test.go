@@ -117,7 +117,7 @@ func controlledSpeechSession(t *testing.T, dir string, p domain.Provider) (*app.
 		t.Fatal(err)
 	}
 	b := &billing{}
-	s := app.NewService(func() app.Config {
+	s := app.NewService(t.Context(), func() app.Config {
 		return app.Config{SelectedInputProvider: "test-relay", MaxConcurrentPerUser: 1}
 	}, map[string]domain.Provider{"test-relay": p}, b, b, store)
 	input := app.SessionInput{Provider: "test-relay", DraftID: "progress", Format: "opus"}

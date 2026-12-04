@@ -61,7 +61,7 @@ func TestStreamReadyNegotiation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := app.NewService(func() app.Config {
+			s := app.NewService(t.Context(), func() app.Config {
 				return app.Config{SelectedInputProvider: "doubao-ime", MaxConcurrentPerUser: 1}
 			}, map[string]domain.Provider{"doubao-ime": p}, b, b, store)
 			defer s.Close()
@@ -184,7 +184,7 @@ func TestStreamDurationPreservesCodecTailAndClampsUsage(t *testing.T) {
 			}
 			p := &limitProvider{waitOnEnd: tt.wait, finishErr: tt.upstream}
 			billing := &billing{}
-			s := app.NewService(func() app.Config {
+			s := app.NewService(t.Context(), func() app.Config {
 				return app.Config{SelectedInputProvider: "doubao-ime", MaxRecordingSeconds: seconds}
 			}, map[string]domain.Provider{"doubao-ime": p}, billing, billing, store)
 			defer s.Close()

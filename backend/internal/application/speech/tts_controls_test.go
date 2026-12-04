@@ -51,7 +51,7 @@ func controlledTTSService(t *testing.T, cfg func() app.Config, providers map[str
 		t.Fatal(err)
 	}
 	b := &billing{}
-	s := app.NewService(cfg, providers, b, b, store)
+	s := app.NewService(t.Context(), cfg, providers, b, b, store)
 	t.Cleanup(func() { _ = s.Close() })
 	return s, b, store
 }

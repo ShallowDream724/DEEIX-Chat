@@ -103,7 +103,7 @@ func TestMessageUsageAccumulatorFallsBackToEstimateWithoutObservedInput(t *testi
 	}
 }
 
-func TestEstimateBillableInputTokensUsesFullContextForStatefulCalls(t *testing.T) {
+func TestContextInputMeterUsesFullContextForStatefulCalls(t *testing.T) {
 	fullMessages := []llm.Message{
 		{Role: "system", Content: strings.Repeat("policy ", 200)},
 		{Role: "user", Content: strings.Repeat("earlier question ", 200)},
@@ -117,13 +117,14 @@ func TestEstimateBillableInputTokensUsesFullContextForStatefulCalls(t *testing.T
 	}}
 	fullInput := llm.GenerateInput{Messages: fullMessages, Tools: tools}
 	fullEstimate := estimateGenerateInputTokens(fullInput)
+	meter := &contextInputMeter{}
 
 	statefulInput := llm.GenerateInput{
 		Messages:           fullMessages[len(fullMessages)-1:],
 		Tools:              tools,
 		PreviousResponseID: "resp_previous",
 	}
-	if got := estimateBillableInputTokens(statefulInput, fullMessages); got != fullEstimate {
+	if got := meter.estimate(fullContextObservationInput(statefulInput, fullMessages)); got != fullEstimate {
 		t.Fatalf("expected stateful continuation to be estimated on the full context, got %d want %d", got, fullEstimate)
 	}
 
@@ -136,11 +137,11 @@ func TestEstimateBillableInputTokensUsesFullContextForStatefulCalls(t *testing.T
 		llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{ToolCallID: "call_1", ToolName: "lookup", ArgumentsJSON: "{}"}}},
 		toolFollowUp.Messages[0],
 	)
-	if got := estimateBillableInputTokens(toolFollowUp, followUpHistory); got <= fullEstimate {
+	if got := meter.estimate(fullContextObservationInput(toolFollowUp, followUpHistory)); got <= fullEstimate {
 		t.Fatalf("expected stateful tool follow-up to cover the whole history plus the tool round, got %d <= %d", got, fullEstimate)
 	}
 
-	if got := estimateBillableInputTokens(fullInput, nil); got != fullEstimate {
+	if got := meter.estimate(fullContextObservationInput(fullInput, nil)); got != fullEstimate {
 		t.Fatalf("expected non-stateful calls to be estimated on the sent request, got %d want %d", got, fullEstimate)
 	}
 }
@@ -292,7 +293,7 @@ func TestFollowUpUsageBudgetEstimateAccumulatesObservedAndNextCall(t *testing.T)
 		{Role: "user", Content: "hello"},
 		{Role: "tool", Content: strings.Repeat("tool result ", 50)},
 	}}
-	nextInputTokens := estimateBillableInputTokens(nextInput, nextInput.Messages)
+	nextInputTokens := (&contextInputMeter{}).estimate(nextInput)
 	if nextInputTokens <= 0 {
 		t.Fatal("expected a positive estimate for the next call")
 	}

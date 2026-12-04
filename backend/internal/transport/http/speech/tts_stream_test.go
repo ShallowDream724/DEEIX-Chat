@@ -81,7 +81,7 @@ func setupTTSTransport(t *testing.T, provider domain.Provider) (*app.Service, *g
 		t.Fatal(err)
 	}
 	billing := recordingTestBilling{usages: make(chan domain.Usage, 64)}
-	service := app.NewService(func() app.Config {
+	service := app.NewService(t.Context(), func() app.Config {
 		return app.Config{SelectedTTSProvider: "deepseek"}
 	}, map[string]domain.Provider{"deepseek": provider}, billing, billing, store)
 	t.Cleanup(func() { _ = service.Close() })

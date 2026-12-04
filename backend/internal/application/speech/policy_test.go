@@ -37,7 +37,7 @@ func newPolicyService(t *testing.T) (*app.Service, *billing, *completeProvider, 
 	b := &billing{}
 	current := &atomic.Pointer[app.Config]{}
 	current.Store(&app.Config{SelectedInputProvider: "deepseek", MaxRecordingSeconds: 300, MaxConcurrentPerUser: 1})
-	s := app.NewService(func() app.Config { return *current.Load() }, map[string]domain.Provider{"deepseek": p, "wetype": &provider{}, "doubao-ime": &provider{}}, b, b, store)
+	s := app.NewService(t.Context(), func() app.Config { return *current.Load() }, map[string]domain.Provider{"deepseek": p, "wetype": &provider{}, "doubao-ime": &provider{}}, b, b, store)
 	t.Cleanup(func() { _ = s.Close() })
 	return s, b, p, current
 }
@@ -105,7 +105,7 @@ func TestInputLimitsAgreeAcrossCapabilitiesSessionsAndUploads(t *testing.T) {
 	config := app.Config{SelectedInputProvider: "limited", MaxRecordingSeconds: 60, MaxAudioBytes: 128}
 	p := &limitedInputProvider{}
 	b := &billing{}
-	s := app.NewService(func() app.Config { return config }, map[string]domain.Provider{"limited": p}, b, b, store)
+	s := app.NewService(t.Context(), func() app.Config { return config }, map[string]domain.Provider{"limited": p}, b, b, store)
 	t.Cleanup(func() { _ = s.Close() })
 	caps := s.Capabilities()
 	if caps.MaxRecordingDurationMS != 900 || len(caps.ASR) != 1 || caps.ASR[0].MaxDurationMS != 900 || caps.ASR[0].MaxBytes != 32 {
@@ -203,7 +203,7 @@ func TestDirectASRConcurrentReplayCannotReserveOrRefundOwnersTicket(t *testing.T
 	}
 	b := &gatedBilling{entered: make(chan struct{}), allow: make(chan struct{})}
 	p := &completeProvider{}
-	s := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "deepseek", MaxConcurrentPerUser: 2} }, map[string]domain.Provider{"deepseek": p}, b, b, store)
+	s := app.NewService(t.Context(), func() app.Config { return app.Config{SelectedInputProvider: "deepseek", MaxConcurrentPerUser: 2} }, map[string]domain.Provider{"deepseek": p}, b, b, store)
 	defer s.Close()
 	audio := domain.Audio{Bytes: []byte("same complete recording"), Format: "wav", DurationMS: 1000}
 	first := make(chan error, 1)

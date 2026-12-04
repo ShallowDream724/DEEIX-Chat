@@ -113,7 +113,7 @@ WAV 请求可使用 `Accept: audio/wav` 协商流式 POST。新建的待处理�
 
 ## 权限、计量与生命周期
 
-`Authorizer.Authorize(Access)` 在发起上游前进行权限与预算预留，返回可序列化的 `BillingTicket`。Ticket 随持久记录保存，`Meter.Record(Usage)` 使用同一价格/权限快照结算：ASR 单位为毫秒，TTS 为加权字符；均不冒充模型 token。明确尚未执行可记为 cancelled；受理后结果不明使用 uncertain 保留核对状态。供应商秒粒度向上取整与币种转换由计费适配层处理。
+`Authorizer.Authorize(Access)` 在发起上游前进行权限与预算预留，返回可序列化的 `BillingTicket`。Ticket 随持久记录保存，`Meter.Record(Usage)` 使用同一价格/权限快照结算：ASR 单位为毫秒，TTS 为加权字符；均不冒充模型 token。明确尚未执行可记为 cancelled；受理后结果不明使用 uncertain 保留核对状态。供应商秒粒度向上取整与币种转换由计费适配层处理。请求取消后仍会尝试释放未使用的预留。最终记账、记录写入和音频清理各有独立的 5 秒收尾窗口。
 
 `charge_asr`、`charge_tts` 默认关闭：仍记录实际语音用量，冻结的有效收费价格为零。开启后，所有服务器 ASR 渠道按 `asr_cny_per_hour` 折算秒粒度费用，TTS 按 `tts_cny_per_10000_characters` 计费；后续调价或开关变化不重算已有票据。DeepSeek 语音输入和朗读各自解析所选连接，允许复用另一项或使用独立地址与密钥。保存时校验有效连接和引用关系，缺少密钥定位到对应字段；空密钥保存保留旧值，显式清除正在使用的密钥需同时处理其消费方，不回退聊天供应商凭据。请求开始时解析为固定快照，配置变化不改变已受理操作。
 

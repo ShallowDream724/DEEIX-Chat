@@ -39,11 +39,7 @@ func attachmentImagePreparationError(att AttachmentInput, err error) error {
 
 // normalizeMediaImageEditInput 将用户上传的编辑输入图规整为静态 PNG。
 // 手机拍摄图片常带有上游不稳定支持的编码、色彩模式或容器元数据；图片编辑协议统一接收这里输出的 8-bit RGBA PNG。
-func normalizeMediaImageEditInput(data []byte, declaredMIME string) ([]byte, string, error) {
-	return normalizeMediaImageEditInputContext(context.Background(), data, declaredMIME, 0)
-}
-
-func normalizeMediaImageEditInputContext(ctx context.Context, data []byte, declaredMIME string, userID uint) ([]byte, string, error) {
+func normalizeMediaImageEditInput(ctx context.Context, data []byte, declaredMIME string, userID uint) ([]byte, string, error) {
 	return imageutil.Prepare(ctx, data, declaredMIME, imageutil.ProcessingPolicy{ForcePNG: true, MaxPixels: maxMediaImageEditInputPixels}, userID)
 }
 

@@ -43,9 +43,7 @@ func ComponentInfoFor(block Block) ComponentInfo {
 		return info
 	}
 	payload := strings.TrimPrefix(block.Text, componentOpen)
-	if strings.HasSuffix(payload, componentClose) {
-		payload = strings.TrimSuffix(payload, componentClose)
-	}
+	payload = strings.TrimSuffix(payload, componentClose)
 	info.State = "complete"
 	if !block.Complete {
 		info.State = "incomplete"

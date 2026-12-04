@@ -48,10 +48,12 @@ func curve128() *elliptic.CurveParams {
 }
 func weTypeKeypair() ([]byte, string, error) {
 	curve := curve128()
+	//lint:ignore SA1019 WeType requires secp128r1, which crypto/ecdh does not support.
 	priv, x, y, e := elliptic.GenerateKey(curve, rand.Reader)
 	if e != nil {
 		return nil, "", e
 	}
+	//lint:ignore SA1019 WeType requires secp128r1, which crypto/ecdh does not support.
 	return priv, strings.ToUpper(hex.EncodeToString(elliptic.Marshal(curve, x, y))), nil
 }
 func weTypeShared(private []byte, public string) ([]byte, error) {
@@ -60,10 +62,12 @@ func weTypeShared(private []byte, public string) ([]byte, error) {
 		return nil, domain.ErrInvalid
 	}
 	curve := curve128()
+	//lint:ignore SA1019 WeType requires secp128r1, which crypto/ecdh does not support.
 	x, y := elliptic.Unmarshal(curve, b)
 	if x == nil {
 		return nil, domain.ErrInvalid
 	}
+	//lint:ignore SA1019 WeType requires secp128r1, which crypto/ecdh does not support.
 	sx, _ := curve.ScalarMult(x, y, private)
 	if sx == nil {
 		return nil, domain.ErrInvalid

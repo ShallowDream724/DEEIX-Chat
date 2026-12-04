@@ -106,7 +106,7 @@ func TestTTSCacheSeparatesConnectionsWithoutResubmittingRequestIDs(t *testing.T)
 	current := first
 	b := &billing{}
 	cfg := func() app.Config { return app.Config{CapabilitySigningKey: "test-installation-key"} }
-	s := app.NewService(cfg, map[string]domain.Provider{"deepseek": &infra.DynamicProvider{Resolve: func() domain.Provider { return current }}}, b, b, store)
+	s := app.NewService(t.Context(), cfg, map[string]domain.Provider{"deepseek": &infra.DynamicProvider{Resolve: func() domain.Provider { return current }}}, b, b, store)
 	defer s.Close()
 	version := s.Capabilities().TTS[0].ConfigurationVersion
 	if version == "" || version == first.identity {

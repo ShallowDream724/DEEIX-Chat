@@ -47,7 +47,7 @@ func TestFishVoiceSelectionPlaybackAndReuse(t *testing.T) {
 	p := &infra.DynamicProvider{ResolveSnapshot: func() (domain.Provider, bool, bool) {
 		return infra.NewFishAudio(infra.ProviderConfig{BaseURL: upstream.URL, APIKey: "test-only"}, upstream.Client()), false, true
 	}}
-	service := app.NewService(func() app.Config {
+	service := app.NewService(t.Context(), func() app.Config {
 		return app.Config{SelectedTTSProvider: "fish-audio", CapabilitySigningKey: "test-installation"}
 	}, map[string]domain.Provider{"fish-audio": p}, testBilling{}, testBilling{}, store)
 	defer service.Close()

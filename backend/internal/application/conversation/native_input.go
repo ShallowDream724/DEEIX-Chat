@@ -318,12 +318,6 @@ func isImageOriginal(att AttachmentInput) bool {
 	return strings.EqualFold(att.Kind, "image") || strings.EqualFold(att.FileCategory, fileCategoryImage) || strings.HasPrefix(nativeInputMIME(att), "image/")
 }
 
-// selectNativeInputs 仅在所有原生文件均可放入预算时返回可读文件。
-func selectNativeInputs(attachments []AttachmentInput, policy nativeInputPolicy) []AttachmentInput {
-	selected, _ := selectNativeInputsWithRejections(attachments, policy)
-	return selected
-}
-
 func selectNativeInputsWithRejections(attachments []AttachmentInput, policy nativeInputPolicy) ([]AttachmentInput, map[string]error) {
 	budget := policy.budget()
 	selected := make([]AttachmentInput, 0, maxNativeInputCount)
@@ -709,12 +703,6 @@ type attachmentRouteTrace struct {
 	summary  string
 	markdown string
 	payload  *tracePayload
-}
-
-func (t *attachmentRouteTrace) resolve(ctx context.Context, s *Service, route *channel.ResolvedRoute, attachments []AttachmentInput, cache *nativeInputCache, configuration ...config.Config) {
-	native := s.resolveNativeInputs(ctx, route, attachments, cache, configuration...)
-	items := routeAttachmentTraceItems(t.items, native, t.skipImages)
-	t.summary, t.markdown, t.payload = buildAttachmentProcessTrace(t.fileMode, items)
 }
 
 func (t *attachmentRouteTrace) visible() bool {

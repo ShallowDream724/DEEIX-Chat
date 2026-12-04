@@ -35,7 +35,7 @@ func TestSameUserRecordingsHaveIndependentProviderAndBillingIDs(t *testing.T) {
 	}
 	p := &recordingIDProvider{ids: make(chan string, 2)}
 	b := &billing{}
-	s := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "doubao-ime", MaxConcurrentPerUser: 2} }, map[string]domain.Provider{"doubao-ime": p}, b, b, store)
+	s := app.NewService(t.Context(), func() app.Config { return app.Config{SelectedInputProvider: "doubao-ime", MaxConcurrentPerUser: 2} }, map[string]domain.Provider{"doubao-ime": p}, b, b, store)
 	defer s.Close()
 	in := app.SessionInput{Provider: "doubao-ime", Format: "opus", SampleRate: 16000, DraftID: "same-user-same-draft"}
 	first, err := s.CreateSession(t.Context(), 1, in)

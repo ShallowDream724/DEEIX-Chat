@@ -61,7 +61,7 @@ func TestNormalizeMediaImageEditInputConvertsCMYKJPEGToPNG(t *testing.T) {
 		t.Fatalf("encode source jpeg: %v", err)
 	}
 
-	got, mimeType, err := normalizeMediaImageEditInput(input.Bytes(), "image/jpeg")
+	got, mimeType, err := normalizeMediaImageEditInput(t.Context(), input.Bytes(), "image/jpeg", 0)
 	if err != nil {
 		t.Fatalf("normalize image edit input: %v", err)
 	}

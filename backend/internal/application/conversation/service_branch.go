@@ -9,11 +9,8 @@ import (
 	model "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/conversation"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/pkg/textutil"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/pkg/traceid"
-	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/tokenestimate"
 	"go.uber.org/zap"
 )
-
-const estimatedConversationImageTokens int64 = 1024
 
 const (
 	defaultBranchPreviewDepth = 2000
@@ -326,34 +323,6 @@ func filterDefaultBranchContextMessages(messages []model.Message, currentMessage
 		}
 	}
 	return filtered
-}
-
-func conversationImageTokenReserveByMessage(messages []model.Message) map[int]int64 {
-	reserve := make(map[int]int64)
-	for messageIndex := len(messages) - 1; messageIndex >= 0; messageIndex-- {
-		message := messages[messageIndex]
-		if !strings.EqualFold(strings.TrimSpace(message.Role), "user") {
-			continue
-		}
-		refs := parseAttachmentSnapshotRefs(message.Attachments)
-		for attachmentIndex := len(refs) - 1; attachmentIndex >= 0; attachmentIndex-- {
-			ref := refs[attachmentIndex]
-			mimeType := textutil.FirstNonEmpty(ref.DetectedMIME, ref.MimeType)
-			if normalizeAttachmentKind(ref.Kind, mimeType) != "image" {
-				continue
-			}
-			reserve[messageIndex] += estimatedConversationImageTokens
-		}
-	}
-	return reserve
-}
-
-func estimateDomainMessageTokens(message model.Message, includeReasoningContent bool) int64 {
-	tokens := tokenestimate.Estimate(message.Content)
-	if includeReasoningContent && message.Role == "assistant" {
-		tokens += tokenestimate.Estimate(message.ReasoningContent)
-	}
-	return tokens
 }
 
 func buildRAGQuery(contextMessages []model.Message, currentContent string, historyTurns int) string {

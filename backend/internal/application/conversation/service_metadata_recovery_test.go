@@ -155,11 +155,12 @@ func TestConversationMetadataRecoveryHasFiniteAttempts(t *testing.T) {
 
 func TestConversationMetadataRecoveryContextsAreIndependent(t *testing.T) {
 	s, r, g := newMetadataRecoveryService()
-	parent, cancel := context.WithCancel(context.WithValue(context.Background(), "metadata-test", "retained"))
+	type metadataContextKey struct{}
+	parent, cancel := context.WithCancel(context.WithValue(t.Context(), metadataContextKey{}, "retained"))
 	cancel()
 	var titleCtx context.Context
 	g.generate = func(ctx context.Context, field string, _ int) (*llm.GenerateOutput, error) {
-		if ctx.Err() != nil || ctx.Value("metadata-test") != "retained" {
+		if ctx.Err() != nil || ctx.Value(metadataContextKey{}) != "retained" {
 			t.Fatalf("lost detached context: %v", ctx.Err())
 		}
 		if field == "title" {

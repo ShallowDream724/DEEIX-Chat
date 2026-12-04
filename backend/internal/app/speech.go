@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -15,7 +16,7 @@ import (
 	speechhttp "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/transport/http/speech"
 )
 
-func newSpeechModule(runtime *config.Runtime, billingService *billing.Service) (*appspeech.Service, *speechhttp.Module, *http.Client, error) {
+func newSpeechModule(ctx context.Context, runtime *config.Runtime, billingService *billing.Service) (*appspeech.Service, *speechhttp.Module, *http.Client, error) {
 	initial := runtime.Snapshot()
 	store, err := infraspeech.NewFileStore(filepath.Join(initial.StorageRootDir, "speech"), initial.Speech.CacheMaxBytes, time.Duration(initial.Speech.CacheTTLHours)*time.Hour)
 	if err != nil {
@@ -68,7 +69,7 @@ func newSpeechModule(runtime *config.Runtime, billingService *billing.Service) (
 		}},
 	}
 	accounting := speechBillingAdapter{billing: billingService, runtime: runtime}
-	service := appspeech.NewService(func() appspeech.Config {
+	service := appspeech.NewService(ctx, func() appspeech.Config {
 		current := runtime.Snapshot()
 		cfg := current.Speech
 		store.Configure(cfg.CacheMaxBytes, time.Duration(cfg.CacheTTLHours)*time.Hour)

@@ -6,11 +6,11 @@ import (
 )
 
 func TestChat01DefaultsAndExplicitOverrides(t *testing.T) {
-	if got := ResolveChat01ModelCaps(`{}`); got.ContextWindow != 70_000 {
-		t.Fatalf("default window = %d", got.ContextWindow)
+	if got := ResolveDisplayContextWindow(`{}`, Chat01DefaultContextWindow); got != 70_000 {
+		t.Fatalf("default window = %d", got)
 	}
-	if got := ResolveChat01ModelCaps(`{"contextWindow":90000,"maxOutputTokens":16000}`); got.ContextWindow != 90_000 || got.MaxOutputTokens != 16_000 {
-		t.Fatalf("explicit caps = %+v", got)
+	if got := ResolveDisplayContextWindow(`{"contextWindow":90000}`, Chat01DefaultContextWindow); got != 90_000 {
+		t.Fatalf("overridden window = %d", got)
 	}
 	if err := ValidateModelCapsOverrides(Chat01DefaultCapabilitiesJSON); err != nil {
 		t.Fatal(err)

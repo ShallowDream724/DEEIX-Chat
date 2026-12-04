@@ -30,5 +30,4 @@ var (
 	errSharedFileNotFound                      = apperr.New("shared_file.not_found", "shared file not found")
 	errStorageQuotaExceeded                    = apperr.New("quota.exceeded", "storage quota exceeded")
 	errTemporaryChatContextTooLarge            = apperr.New("temporary_chat.context_too_large", "temporary chat context is too large")
-	errTooManyFilesInOneMessage                = apperr.New("message.too_many_files", "too many files in one message")
 )

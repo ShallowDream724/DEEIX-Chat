@@ -12,8 +12,3 @@ const Chat01DefaultCapabilitiesJSON = `{"contextWindow":70000,"inputModalities":
 func Chat01InputModalities() []string {
 	return []string{InputModalityText, InputModalityImage, InputModalityAttachment}
 }
-
-// ResolveChat01ModelCaps 只使用显式覆盖和 Chat01 默认，不从模型名称猜测上游能力。
-func ResolveChat01ModelCaps(capabilitiesJSON string) ResolvedModelCaps {
-	return ResolveModelCapsFromCapabilitiesWithFallback("", capabilitiesJSON, Chat01DefaultContextWindow)
-}

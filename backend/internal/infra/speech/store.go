@@ -249,6 +249,9 @@ func (s *FileStore) Put(ctx context.Context, r domain.Record) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.closed {
 		return domain.ErrUnavailable
 	}
@@ -486,6 +489,9 @@ func (s *FileStore) OpenAudio(ctx context.Context, id string) (io.ReadCloser, er
 func (s *FileStore) DeleteAudio(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.closed {
 		return domain.ErrUnavailable
 	}

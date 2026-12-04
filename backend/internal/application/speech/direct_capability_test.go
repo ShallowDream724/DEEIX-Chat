@@ -37,7 +37,7 @@ func (stubBilling) Record(context.Context, domain.Usage) error { return nil }
 
 func capabilities(t *testing.T, cfg app.Config, providers map[string]domain.Provider) app.Capabilities {
 	t.Helper()
-	s := app.NewService(func() app.Config { return cfg }, providers, stubBilling{}, stubBilling{}, nil)
+	s := app.NewService(t.Context(), func() app.Config { return cfg }, providers, stubBilling{}, stubBilling{}, nil)
 	return s.Capabilities()
 }
 
@@ -73,7 +73,7 @@ func TestRelayAdmissionUsesCurrentAndroidBillingPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := app.NewService(func() app.Config { return cfg }, map[string]domain.Provider{provider: &directProvider{id: provider}}, stubBilling{}, stubBilling{}, store)
+		s := app.NewService(t.Context(), func() app.Config { return cfg }, map[string]domain.Provider{provider: &directProvider{id: provider}}, stubBilling{}, stubBilling{}, store)
 		t.Cleanup(func() { _ = s.Close() })
 		in := app.SessionInput{Provider: provider, Format: "opus", DraftID: "draft", ClientPlatform: "android"}
 		if _, err := s.CreateSession(t.Context(), 1, in); err != nil {

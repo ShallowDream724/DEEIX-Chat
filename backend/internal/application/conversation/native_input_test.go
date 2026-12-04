@@ -50,6 +50,11 @@ func nativePDF(fileID string, size int64, pages int, current bool) AttachmentInp
 	}
 }
 
+func selectNativeInputs(attachments []AttachmentInput, policy nativeInputPolicy) []AttachmentInput {
+	selected, _ := selectNativeInputsWithRejections(attachments, policy)
+	return selected
+}
+
 func TestSelectNativeDocumentsDoesNotDropOlderFiles(t *testing.T) {
 	retrieval := nativePDF("retrieval", 1024, 2, false)
 	retrieval.ContextMode = fileContextModeRAG
@@ -156,10 +161,12 @@ func TestAttachmentRouteTraceShowsNativeAndUnsupportedFiles(t *testing.T) {
 	photo := AttachmentInput{FileID: "photo", FileName: "photo.png", Kind: "image", MimeType: "image/png", ContextMode: fileContextModeDirectImage, Current: true, MessageRole: "user"}
 	files := []AttachmentInput{report, missing, photo}
 	cache := newNativeInputCache()
+	pdfPrompt := []llm.Message{{Parts: []llm.ContentPart{{SourceFileIDs: []string{"report", "missing"}}}}}
+	relayPrompt := []llm.Message{{Parts: []llm.ContentPart{{SourceFileIDs: []string{"report", "missing", "photo"}}}}}
 
 	pdfRoute := &channel.ResolvedRoute{Protocol: llm.AdapterAnthropicMessages, CatalogInputModalities: []string{"text", "pdf"}}
 	trace := attachmentRouteTrace{fileMode: "auto", items: files}
-	trace.resolve(t.Context(), service, pdfRoute, files, cache)
+	trace.resolveFinal(t.Context(), service, pdfRoute, files, cache, pdfPrompt, config.Config{})
 
 	groups := trace.payload.FileGroupRefs
 	if len(groups.Native) != 1 || groups.Native[0].FileID != "report" {
@@ -178,12 +185,12 @@ func TestAttachmentRouteTraceShowsNativeAndUnsupportedFiles(t *testing.T) {
 	// 故障转移到另一条路由：重新判断，但已读取（或读取失败）的文件不再访问存储。
 	opens := provider.opens
 	relay := &channel.ResolvedRoute{Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: []string{"text", "image", "pdf"}}
-	trace.resolve(t.Context(), service, relay, files, cache)
+	trace.resolveFinal(t.Context(), service, relay, files, cache, relayPrompt, config.Config{})
 	groups = trace.payload.FileGroupRefs
 	if len(groups.Native) != 0 || len(groups.DirectImages) != 1 || len(groups.Adaptive) != 2 {
 		t.Fatalf("relay route must show extracted text and direct images, got %#v", groups)
 	}
-	trace.resolve(t.Context(), service, pdfRoute, files, cache)
+	trace.resolveFinal(t.Context(), service, pdfRoute, files, cache, pdfPrompt, config.Config{})
 	if provider.opens != opens {
 		t.Fatalf("cached native documents must not be read again, opens %d -> %d", opens, provider.opens)
 	}

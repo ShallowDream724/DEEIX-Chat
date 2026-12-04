@@ -213,8 +213,9 @@ func TestConversationImageDimensionZeroAndCacheParameterIsolation(t *testing.T) 
 	if err != nil || !parts[0].Dynamic {
 		t.Fatalf("retrieved images must remain dynamic: %v, %#v", err, parts)
 	}
-	processor, err := prepareImageAttachmentForProcessor(t.Context(), store, attachment, 0)
-	if err != nil || !bytes.Equal(processor.data, encoded.Bytes()) {
+	var processorStore storageport.Store
+	processor, err := service.prepareConversationImage(t.Context(), &processorStore, service.conversationImageCache(cfg), attachment, 0, inputlimits.Limits{})
+	if err != nil || !bytes.Equal(processor.Data, encoded.Bytes()) {
 		t.Fatalf("MCP dimension zero must preserve original bytes: %v", err)
 	}
 }

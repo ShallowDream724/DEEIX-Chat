@@ -552,7 +552,13 @@ func NewAppWithOptions(opts Options) (*App, error) {
 	knowledgeBaseHandler := knowledgebasehttp.NewHandler(knowledgeBaseService, runtimeCfg)
 	knowledgeBaseModule := knowledgebasehttp.NewModule(knowledgeBaseHandler)
 
-	speechService, speechModule, speechHTTPClient, err := newSpeechModule(runtimeCfg, billingService)
+	backgroundCtx, backgroundCancel := context.WithCancel(context.Background())
+	defer func() {
+		if !keepTracing {
+			backgroundCancel()
+		}
+	}()
+	speechService, speechModule, speechHTTPClient, err := newSpeechModule(backgroundCtx, runtimeCfg, billingService)
 	if err != nil {
 		return nil, fmt.Errorf("initialize speech: %w", err)
 	}
@@ -604,7 +610,6 @@ func NewAppWithOptions(opts Options) (*App, error) {
 		return nil, err
 	}
 
-	backgroundCtx, backgroundCancel := context.WithCancel(context.Background())
 	attachmentDeliveryService.StartBackgroundWorkers(backgroundCtx)
 	if _, reconcileErr := embeddingService.ReconcileIndex(backgroundCtx); reconcileErr != nil {
 		log.Warn("embedding index reconciliation failed", zap.Error(reconcileErr))

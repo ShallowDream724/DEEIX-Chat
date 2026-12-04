@@ -12,7 +12,6 @@ import (
 	appstorage "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/objectstorage"
 	domainconversation "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/conversation"
 	domainmcp "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/mcp"
-	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/objectstorage"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/inputlimits"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/toolresult"
 )
@@ -210,30 +209,6 @@ func (s *Service) processImageAttachments(
 type preparedImageAttachment struct {
 	data     []byte
 	mimeType string
-}
-
-func prepareImageAttachmentForProcessor(
-	ctx context.Context,
-	store objectstorage.Store,
-	attachment AttachmentInput,
-	maxDimension int,
-) (preparedImageAttachment, error) {
-	storagePath := strings.TrimSpace(attachment.StoragePath)
-	if storagePath == "" {
-		return preparedImageAttachment{}, fmt.Errorf("%w: image storage path is empty", ErrInvalidFileReference)
-	}
-	// MCP tools are independent from LLM routes. The upload policy bounds the
-	// source; the processor's configurable aggregate input budget is checked above.
-	data, err := readConversationImageSource(ctx, store, attachment)
-	if err != nil {
-		return preparedImageAttachment{}, err
-	}
-	mimeType := resolveImageMimeType(textutil.FirstNonEmpty(attachment.DetectedMIME, attachment.MimeType))
-	prepared, err := prepareImageData(ctx, data, mimeType, maxDimension, attachment.UserID)
-	if err != nil {
-		return preparedImageAttachment{}, err
-	}
-	return preparedImageAttachment{data: prepared.data, mimeType: prepared.mimeType}, nil
 }
 
 func currentImageAttachments(attachments []AttachmentInput) []AttachmentInput {

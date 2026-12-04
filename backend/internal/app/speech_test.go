@@ -32,7 +32,7 @@ func TestSpeechModuleAppliesSitePlaybackDefaults(t *testing.T) {
 		},
 	}
 	runtime := config.NewRuntime(cfg)
-	service, _, _, err := newSpeechModule(runtime, nil)
+	service, _, _, err := newSpeechModule(t.Context(), runtime, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

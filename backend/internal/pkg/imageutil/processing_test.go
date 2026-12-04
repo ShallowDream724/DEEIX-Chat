@@ -65,7 +65,7 @@ func TestPreparePreservesAlphaAndRejectsAnimation(t *testing.T) {
 	if err := gif.Encode(&one, frame, nil); err != nil {
 		t.Fatal(err)
 	}
-	got, mime, err = Prepare(t.Context(), one.Bytes(), "image/gif", ProcessingPolicy{}, 1)
+	_, mime, err = Prepare(t.Context(), one.Bytes(), "image/gif", ProcessingPolicy{}, 1)
 	if err != nil || mime != "image/png" {
 		t.Fatalf("static GIF should normalize as alpha-safe PNG: %s %v", mime, err)
 	}

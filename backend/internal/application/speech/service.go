@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	domain "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/speech"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/background"
 	"github.com/google/uuid"
 )
 
@@ -151,8 +152,8 @@ type Capabilities struct {
 	MaxRecordingDurationMS int64
 }
 
-func NewService(cfg func() Config, providers map[string]domain.Provider, policy domain.Authorizer, meter domain.Meter, store domain.Store) *Service {
-	ctx, cancel := context.WithCancel(context.Background())
+func NewService(lifecycleCtx context.Context, cfg func() Config, providers map[string]domain.Provider, policy domain.Authorizer, meter domain.Meter, store domain.Store) *Service {
+	ctx, cancel := context.WithCancel(lifecycleCtx)
 	return &Service{cfg: cfg, providers: providers, policy: policy, meter: meter, store: store, active: map[uint]int{}, sessions: map[string]*session{}, asrClaims: map[string]struct{}{}, jobs: map[string]*job{}, ctx: ctx, cancel: cancel}
 }
 func (s *Service) Close() error {
@@ -163,7 +164,6 @@ func (s *Service) Close() error {
 		s.synthMu.Lock()
 		s.mu.Lock()
 		s.closed = true
-		s.cancel()
 		pending := map[string]*session{}
 		for id, v := range s.sessions {
 			if !v.claimed {
@@ -177,8 +177,8 @@ func (s *Service) Close() error {
 		s.mu.Unlock()
 		s.synthMu.Unlock()
 		for id, v := range pending {
+			_ = s.recordUsage(v.ctx, domain.Usage{Access: domain.Access{UserID: v.user, OperationID: id, Operation: "asr", Provider: v.input.Provider}, Ticket: v.ticket, Status: "cancelled"})
 			v.release()
-			_ = s.meter.Record(context.Background(), domain.Usage{Access: domain.Access{UserID: v.user, OperationID: id, Operation: "asr", Provider: v.input.Provider}, Ticket: v.ticket, Status: "cancelled"})
 		}
 		s.wg.Wait()
 		if closer, ok := s.store.(io.Closer); ok {
@@ -187,6 +187,28 @@ func (s *Service) Close() error {
 	})
 	return s.closeErr
 }
+
+// Give each settlement and storage operation its own window after cancellation.
+const speechFinalizationTimeout = 5 * time.Second
+
+func (s *Service) recordUsage(ctx context.Context, usage domain.Usage) error {
+	ctx, cancel := background.WithTimeout(ctx, speechFinalizationTimeout)
+	defer cancel()
+	return s.meter.Record(ctx, usage)
+}
+
+func (s *Service) persistFinalRecord(ctx context.Context, record domain.Record) {
+	ctx, cancel := background.WithTimeout(ctx, speechFinalizationTimeout)
+	defer cancel()
+	_ = s.store.Put(ctx, record)
+}
+
+func (s *Service) discardAudio(ctx context.Context, id string) {
+	ctx, cancel := background.WithTimeout(ctx, speechFinalizationTimeout)
+	defer cancel()
+	_ = s.store.DeleteAudio(ctx, id)
+}
+
 func (s *Service) config() Config {
 	c := Config{}
 	if s.cfg != nil {
@@ -409,7 +431,7 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		s.mu.Unlock()
 		defer release()
 		sessionCancel()
-		_ = s.meter.Record(context.Background(), domain.Usage{Access: domain.Access{UserID: user, OperationID: id, Operation: "asr", Provider: in.Provider}, Ticket: ticket, Status: "cancelled"})
+		_ = s.recordUsage(ctx, domain.Usage{Access: domain.Access{UserID: user, OperationID: id, Operation: "asr", Provider: in.Provider}, Ticket: ticket, Status: "cancelled"})
 		return Session{}, domain.ErrUnavailable
 	}
 	expiresAt := time.Now().Add(lifetime)
@@ -427,7 +449,7 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		if v != nil {
 			v.cancel()
 			defer v.release()
-			_ = s.meter.Record(context.Background(), domain.Usage{Access: domain.Access{UserID: user, OperationID: id, Operation: "asr", Provider: in.Provider}, Ticket: v.ticket, Status: "cancelled"})
+			_ = s.recordUsage(v.ctx, domain.Usage{Access: domain.Access{UserID: user, OperationID: id, Operation: "asr", Provider: in.Provider}, Ticket: v.ticket, Status: "cancelled"})
 		}
 	})
 	s.mu.Lock()
@@ -464,7 +486,7 @@ func (s *Service) CancelSession(ctx context.Context, user uint, id string) error
 	s.mu.Unlock()
 	v.cancel()
 	defer v.release()
-	return s.meter.Record(ctx, domain.Usage{Access: domain.Access{UserID: user, OperationID: id, Operation: "asr", Provider: v.input.Provider, Units: v.maxDurationMS}, Ticket: v.ticket, Status: "cancelled"})
+	return s.recordUsage(ctx, domain.Usage{Access: domain.Access{UserID: user, OperationID: id, Operation: "asr", Provider: v.input.Provider, Units: v.maxDurationMS}, Ticket: v.ticket, Status: "cancelled"})
 }
 func (s *Service) SessionUser(id, ticket string) (uint, error) {
 	s.mu.Lock()
@@ -629,7 +651,7 @@ func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-cha
 	if err != nil {
 		status = "uncertain"
 	}
-	meterErr := s.meter.Record(context.Background(), domain.Usage{Access: domain.Access{UserID: user, OperationID: id, Operation: "asr", Provider: v.input.Provider, Units: max}, Ticket: v.ticket, ActualUnits: actual, Status: status})
+	meterErr := s.recordUsage(ctx, domain.Usage{Access: domain.Access{UserID: user, OperationID: id, Operation: "asr", Provider: v.input.Provider, Units: max}, Ticket: v.ticket, ActualUnits: actual, Status: status})
 	if err != nil {
 		return err
 	}
@@ -645,7 +667,7 @@ func (s *Service) transcribe(ctx context.Context, user uint, provider, requestID
 	accounted := false
 	defer func() {
 		if accepted != nil && !accounted {
-			_ = s.meter.Record(context.Background(), domain.Usage{Access: domain.Access{UserID: user, OperationID: sessionID, Operation: "asr", Provider: provider, Units: accepted.maxDurationMS}, Ticket: accepted.ticket, Status: "cancelled"})
+			_ = s.recordUsage(ctx, domain.Usage{Access: domain.Access{UserID: user, OperationID: sessionID, Operation: "asr", Provider: provider, Units: accepted.maxDurationMS}, Ticket: accepted.ticket, Status: "cancelled"})
 		}
 	}()
 	if s.store == nil {
@@ -667,7 +689,7 @@ func (s *Service) transcribe(ctx context.Context, user uint, provider, requestID
 		s.mu.Unlock()
 		accounted = true
 		if accepted != nil && existing.OperationID != sessionID {
-			_ = s.meter.Record(context.Background(), domain.Usage{Access: domain.Access{UserID: user, OperationID: sessionID, Operation: "asr", Provider: provider, Units: accepted.maxDurationMS}, Ticket: accepted.ticket, Status: "cancelled"})
+			_ = s.recordUsage(ctx, domain.Usage{Access: domain.Access{UserID: user, OperationID: sessionID, Operation: "asr", Provider: provider, Units: accepted.maxDurationMS}, Ticket: accepted.ticket, Status: "cancelled"})
 		}
 		if existing.UserID != user {
 			return domain.Transcript{}, domain.ErrForbidden
@@ -743,7 +765,7 @@ func (s *Service) transcribe(ctx context.Context, user uint, provider, requestID
 	s.mu.Unlock()
 	if err != nil {
 		accounted = true
-		_ = s.meter.Record(context.Background(), domain.Usage{Access: domain.Access{UserID: user, OperationID: operationID, Operation: "asr", Provider: provider, Units: audio.DurationMS}, Ticket: ticket, Status: "cancelled"})
+		_ = s.recordUsage(ctx, domain.Usage{Access: domain.Access{UserID: user, OperationID: operationID, Operation: "asr", Provider: provider, Units: audio.DurationMS}, Ticket: ticket, Status: "cancelled"})
 		return domain.Transcript{}, err
 	}
 	accounted = true
@@ -758,11 +780,11 @@ func (s *Service) transcribe(ctx context.Context, user uint, provider, requestID
 		r.UpstreamRequestID = result.UpstreamRequestID
 		r.Status = "complete"
 	}
-	meterErr := s.meter.Record(context.Background(), domain.Usage{Access: domain.Access{UserID: user, OperationID: operationID, Operation: "asr", Provider: provider, Units: audio.DurationMS}, Ticket: r.Ticket, ActualUnits: result.DurationMS, Status: r.Status, UpstreamRequestID: result.UpstreamRequestID})
+	meterErr := s.recordUsage(ctx, domain.Usage{Access: domain.Access{UserID: user, OperationID: operationID, Operation: "asr", Provider: provider, Units: audio.DurationMS}, Ticket: r.Ticket, ActualUnits: result.DurationMS, Status: r.Status, UpstreamRequestID: result.UpstreamRequestID})
 	if meterErr != nil {
 		r.Status = "uncertain"
 	}
-	_ = s.store.Put(context.Background(), r)
+	s.persistFinalRecord(ctx, r)
 	if err != nil {
 		return domain.Transcript{}, err
 	}
@@ -848,15 +870,15 @@ func (s *Service) Synthesize(ctx context.Context, user uint, in TTSInput) (TTSRe
 	}
 	r := domain.Record{ID: id, OperationID: id, Fingerprint: cacheKey, UserID: user, Provider: in.Provider, Operation: "tts", Status: "pending", Units: units, CreatedAt: time.Now(), Ticket: ticket}
 	if err = s.store.Put(ctx, r); err != nil {
+		_ = s.recordUsage(ctx, domain.Usage{Access: domain.Access{UserID: user, OperationID: id, Operation: "tts", Provider: in.Provider, Units: units}, Ticket: ticket, Status: "cancelled"})
 		release()
-		_ = s.meter.Record(context.Background(), domain.Usage{Access: domain.Access{UserID: user, OperationID: id, Operation: "tts", Provider: in.Provider, Units: units}, Ticket: ticket, Status: "cancelled"})
 		return TTSResult{}, err
 	}
 	for _, key := range []string{cacheKey, requestKey} {
 		if err = s.store.Put(ctx, domain.Record{ID: key, ReferenceID: id, CreatedAt: r.CreatedAt}); err != nil {
 			r.Status = "cancelled"
-			_ = s.store.Put(context.Background(), r)
-			_ = s.meter.Record(context.Background(), domain.Usage{Access: domain.Access{UserID: user, OperationID: id, Operation: "tts", Provider: in.Provider, Units: units}, Ticket: ticket, Status: "cancelled"})
+			s.persistFinalRecord(ctx, r)
+			_ = s.recordUsage(ctx, domain.Usage{Access: domain.Access{UserID: user, OperationID: id, Operation: "tts", Provider: in.Provider, Units: units}, Ticket: ticket, Status: "cancelled"})
 			release()
 			return TTSResult{}, err
 		}
@@ -970,8 +992,8 @@ func (s *Service) generate(r domain.Record, in domain.Synthesis, p domain.Provid
 	if storageErr != nil {
 		r.Status = "cancelled"
 		r.Error = "storage_unavailable"
-		_ = s.meter.Record(context.Background(), domain.Usage{Access: domain.Access{UserID: r.UserID, OperationID: r.ID, Operation: "tts", Provider: r.Provider, Units: r.Units}, Ticket: r.Ticket, Status: "cancelled"})
-		_ = s.store.Put(context.Background(), r)
+		_ = s.recordUsage(ctx, domain.Usage{Access: domain.Access{UserID: r.UserID, OperationID: r.ID, Operation: "tts", Provider: r.Provider, Units: r.Units}, Ticket: r.Ticket, Status: "cancelled"})
+		s.persistFinalRecord(ctx, r)
 		return
 	}
 	body, ct, err := p.Synthesize(ctx, in)
@@ -1053,14 +1075,14 @@ func (s *Service) generate(r domain.Record, in domain.Synthesis, p domain.Provid
 			r.Status = "cancelled"
 		}
 		r.Error = "synthesis_failed"
-		_ = s.store.DeleteAudio(context.Background(), r.ID)
+		s.discardAudio(ctx, r.ID)
 	}
-	if e := s.meter.Record(context.Background(), domain.Usage{Access: domain.Access{UserID: r.UserID, OperationID: r.ID, Operation: "tts", Provider: r.Provider, Units: r.Units}, Ticket: r.Ticket, ActualUnits: r.Units, Status: r.Status, UpstreamRequestID: r.UpstreamRequestID}); e != nil {
+	if e := s.recordUsage(ctx, domain.Usage{Access: domain.Access{UserID: r.UserID, OperationID: r.ID, Operation: "tts", Provider: r.Provider, Units: r.Units}, Ticket: r.Ticket, ActualUnits: r.Units, Status: r.Status, UpstreamRequestID: r.UpstreamRequestID}); e != nil {
 		r.Status = "uncertain"
 		r.Error = "settlement_failed"
-		_ = s.store.DeleteAudio(context.Background(), r.ID)
+		s.discardAudio(ctx, r.ID)
 	}
-	_ = s.store.Put(context.Background(), r)
+	s.persistFinalRecord(ctx, r)
 }
 func (s *Service) GetTTS(ctx context.Context, user uint, id string) (TTSResult, error) {
 	r, err := s.store.Get(ctx, id)

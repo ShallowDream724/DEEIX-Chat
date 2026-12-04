@@ -47,7 +47,7 @@ func TestConcurrentSpeechSocketsDeliverEachUsersOwnAudioAndFinal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			service := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: channel} },
+			service := app.NewService(t.Context(), func() app.Config { return app.Config{SelectedInputProvider: channel} },
 				map[string]domain.Provider{channel: markedStreamProvider{}}, testBilling{}, testBilling{}, store)
 			t.Cleanup(func() { _ = service.Close() })
 			router := gin.New()
