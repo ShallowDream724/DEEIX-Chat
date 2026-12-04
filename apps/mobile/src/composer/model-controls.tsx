@@ -231,9 +231,9 @@ export function ModelControls({
                 }}
                 style={({ pressed }) => [styles.pill, styles.toolPill, pillStyle, !showDraftTools && styles.compressiblePill,
                   dictation.disabled && styles.disabled, pressed && styles.pressed]}>
-                <Mic aria-hidden size={14} strokeWidth={1.8} color={palette.quiet} />
+                <Mic aria-hidden size={16} strokeWidth={1.8} color={palette.quiet} />
                 <Text numberOfLines={1} accessibilityLiveRegion={dictation.finishing ? "polite" : undefined}
-                  style={[styles.chipText, styles.dictationLabel, { color: palette.quiet }]}>
+                  style={[styles.toolLabel, styles.dictationLabel, { color: palette.quiet }]}>
                   {dictation.finishing ? "正在补全听写…" : "点击说话"}
                 </Text>
               </Pressable>
@@ -245,7 +245,7 @@ export function ModelControls({
               hitSlop={{ top: 6, bottom: 6 }} style={({ pressed }) => [styles.pill, styles.toolPill, pillStyle,
                 draftToolsDisabled && styles.disabled, pressed && styles.pressed]}>
               <PhotoQuestionIcon color={palette.quiet} />
-              <Text numberOfLines={1} style={[styles.chipText, { color: palette.quiet }]}>拍照答疑</Text>
+              <Text numberOfLines={1} style={[styles.toolLabel, { color: palette.quiet }]}>拍照答疑</Text>
             </Pressable>
           ) : null}
           {pinned.map((parameter) => {
@@ -257,9 +257,10 @@ export function ModelControls({
                 collapsable={false} accessibilityLabel={parameter.label}
                 accessibilityRole={state ? "switch" : "button"} accessibilityState={state}
                 disabled={parameter.control?.locked} onPress={() => { anchorRef.current = pinButtons.current.get(parameter.id) ?? modelButton.current; operate(parameter); }}
-                style={({ pressed }) => [styles.pill, pillStyle, active && { backgroundColor: palette.activeFill }, pressed && styles.pressed]}>
+                hitSlop={{ top: 6, bottom: 6 }}
+                style={({ pressed }) => [styles.pill, styles.toolPill, pillStyle, active && { backgroundColor: palette.activeFill }, pressed && styles.pressed]}>
                 <ControlIcon name={parameter.icon} color={tint} />
-                <Text numberOfLines={1} style={[styles.pinText, { color: tint }, !showDraftTools && { maxWidth: Math.min(width * 0.6, 208) }]}>{parameter.label}</Text>
+                <Text numberOfLines={1} style={[styles.toolLabel, { color: tint }, !showDraftTools && { maxWidth: Math.min(width * 0.6, 208) }]}>{parameter.label}</Text>
               </Pressable>
             );
           })}
@@ -463,7 +464,7 @@ const styles = StyleSheet.create({
   dictationLabel: { flexShrink: 1 },
   modelLabel: { flexShrink: 1, minWidth: 0, justifyContent: "center" },
   chipText: { fontWeight: "600", fontSize: 12, includeFontPadding: false, textAlignVertical: "center" },
-  pinText: { fontWeight: "500", fontSize: 13, includeFontPadding: false, textAlignVertical: "center" },
+  toolLabel: { fontWeight: "500", fontSize: 13, includeFontPadding: false, textAlignVertical: "center" },
   measure: { opacity: 0, position: "absolute", left: 0, top: 0, width: 5000, height: 1 },
   disabled: { opacity: 0.46 },
   pressed: { opacity: 0.72 },

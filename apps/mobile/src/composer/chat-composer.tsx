@@ -858,6 +858,11 @@ export function ChatComposer({
   const showVoiceHold = voice.status === "recording" && voiceHeld;
   const showHoldPreview = speech.mode === "hold" && (showVoiceHold || voice.status === "transcribing");
   const ExpandIcon = expanded ? Minimize2 : Maximize2;
+  const expandButton = showExpand && <Pressable accessibilityRole="button" accessibilityLabel={expanded ? "收起输入框" : "展开输入框"}
+    accessibilityState={{ expanded }} onPress={() => { closeCommands(); setModelPanel(null); setAttachmentTray(false); onExpandedChange?.(!expanded); }}
+    style={({ pressed }) => [styles.expandButton, expanded && styles.collapseButton, pressed && styles.pressed]}>
+    <ExpandIcon size={expanded ? 20 : 17} strokeWidth={1.9} color={palette.quiet} />
+  </Pressable>;
   let inputAction: ReactNode;
   if (busy && onStop) {
     inputAction = <ComposerIcon label="停止生成" onPress={onStop} primary={palette}><Square size={14} fill={palette.inverse} color={palette.inverse} /></ComposerIcon>;
@@ -896,6 +901,7 @@ export function ChatComposer({
         onPin={choosePin}
         onOptions={chooseOptions} />
       <View style={[styles.card, showVoiceHold && styles.cardBehindVoice, expanded && styles.expandedCard, { borderColor: voiceActive ? voiceTint : palette.edge, backgroundColor: palette.surface, shadowColor: palette.ink }]}>
+        {expanded && <View style={styles.expandedHeader}>{expandButton}</View>}
         {attachments.length || selectionChips.length ? (
           <ScrollView horizontal style={styles.chipScroll} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={styles.chips}>
             {attachments.map((attachment) => (
@@ -963,19 +969,16 @@ export function ChatComposer({
               color={voiceActive ? voice.status === "recording" ? "transparent" : voiceTint : voiceMode ? palette.ink : palette.muted}
               onTap={voiceMode ? undefined : focusInput} onPrepare={voice.prepare} onStart={() => speech.begin("hold")} onEnd={speech.finish} onActionChange={speech.setAction} />
           </ComposerKeyboardScope>
-          {draftTools ? <View style={styles.draftActions}>
+          {!expanded && (draftTools ? <View style={styles.draftActions}>
             <View style={styles.actionColumn}>
-              {showExpand && <Pressable accessibilityRole="button" accessibilityLabel={expanded ? "收起输入框" : "展开输入框"}
-                accessibilityState={{ expanded }} onPress={() => { closeCommands(); setModelPanel(null); setAttachmentTray(false); onExpandedChange?.(!expanded); }}
-                style={({ pressed }) => [styles.expandButton, pressed && styles.pressed]}>
-                <ExpandIcon size={17} strokeWidth={1.9} color={palette.quiet} />
-              </Pressable>}
+              {expandButton}
               {inputAction}
             </View>
-          </View> : inputAction}
+          </View> : inputAction)}
           {!draftTools && <ComposerAttachmentButton expanded={attachmentTray} disabled={disabled || submitting || voiceActive}
             color={palette.ink} onPress={toggleAttachments} />}
         </View>
+        {expanded && <View style={styles.expandedFooter}>{inputAction}</View>}
       </View>
       </View>
       {attachmentTray ? (
@@ -1031,7 +1034,7 @@ function TrayItem({ icon, label, palette, onPress }: { icon: ReactNode; label: s
 
 const styles = StyleSheet.create({
   wrap: { width: "100%", maxWidth: 720, alignSelf: "center", paddingHorizontal: 12, paddingBottom: 7, zIndex: 4 },
-  expandedWrap: { flex: 1, maxWidth: "100%", paddingHorizontal: 12, paddingTop: 8 },
+  expandedWrap: { flex: 1, maxWidth: "100%", paddingHorizontal: 12, borderTopLeftRadius: 18, borderTopRightRadius: 18, overflow: "hidden" },
   expandedBody: { flex: 1, minHeight: 0, flexDirection: "column-reverse" },
   card: { borderWidth: 1, borderRadius: 15, shadowOpacity: 0.08, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 2 },
   cardBehindVoice: { elevation: 0, shadowOpacity: 0 },
@@ -1039,7 +1042,10 @@ const styles = StyleSheet.create({
   inputRow: { flexDirection: "row", alignItems: "center", minHeight: 47, gap: inputRowGap, paddingHorizontal: 3 },
   draftRow: { paddingLeft: 11, paddingRight: 5 },
   multilineRow: { paddingVertical: 4 },
-  expandedRow: { flex: 1, minHeight: 0, paddingHorizontal: 3 },
+  expandedRow: { flex: 1, minHeight: 0, paddingLeft: 10, paddingRight: 10 },
+  expandedHeader: { minHeight: 52, paddingTop: 5, justifyContent: "flex-end", alignItems: "flex-end" },
+  expandedFooter: { alignItems: "flex-end" },
+  collapseButton: { height: 44 },
   draftActions: { width: 46, flexShrink: 0, alignSelf: "stretch" },
   actionColumn: { ...StyleSheet.absoluteFill, alignItems: "flex-end", justifyContent: "flex-end" },
   expandButton: { width: 44, height: 40, flexShrink: 1, marginBottom: "auto", alignItems: "center", justifyContent: "center" },

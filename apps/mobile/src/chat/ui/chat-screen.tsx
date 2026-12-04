@@ -547,7 +547,7 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
           onCurrentRemoved={leaveRemovedConversation} onDeleted={discardDeletedConversation} onWorkspace={openWorkspace} onLogout={() => leave(onLogout)} />
         <Animated.View pointerEvents={drawerVisible ? 'none' : 'auto'} accessibilityElementsHidden={drawerVisible}
           importantForAccessibility={drawerVisible ? 'no-hide-descendants' : 'auto'}
-          style={[styles.main, { paddingTop: insets.top }, !tablet && {
+          style={[styles.main, { paddingTop: insets.top }, expanded && { backgroundColor: colors.scrim }, !tablet && {
             paddingLeft: insets.left, paddingRight: insets.right, transform: [{ translateX: drawer.mainX }],
           }]}>
           {workspacePanel && <View style={[styles.root, { paddingBottom: insets.bottom }]}>
@@ -593,7 +593,8 @@ export function ChatScreen({ session, onWorkspace, onLogout, initialConversation
                 onCapture={() => setPopup({ kind: 'screenshot-preview', scope, messages: screenshotsToCapture })} />
             </View>}
             </View>
-            <ComposerAnchorRegion style={[styles.composer, expanded && styles.root, { backgroundColor: colors.background, paddingBottom: insets.bottom }, selectingScreenshots && styles.hiddenChat]}>
+            <ComposerAnchorRegion style={[styles.composer, { backgroundColor: colors.background, paddingBottom: insets.bottom },
+              expanded && [styles.expandedSheet, { backgroundColor: colors.surface }], selectingScreenshots && styles.hiddenChat]}>
               <StableComposer ref={composerRef} value={draft} onChangeText={changeDraft} onSend={send} disabled={runtime.loading || !draftsReady} busy={busy} onStop={runtime.stop}
                 modelId={runtime.selectedModel} models={runtime.models} onModelChange={runtime.setSelectedModel} params={options[modelOptionsKey] ?? noParams} onParamsChange={changeOptions}
                 origin={session.origin} fetcher={fetcher} temporary={temporary} session={session} sessionID={session.sessionID} conversationKey={scope} accountKey={`${session.origin}/${session.user.publicID}`}
@@ -709,6 +710,7 @@ const styles = StyleSheet.create({
   selectionShelf: { width: '100%', alignSelf: 'center', paddingHorizontal: 12, paddingTop: 6 },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center' }, loadEarlier: { alignItems: 'center', minHeight: 42, justifyContent: 'center' },
   composer: { alignSelf: 'stretch' },
+  expandedSheet: { flex: 1, borderTopLeftRadius: 18, borderTopRightRadius: 18, overflow: 'hidden' },
   error: { flexDirection: 'row', alignItems: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 8, marginHorizontal: 12, paddingLeft: 8, paddingVertical: 2 },
   errorBody: { flex: 1, gap: 3 },
   errorAction: { alignSelf: 'flex-start' },
