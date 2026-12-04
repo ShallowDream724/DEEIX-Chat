@@ -180,7 +180,7 @@ function announcementRank(type: string) {
 const styles = StyleSheet.create({
   email: { paddingHorizontal: 10, paddingVertical: 8, fontSize: 13 },
   status: { padding: 9, fontSize: 14 },
-  separator: { height: StyleSheet.hairlineWidth, marginHorizontal: 7, marginVertical: 4 },
+  separator: { height: 1, marginHorizontal: 7, marginVertical: 4 },
   unread: { width: 7, height: 7, borderRadius: 4, marginRight: 5 },
   sort: { flexDirection: 'row', gap: 4, padding: 4 },
   announcement: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 9, paddingTop: 10 },

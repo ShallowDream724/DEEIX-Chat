@@ -131,7 +131,7 @@ export function NativeProjects({ session, initialProjectID, initialCreate, onBac
               { label: t("在列表上移", "Move up"), icon: ArrowUp, disabled: offset <= 0, action: () => void reorder(current, -1) },
               { label: t("在列表下移", "Move down"), icon: ArrowDown, disabled: offset < 0 || offset >= activeIDs.length - 1, action: () => void reorder(current, 1) },
               { label: t("刷新项目", "Refresh project"), icon: RefreshCw, disabled: loading, action: () => void collection.refresh() },
-              { label: t("删除项目", "Delete project"), icon: Trash2, danger: true, action: () => setDeleting(true) },
+              { label: t("删除项目", "Delete project"), icon: Trash2, danger: true, separatorBefore: true, action: () => setDeleting(true) },
             ]} />
           </>} />
           {currentArchived && <ResourceText muted>{t("已归档", "Archived")}</ResourceText>}

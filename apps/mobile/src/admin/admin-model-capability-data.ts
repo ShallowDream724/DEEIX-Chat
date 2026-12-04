@@ -4,6 +4,14 @@ import type { AdminRow } from './admin-types';
 export const contextAliases = ['contextWindow', 'context_window', 'contextWindowTokens', 'context_window_tokens'] as const;
 export const outputAliases = ['maxOutputTokens', 'max_output_tokens'] as const;
 export const reasoningLevels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const reasoningLabels = {
+  none: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium',
+  high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra',
+} satisfies Record<typeof reasoningLevels[number], string>;
+
+export function adminReasoningLabel(value: string) {
+  return Object.hasOwn(reasoningLabels, value) ? reasoningLabels[value as keyof typeof reasoningLabels] : value;
+}
 export const reasoningFormats = ['openai', 'anthropic_effort', 'anthropic_budget', 'gemini_level', 'gemini_budget', 'qwen', 'toggle'] as const;
 
 export function parseModelCapabilities(value: string): AdminRow | null {

@@ -4,13 +4,13 @@ const levels = {
   auto: { label: "自动", strength: 0 },
   none: { label: "关闭", strength: 0 },
   off: { label: "关闭", strength: 0 },
-  minimal: { label: "最低", strength: 0.08 },
+  minimal: { label: "最小", strength: 0.08 },
   low: { label: "低", strength: 0.2 },
   medium: { label: "中", strength: 0.48 },
   high: { label: "高", strength: 0.72 },
   xhigh: { label: "极高", strength: 0.86 },
   max: { label: "Max", strength: 0.95 },
-  ultra: { label: "超高", strength: 1 },
+  ultra: { label: "Ultra", strength: 1 },
 } satisfies Record<PublicModelReasoningResponse["default"] | "auto" | "off", { label: string; strength: number }>;
 
 const ranks = new Map(Object.keys(levels).map((value, rank) => [value, rank]));
@@ -21,7 +21,7 @@ function knownLevel(value: string) {
 }
 
 export function effortLabel(value: string, configured?: string) {
-  return configured?.trim() || knownLevel(value)?.label || value;
+  return knownLevel(value)?.label || configured?.trim() || value;
 }
 
 /** The slider orders familiar levels without assigning a rank to provider-specific values. */

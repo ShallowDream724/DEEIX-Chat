@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
@@ -7,6 +8,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: `
       export { effortStrength, orderEffortOptions } from "./effort-levels";
+      export { adminReasoningLabel, reasoningLevels } from "../admin/admin-model-capability-data";
       export { controlValue, controlValueLabel, selectedControls } from "./composer-model";
       export { savedPayload, temporaryPayload } from "../chat/runtime/request";
     `,
@@ -17,7 +19,7 @@ const { outputFiles } = await build({
   platform: "node",
   write: false,
 });
-const { controlValue, controlValueLabel, effortStrength, orderEffortOptions, savedPayload, selectedControls, temporaryPayload } =
+const { adminReasoningLabel, controlValue, controlValueLabel, effortStrength, orderEffortOptions, reasoningLevels, savedPayload, selectedControls, temporaryPayload } =
   await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString("base64")}`);
 
 test("known levels only change visual order and keep their names and request values", () => {
@@ -39,7 +41,19 @@ test("known levels only change visual order and keep their names and request val
     assert.equal(savedPayload(input, "model", "run", { parent: "" }).controls.reasoning, value);
     assert.equal(temporaryPayload(input, "model", "session", "run", [], new Map()).payload.controls.reasoning, value);
   }
-  assert.equal(controlValueLabel({ ...control, options: [{ value: "max", label: "最大" }] }, "max"), "最大");
+});
+
+test("administrator level names match both Web locales while the native chat uses its own labels", async () => {
+  for (const locale of ["zh-CN", "en-US"]) {
+    const file = new URL(`../../../web/i18n/messages/${locale}/common.json`, import.meta.url);
+    const { reasoningEffort } = JSON.parse(await readFile(file, "utf8"));
+    assert.deepEqual(reasoningLevels.map(adminReasoningLabel), reasoningLevels.map(value => reasoningEffort.levels[value]));
+  }
+  const options = reasoningLevels.map(value => ({ value, label: adminReasoningLabel(value) }));
+  const control = { kind: "reasoning", options };
+  assert.deepEqual(reasoningLevels.map(value => controlValueLabel(control, value)),
+    ["关闭", "最小", "低", "中", "高", "极高", "Max", "Ultra"]);
+  assert.equal(controlValueLabel(control, "off"), "关闭");
 });
 
 test("High, XHigh and Max retain distinct strengths across models", () => {

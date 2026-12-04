@@ -436,7 +436,7 @@ const styles = StyleSheet.create({
   normalLabel: { fontSize: 13, includeFontPadding: false },
   overviewName: { fontWeight: "600" },
   modalities: { flexDirection: "row", gap: 3, alignItems: "center" },
-  rule: { height: StyleSheet.hairlineWidth, marginHorizontal: 2, marginVertical: 3 },
+  rule: { height: 1, marginHorizontal: 2, marginVertical: 3 },
   panelHeader: { minHeight: 34, flexDirection: "row", alignItems: "center" },
   headerButton: { minWidth: 32, minHeight: 34, alignItems: "center", justifyContent: "center" },
   hTitle: { flex: 1, fontWeight: "600", fontSize: 14, includeFontPadding: false },

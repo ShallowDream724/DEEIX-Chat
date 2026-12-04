@@ -2,6 +2,7 @@ import { randomUUID } from 'expo-crypto';
 import { Pin, PinOff, Plus, Trash2 } from 'lucide-react-native';
 import { StyleSheet, View } from 'react-native';
 import { useSettingsText } from '../settings/controls';
+import { useMobileTheme } from '../theme/mobile-theme';
 import {
   AdminConfigButton, AdminConfigField, AdminConfigHint, AdminConfigInput, AdminConfigList, AdminConfigSelect, AdminConfigSwitch,
 } from './AdminConfigLayout';
@@ -128,19 +129,21 @@ export function applyModelParameters(payload: AdminRow, rows: Parameter[]) {
 
 export function AdminModelParameters({ rows, onChange }: { rows: Parameter[]; onChange: (rows: Parameter[]) => void }) {
   const t = useSettingsText();
+  const { colors } = useMobileTheme();
   const typeOptions: readonly { value: ControlType; label: string }[] = [
     { value: 'text', label: t('文本', 'Text') }, { value: 'select', label: t('选项', 'Select') },
     { value: 'number', label: t('数字', 'Number') }, { value: 'boolean', label: t('开关', 'Switch') },
   ];
   return <AdminConfigList>
     <AdminConfigHint>{t('配置用户可见的模型参数；填写默认值时会同步作为该参数的请求默认值。', 'Configure user-visible model parameters. Entered default values are also used in requests.')}</AdminConfigHint>
-    {rows.map((row) => {
+    {rows.map((row, index) => {
       const update = (patch: Partial<Parameter>) => onChange(rows.map((item) => item.id === row.id ? { ...item, ...patch } : item));
       const textField = (field: 'path' | 'value' | 'label' | 'description' | 'options', label: string, placeholder?: string) =>
         <AdminConfigField label={label} stacked control={<AdminConfigInput label={label} value={row[field]} placeholder={placeholder}
           autoCapitalize="none" autoCorrect={false} onChangeText={(next) => update({ [field]: next })} />} />;
       const type = t('类型', 'Type');
-      return <AdminConfigList key={row.id} inset>
+      return <View key={row.id} style={index > 0 ? [styles.parameterGroup, { borderTopColor: colors.border }] : undefined}>
+        <AdminConfigList inset>
         {textField('path', t('参数', 'Parameter'), 'temperature')}
         {textField('value', t('默认值', 'Default value'), '0.7')}
         <AdminConfigField label={t('不可修改', 'Locked')} control={<AdminConfigSwitch label={t('不可修改', 'Locked')} value={row.locked}
@@ -158,7 +161,8 @@ export function AdminModelParameters({ rows, onChange }: { rows: Parameter[]; on
           <AdminConfigButton label={t('移除参数', 'Remove parameter')} icon={Trash2} iconOnly ghost
             onPress={() => onChange(rows.filter((item) => item.id !== row.id))} />
         </View>
-      </AdminConfigList>;
+        </AdminConfigList>
+      </View>;
     })}
     {!rows.length && <AdminConfigHint>{t('暂无参数', 'No parameters')}</AdminConfigHint>}
     <AdminConfigButton label={t('新增', 'Add')} icon={Plus} onPress={() => onChange([...rows, {
@@ -167,4 +171,7 @@ export function AdminModelParameters({ rows, onChange }: { rows: Parameter[]; on
   </AdminConfigList>;
 }
 
-const styles = StyleSheet.create({ actions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' } });
+const styles = StyleSheet.create({
+  parameterGroup: { borderTopWidth: 1, paddingTop: 12 },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+});

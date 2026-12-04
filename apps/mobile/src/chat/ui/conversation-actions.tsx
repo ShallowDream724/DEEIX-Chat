@@ -277,7 +277,7 @@ export function ConversationActions({ item, getAnchor, projects, actions, canSha
 }
 
 const styles = StyleSheet.create({
-  separator: { height: StyleSheet.hairlineWidth, marginHorizontal: 7, marginVertical: 4 },
+  separator: { height: 1, marginHorizontal: 7, marginVertical: 4 },
   progress: { paddingVertical: 7 },
   status: { marginHorizontal: 8, marginVertical: 7, fontSize: 14 },
   description: { fontSize: 12, marginTop: 3 },

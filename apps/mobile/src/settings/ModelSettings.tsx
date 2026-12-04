@@ -455,7 +455,7 @@ export function ModelSettings({ session }: { session: SessionHost }) {
               list.retry();
               toast.show(enabled ? text.toasts.disabled : text.toasts.enabled);
             }) },
-            { label: text.actions.delete, icon: Trash2, danger: true, action: () => confirmSetting(text.deleteDialog.title,
+            { label: text.actions.delete, icon: Trash2, danger: true, separatorBefore: true, action: () => confirmSetting(text.deleteDialog.title,
               text.deleteDialog.description.replace('{name}', name), labels, () => void action.run(async () => {
                 await settingRequest(session, path, 'DELETE');
                 list.retry();

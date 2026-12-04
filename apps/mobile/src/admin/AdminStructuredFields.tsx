@@ -19,7 +19,7 @@ import { AdminModelCapabilityPresets } from './AdminModelCapabilityPresets';
 import { AdminModelParameters, applyModelParameters, modelParameters, parametersValid } from './AdminModelParameters';
 import { RelationInput, adminRequest } from './AdminResourceForm';
 import {
-  automaticContextWindow, contextAliases, modelCapabilityProtocols, outputAliases, preferredReasoningDefault,
+  adminReasoningLabel, automaticContextWindow, contextAliases, modelCapabilityProtocols, outputAliases, preferredReasoningDefault,
   readLimit, reasoningFormats, reasoningLevels, reasoningLevelsForFormat, stringifyModelCapabilities,
 } from './admin-model-capability-data';
 import { asRows, fieldChoices, fieldLabel, isRow, parseChoices } from './admin-resource-data';
@@ -302,17 +302,17 @@ function CapabilitiesEditor({ session, value, onApply, resourceDraft }: EditorPr
           }}
           options={reasoningFormats.map((value) => ({ value, label: value.replace(/_/g, ' ') }))} />
         {(format === 'toggle' ? reasoningLevels.filter((level) => levels.includes(level)) : availableLevels).map((level) => <View key={level}>
-          <SettingSwitch label={level} value={levels.includes(level)} onChange={(enabled) => {
+          <SettingSwitch label={adminReasoningLabel(level)} value={levels.includes(level)} onChange={(enabled) => {
             const next = enabled ? [...levels, level] : levels.filter((entry) => entry !== level);
             const ordered = reasoningLevels.filter((entry) => next.includes(entry));
             setReasoning({ ...reasoning, levels: ordered, default: preferredReasoningDefault(ordered, reasoning.default) });
           }} disabled={format === 'toggle'} />
-          {hasBudget && level !== 'none' && levels.includes(level) && <SettingInput label={t(`${level} 的预算（Token）`, `${level} budget (tokens)`)}
+          {hasBudget && level !== 'none' && levels.includes(level) && <SettingInput label={t(`${adminReasoningLabel(level)} 的预算（Token）`, `${adminReasoningLabel(level)} budget (tokens)`)}
             value={String(budgets[level] ?? '')} keyboardType="number-pad"
             onChangeText={(value) => setReasoning({ ...reasoning, budgets: { ...budgets, [level]: value } })} />}
         </View>)}
         <SettingPicker label={t('默认推理等级', 'Default reasoning level')} value={String(reasoning.default ?? '')}
-          onChange={(value) => setReasoning({ ...reasoning, default: value })} options={levels.map((value) => ({ value, label: value }))} />
+          onChange={(value) => setReasoning({ ...reasoning, default: value })} options={levels.map((value) => ({ value, label: adminReasoningLabel(value) }))} />
       </>}
     </>}
     {tab === 'params' && <>

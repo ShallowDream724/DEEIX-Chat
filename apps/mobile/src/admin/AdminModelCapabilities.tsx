@@ -3,11 +3,11 @@ import { useRef, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type LayoutRectangle } from 'react-native';
 import type { SessionHost } from '../session/host';
 import { useSettingsText } from '../settings/controls';
-import { colorOpacity, SettingsButton, SettingsPopover } from '../settings/settings-layout';
+import { colorOpacity, MenuSeparator, SettingsButton, SettingsPopover } from '../settings/settings-layout';
 import { useMobileTheme } from '../theme/mobile-theme';
 import { AdminConfigButton, AdminConfigCheckbox, AdminConfigHint, AdminConfigInput } from './AdminConfigLayout';
 import {
-  automaticContextWindow, contextAliases, isContextWindow, modelCapabilityProtocols, outputAliases, parseModelCapabilities,
+  adminReasoningLabel, automaticContextWindow, contextAliases, isContextWindow, modelCapabilityProtocols, outputAliases, parseModelCapabilities,
   preferredReasoningDefault, readLimit, reasoningLevels, stringifyModelCapabilities,
 } from './admin-model-capability-data';
 import { isRow, parseChoices } from './admin-resource-data';
@@ -29,10 +29,6 @@ const imageProtocols = new Set([
   'openai_image_generations', 'openai_image_edits', 'google_image_generation', 'openrouter_images', 'xai_image', 'xai_image_edits',
 ]);
 const contextPresets = [64_000, 128_000, 256_000, 500_000, 1_000_000];
-const levelLabels: Record<typeof reasoningLevels[number], LocalLabel> = {
-  none: ['关闭', 'Off'], minimal: ['最小', 'Minimal'], low: ['低', 'Low'], medium: ['中', 'Medium'],
-  high: ['高', 'High'], xhigh: ['极高', 'Extra high'], max: ['Max', 'Max'], ultra: ['超高', 'Ultra'],
-};
 
 export type AdminModelCapabilitiesProps = {
   session: SessionHost; value: string; resourceDraft: AdminRow; resourceRow: AdminRow;
@@ -133,7 +129,7 @@ export function AdminModelCapabilitiesInline({
   const unknown = t('未识别', 'Unknown');
   const labelModalities = (values: Modality[]) => values.map((key) => t(...modalities[key].label)).join(', ');
   const modalitySummary = inputs.length ? [labelModalities(inputs), labelModalities(outputs)].filter(Boolean).join(' → ') : unknown;
-  const reasoningSummary = selectedLevels.length ? selectedLevels.map((level) => t(...levelLabels[level])).join(' · ')
+  const reasoningSummary = selectedLevels.length ? selectedLevels.map(adminReasoningLabel).join(' · ')
     : explicitReasoning ? t('配置无效', 'Invalid') : catalog.result?.matched ? t('不支持', 'Unsupported') : unknown;
   const contextSummary = formatNumber(context ?? autoContext);
   return <View style={styles.section}>
@@ -154,6 +150,7 @@ export function AdminModelCapabilitiesInline({
       </View> : <SummaryText>{unknown}</SummaryText>}>
       {(close) => <>
         <CapabilityOption label={modeLabel(false)} checked={!inputOverride} onPress={() => { update((next) => delete next.inputModalities); close(); }} />
+        <MenuSeparator />
         <MenuHeading>{t('自定义输入模态', 'Custom input modalities')}</MenuHeading>
         {(['text', ...inputChoices] as const).map((key) => <CapabilityOption key={key} label={t(...modalities[key].label)}
           checked={key === 'text' || inputs.includes(key)} disabled={key === 'text'} icon={<ModalityChip modality={key} />}
@@ -169,6 +166,7 @@ export function AdminModelCapabilitiesInline({
       summaryLabel={contextSummary} summary={<SummaryText>{contextSummary}</SummaryText>}>
       {(close) => <>
         <CapabilityOption label={modeLabel(false)} checked={context === undefined} onPress={() => { setContext(undefined); close(); }} />
+        <MenuSeparator />
         {contextPresets.map((preset) => <CapabilityOption key={preset} label={preset === 1_000_000 ? '1M' : `${preset / 1_000}K`}
           checked={context === preset} disabled={Boolean(output && preset <= output)} onPress={() => { setContext(preset); close(); }} />)}
         {customContext === undefined ?
@@ -189,16 +187,17 @@ export function AdminModelCapabilitiesInline({
       summaryLabel={reasoningSummary} summary={<SummaryText>{reasoningSummary}</SummaryText>}>
       {(close) => <>
         <CapabilityOption label={modeLabel(false)} checked={!explicitReasoning} onPress={() => { update((next) => delete next.reasoning); close(); }} />
+        <MenuSeparator />
         {template ? <>
           <MenuHeading>{t('自定义可用档位', 'Customize available levels')}</MenuHeading>
           {template.levels.map((level) => {
             const checked = availableLevels.includes(level);
-            return <CapabilityOption key={level} label={t(...levelLabels[level])} checked={checked}
+            return <CapabilityOption key={level} label={adminReasoningLabel(level)} checked={checked}
               disabled={template.format === 'toggle' || checked && availableLevels.length === 1}
               onPress={() => setReasoning(checked ? availableLevels.filter((item) => item !== level) : [...availableLevels, level], currentReasoning?.default)} />;
           })}
-          {availableLevels.length > 0 && <MenuHeading>{t('默认档位', 'Default level')}</MenuHeading>}
-          {availableLevels.map((level) => <CapabilityOption key={level} label={t(...levelLabels[level])} checked={currentReasoning?.default === level}
+          {availableLevels.length > 0 && <><MenuSeparator /><MenuHeading>{t('默认档位', 'Default level')}</MenuHeading></>}
+          {availableLevels.map((level) => <CapabilityOption key={level} label={adminReasoningLabel(level)} checked={currentReasoning?.default === level}
             onPress={() => { setReasoning(availableLevels, level); close(); }} />)}
         </> : <MenuHeading>{t('可在可视化配置中设置自定义档位。', 'Set custom levels in visual configuration.')}</MenuHeading>}
       </>}

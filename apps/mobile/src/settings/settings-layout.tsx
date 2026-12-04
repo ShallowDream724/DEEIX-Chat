@@ -1,5 +1,5 @@
 import { Check, ChevronDown, type LucideIcon } from "lucide-react-native";
-import { Children, useRef, useState, type ReactNode } from "react";
+import { Children, Fragment, useRef, useState, type ReactNode } from "react";
 import {
   Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
   type LayoutRectangle, type StyleProp, type TextInputProps, type ViewStyle,
@@ -38,7 +38,12 @@ export function SettingsSectionHeader({ title, actions, style }: { title: string
 export function SettingsSeparator() {
   const { colors } = useMobileTheme();
   const { width } = useWindowDimensions();
-  return <View style={{ backgroundColor: colors.border, height: StyleSheet.hairlineWidth, marginHorizontal: width >= 1280 ? 4 : 2, marginVertical: width >= 1280 ? 40 : width >= 768 ? 32 : 28 }} />;
+  return <View style={{ backgroundColor: colors.border, height: 1, marginHorizontal: width >= 1280 ? 4 : 2, marginVertical: width >= 1280 ? 40 : width >= 768 ? 32 : 28 }} />;
+}
+
+export function MenuSeparator() {
+  const { colors } = useMobileTheme();
+  return <View accessibilityElementsHidden importantForAccessibility="no" style={{ height: 1, marginVertical: 4, backgroundColor: colors.border }} />;
 }
 
 export function SettingsFields({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
@@ -161,7 +166,7 @@ export function SettingsPopover({ anchor, minWidth, preferredHeight, align = "st
 
 export function SettingsDropdown({ label, icon, iconOnly, options, disabled, variant }: {
   label: string; icon?: LucideIcon; iconOnly?: boolean; disabled?: boolean; variant?: "outline" | "ghost";
-  options: { label: string; action: () => void; danger?: boolean; disabled?: boolean; icon?: LucideIcon; leading?: ReactNode }[];
+  options: { label: string; action: () => void; danger?: boolean; disabled?: boolean; icon?: LucideIcon; leading?: ReactNode; separatorBefore?: boolean }[];
 }) {
   const { colors } = useMobileTheme();
   const ref = useRef<View>(null);
@@ -172,12 +177,14 @@ export function SettingsDropdown({ label, icon, iconOnly, options, disabled, var
         onPress={() => ref.current?.measureInWindow((x, y, width, height) => setAnchor({ x, y, width, height }))} />
       {anchor && <SettingsPopover anchor={anchor} align="end" minWidth={160} onClose={() => setAnchor(undefined)}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.popoverOptions}>
-          {options.map(({ label, action, danger, disabled, icon: Icon, leading }) => (
-            <Pressable key={label} accessibilityRole="menuitem" disabled={disabled} onPress={() => { setAnchor(undefined); action(); }}
+          {options.map(({ label, action, danger, disabled, icon: Icon, leading, separatorBefore }, index) => (<Fragment key={label}>
+            {separatorBefore && index > 0 && <MenuSeparator />}
+            <Pressable accessibilityRole="menuitem" disabled={disabled} onPress={() => { setAnchor(undefined); action(); }}
               style={({ pressed }) => [styles.option, pressed && { backgroundColor: colors.bubble }, disabled && styles.disabled]}>
               {leading ?? (Icon && <Icon size={14} strokeWidth={1.5} color={danger ? colors.danger : colors.muted} />)}
               <Text style={[styles.optionLabel, { color: danger ? colors.danger : colors.foreground }]}>{label}</Text>
             </Pressable>
+          </Fragment>
           ))}
         </ScrollView>
       </SettingsPopover>}
