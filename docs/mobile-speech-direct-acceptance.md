@@ -42,7 +42,7 @@
 node --test apps/mobile/src/media/direct/failure-mapping.test.mjs apps/mobile/src/media/direct/capture.test.mjs apps/mobile/src/media/useVoiceComposer.test.mjs apps/mobile/src/composer/chat-composer-speech.test.mjs
 ```
 
-同组用例覆盖原生启动尚未返回时交付首个音频回调、单次编码返回 25 帧时按序发送、编码器持续阻塞时限制未处理 PCM，以及听写停止后的即时编辑。停麦后若用户取消该段，迟到的编码尾包会被丢弃。站内转发的 `TestStreamQueueRecoversFromTemporaryUpstreamStall` 验证暂停消费 2 秒后仍按序收齐 60 个 Opus 包。
+同组用例覆盖原生启动尚未返回时交付首个音频回调、单次编码返回 25 帧时按序发送、编码器持续阻塞时限制未处理 PCM，以及听写停止后的即时编辑。停麦后若用户取消该段，迟到的编码尾包会被丢弃。站内转发的 `TestStreamQueueRecoversFromTemporaryUpstreamStall` 用每 20 ms 一帧的输入验证上游暂停 4.3 秒后按序收齐 240 个 Opus 包，且用量只记录一次。客户端离线测试覆盖连接建立期间积攒 500 ms 音频后追上实时录音的过程。
 
 握手阶段的上游拒绝触发身份更换；权限、断网和超时不触发。现行失败处理以[语音服务契约](speech-api.md#android-直连)和下方 2.G 为准。
 

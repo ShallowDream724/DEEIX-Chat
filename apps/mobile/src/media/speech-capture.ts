@@ -18,6 +18,8 @@ const SAMPLE_RATE = 16000;
 const WAV_HEADER_BYTES = 44;
 const MAX_PENDING_PCM_BYTES = SAMPLE_RATE * 2 * 30;
 const OPUS_PACKET_MS = 20;
+// Android normally delivers 100 ms PCM batches. Only catch up beyond normal batching.
+const CATCH_UP_BACKLOG_MS = 160;
 
 export function createWaveCapture(
   request: SpeechConnection['request'],
@@ -136,6 +138,7 @@ export async function createStreamingCapture(
   let pending = Promise.resolve();
   let queuedBytes = 0;
   let nextSendAt = 0;
+  let sentAudioMs = 0;
   let bytesSent = 0;
   let pcmBytes = 0;
   let sequence = -1;
@@ -162,8 +165,6 @@ export async function createStreamingCapture(
     const frames = new DataView(packets);
     for (let offset = 0; offset < frames.byteLength;) {
       if (!live || socket.readyState !== WebSocket.OPEN) return;
-      // The encoder can emit several 20 ms packets in one native callback.
-      // Pace individual packets, with at most one packet of catch-up after a late timer.
       const delay = nextSendAt - performance.now();
       if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
       if (!live || socket.readyState !== WebSocket.OPEN) return;
@@ -172,7 +173,10 @@ export async function createStreamingCapture(
       bytesSent += length;
       if (session.max_bytes > 0 && bytesSent > session.max_bytes) throw new Error('录音已超过语音服务的数据大小限制');
       socket.send(new Uint8Array(packets, offset, length));
-      nextSendAt = Math.max(nextSendAt, performance.now() - OPUS_PACKET_MS) + OPUS_PACKET_MS;
+      sentAudioMs += OPUS_PACKET_MS;
+      const backlogMs = pcmBytes * 1000 / (SAMPLE_RATE * 2) - sentAudioMs;
+      const interval = backlogMs > CATCH_UP_BACKLOG_MS ? OPUS_PACKET_MS / 2 : OPUS_PACKET_MS;
+      nextSendAt = Math.max(nextSendAt, performance.now() - interval) + interval;
       offset += length;
     }
   }

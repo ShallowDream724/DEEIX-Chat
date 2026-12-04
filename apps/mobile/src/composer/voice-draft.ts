@@ -22,13 +22,14 @@ export function reviseVoiceText(insertion: VoiceInsertion, released: ReleasedVoi
   const start = Math.max(0, Math.min(insertion.range.start, insertion.base.length));
   const end = Math.max(start, Math.min(insertion.range.end, insertion.base.length));
   const newEnd = words ? final.caret : end;
+  const draft = { text: final.text, words, selection: { start: words ? newEnd : start, end: newEnd } };
   if (current.start === released.selection.start && current.end === released.selection.end) {
-    return { text: final.text, selection: { start: words ? newEnd : start, end: newEnd } };
+    return { draft, selection: draft.selection };
   }
   const previousEnd = released.words ? released.selection.end : end;
   const move = (offset: number) => {
     if (offset >= previousEnd) return offset + newEnd - previousEnd;
     return offset <= start ? offset : Math.min(offset, newEnd);
   };
-  return { text: final.text, selection: { start: move(current.start), end: move(current.end) } };
+  return { draft, selection: { start: move(current.start), end: move(current.end) } };
 }

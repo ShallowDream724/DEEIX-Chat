@@ -1,6 +1,6 @@
 import { Pencil, X } from "lucide-react-native";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Animated, Easing, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AccessibilityInfo, Animated, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from "react-native-svg";
 import type { ComposerPalette } from "./composer-theme";
 
@@ -39,9 +39,9 @@ const recordingActions = [
   { name: "editRecording", label: "结束录音并编辑转写" },
 ];
 
-export function VoiceSurface({ label, color, disabled, held, handlesTouch, accessible, showLabel = accessible, centerInset, onTap, onStart, onEnd, onActionChange }: {
+export function VoiceSurface({ label, color, disabled, held, handlesTouch, accessible, showLabel = accessible, centerInset, onTap, onPrepare, onStart, onEnd, onActionChange }: {
   label: string; color: string; disabled: boolean; held: boolean; handlesTouch: boolean; accessible: boolean; showLabel?: boolean; centerInset?: number;
-  onTap?: () => void; onStart: () => boolean; onEnd: (action: VoiceHoldAction) => void; onActionChange: (action: VoiceHoldAction) => void;
+  onTap?: () => void; onPrepare?: () => void; onStart: () => boolean; onEnd: (action: VoiceHoldAction) => void; onActionChange: (action: VoiceHoldAction) => void;
 }) {
   const track = useRef<VoiceHold | null>(null);
   const timeout = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -107,8 +107,10 @@ export function VoiceSurface({ label, color, disabled, held, handlesTouch, acces
           frame.tapEligible = false;
           frame.began = latest.current.onStart();
         };
-        if (onTap) timeout.current = setTimeout(start, holdDelay);
-        else start();
+        if (onTap) {
+          onPrepare?.();
+          timeout.current = setTimeout(start, holdDelay);
+        } else start();
       }}
       onResponderStart={({ nativeEvent }) => { if (nativeEvent.touches.length > 1) finish(); }}
       onResponderMove={({ nativeEvent }) => {
@@ -137,7 +139,7 @@ const barGroups = [8, 8, 10, 8, 8];
 const bars = Array.from({ length: 42 }, (_, index) => {
   const envelope = Math.sin(Math.PI * index / 41) ** 0.7;
   const variation = 0.5 + 0.5 * Math.sin(index * 2.17) ** 2;
-  return { height: 4 + envelope * variation * 17, opacity: 0.3 + 0.7 * envelope };
+  return { height: 4 + envelope * variation * 28, opacity: 0.3 + 0.7 * envelope };
 });
 
 const holdHints = [
@@ -157,25 +159,20 @@ export function voiceHoldTint(action: VoiceHoldAction, palette: ComposerPalette)
   return palette.dark ? "#76baff" : "#1665cb";
 }
 
-export function VoiceHoldOverlay({ action, tint, label, palette, holding, live, hasLevel, level, transcript }: {
+export function VoiceHoldOverlay({ action, tint, label, palette, holding, live, level, transcript }: {
   action: VoiceHoldAction; tint: string; label: string; palette: ComposerPalette; holding: boolean; live: boolean;
-  hasLevel: boolean; level: Animated.Value; transcript?: string;
+  level: Animated.Value; transcript?: string;
 }) {
-  const [pulse] = useState(() => new Animated.Value(0));
   const [reduceMotion, setReduceMotion] = useState(true);
   useEffect(() => {
     let current = true;
-    void AccessibilityInfo.isReduceMotionEnabled().then((value) => { if (current) setReduceMotion(value); });
+    void AccessibilityInfo.isReduceMotionEnabled().then((value) => { if (current) setReduceMotion(value); }, () => {});
     const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduceMotion);
     return () => { current = false; subscription.remove(); };
   }, []);
-  useEffect(() => {
-    if (!holding || !live || hasLevel || reduceMotion) return;
-    const move = (toValue: number) => Animated.timing(pulse, { toValue, duration: 540, easing: Easing.inOut(Easing.sin), useNativeDriver: true, isInteraction: false });
-    const loop = Animated.loop(Animated.sequence([move(1), move(0)]));
-    loop.start();
-    return () => { loop.stop(); pulse.setValue(0); };
-  }, [hasLevel, holding, live, pulse, reduceMotion]);
+  const barScales = useMemo(() => holding && live && !reduceMotion ? barGroups.map((_, group) => level.interpolate({
+    inputRange: [0, 1], outputRange: [0.22, 1 - Math.abs(group - 2) * 0.10], extrapolate: "clamp",
+  })) : null, [holding, level, live, reduceMotion]);
   const center = glowCenter[action][palette.dark ? "dark" : "light"];
   return (
     <View pointerEvents="none" style={[styles.overlay, holding && styles.raised]}>
@@ -217,9 +214,7 @@ export function VoiceHoldOverlay({ action, tint, label, palette, holding, live, 
           <View style={styles.bars}>
             {barGroups.map((length, group) => {
               const start = barGroups.slice(0, group).reduce((sum, count) => sum + count, 0);
-              const scaleY = !live || reduceMotion ? 0.52 : hasLevel
-                ? level.interpolate({ inputRange: [0, 1], outputRange: [0.38, 1 - Math.abs(group - 2) * 0.08] })
-                : pulse.interpolate({ inputRange: [0, 1], outputRange: group % 2 ? [0.72, 0.51] : [0.51, 0.72] });
+              const scaleY = barScales?.[group] ?? 0.36;
               return <Animated.View key={group} style={[styles.barGroup, { flex: length, transform: [{ scaleY }] }]}>
                 {bars.slice(start, start + length).map((bar, index) => <View key={index} style={[styles.bar, bar]} />)}
               </Animated.View>;
@@ -273,7 +268,7 @@ const styles = StyleSheet.create({
   preview: { maxWidth: "100%", borderRadius: 7, paddingHorizontal: 9, paddingVertical: 5 },
   transcript: { fontSize: 15 },
   prompt: { fontSize: 14, fontWeight: "600", textAlign: "center" },
-  bars: { position: "absolute", bottom: 28, alignSelf: "center", width: "69%", height: 24, flexDirection: "row", alignItems: "center" },
+  bars: { position: "absolute", bottom: 23, alignSelf: "center", width: "69%", height: 34, flexDirection: "row", alignItems: "center" },
   barGroup: { flexDirection: "row", alignItems: "center", justifyContent: "space-around", height: "100%" },
   bar: { width: 2, borderRadius: 1, backgroundColor: "#fff" },
 });

@@ -82,7 +82,12 @@ class ComposerKeyboardView(context: Context, appContext: AppContext) : ExpoView(
   private fun EditText.isImeVisible(): Boolean =
     ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
 
-  // React Native lays out the input and voice overlay independently.
+  // Fabric measures and lays out the input and overlay independently. ExpoView's
+  // LinearLayout measurement would shrink the EditText's internal text layout.
+  override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+    setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
+  }
+
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) = Unit
 
   override fun onViewAdded(child: View) {

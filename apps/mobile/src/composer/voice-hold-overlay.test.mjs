@@ -5,6 +5,7 @@ import { build } from 'esbuild';
 
 const element = (type, props) => ({ type, props });
 let rendering;
+let reduceMotion = true;
 const mocks = {
   react: {
     useEffect: (effect) => effect(),
@@ -18,8 +19,9 @@ const mocks = {
         frame.layouts[index] = { deps, cleanup: effect() };
       });
     },
+    useMemo: (create) => create(),
     useRef: (current) => rendering ? rendering.refs[rendering.refIndex++] ??= { current } : { current },
-    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useState: () => [reduceMotion, () => {}],
   },
   'react/jsx-runtime': { jsx: element, jsxs: element },
   'react-native': {
@@ -225,8 +227,40 @@ function visibleText(node) {
 test('the directional cues and live transcript coexist, and the transcript persists during processing', () => {
   const props = {
     action: 'edit', tint: '#00776a', label: '松手编辑', palette: { dark: false, ink: '#000', quiet: '#444', surface: '#fff', background: '#eee' },
-    live: true, hasLevel: false, transcript: '当前正在转写的内容',
+    live: true, level: new mocks['react-native'].Animated.Value(), transcript: '当前正在转写的内容',
   };
   assert.deepEqual(visibleText(VoiceHoldOverlay({ ...props, holding: true })), [props.transcript, '左滑取消', '右滑编辑', '松手编辑']);
   assert.deepEqual(visibleText(VoiceHoldOverlay({ ...props, holding: false })), [props.transcript]);
+});
+
+function animatedGroups(node) {
+  if (Array.isArray(node)) return node.flatMap(animatedGroups);
+  if (node?.type === 'Animated.View') return [node];
+  return node?.props?.children ? animatedGroups(node.props.children) : [];
+}
+
+test('measured speech grows the bars around a short resting wave, with a fixed reduced-motion wave', (t) => {
+  t.after(() => { reduceMotion = true; });
+  const height = (value, live = true) => {
+    const level = { interpolate: ({ outputRange: [rest, peak] }) => rest + value * (peak - rest) };
+    const overlay = VoiceHoldOverlay({
+      action: 'send', tint: '#1665cb', label: '松手发送', palette: { dark: true }, holding: true, live, level,
+    });
+    return Math.max(...animatedGroups(overlay).map(({ props }) => {
+      const scale = props.style[1].transform[0].scaleY;
+      return Math.max(...props.children.map((bar) => bar.props.style[1].height)) * scale;
+    }));
+  };
+
+  reduceMotion = false;
+  const rest = height(0);
+  const speech = height(0.45);
+  const loud = height(0.85);
+  assert.ok(rest > 5 && rest < 8);
+  assert.ok(speech - rest > 9);
+  assert.ok(loud - speech > 8);
+  assert.ok(loud < height(1));
+  assert.equal(height(0, false), height(0.85, false));
+  reduceMotion = true;
+  assert.equal(height(0), height(0.85));
 });

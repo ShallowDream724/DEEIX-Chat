@@ -292,6 +292,25 @@ test('a network hint superseded by system policy discards locally buffered audio
   } finally { current.unmount(); }
 });
 
+test('a speech touch preloads stale routing once without opening a microphone or a session', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const current = mount({ user: 'prefetch', policy: relay() });
+  try {
+    await nextTurn();
+    now += 16000;
+    current.prepare();
+    current.prepare();
+    await nextTurn();
+    assert.deepEqual(current.events, ['policy:read', 'policy:read']);
+    assert.equal(current.start(), true);
+    await nextTurn();
+    assert.equal(current.events.filter(event => event === 'policy:read').length, 2);
+    assert.ok(current.events.includes('mic:start'));
+    assert.equal(await current.finish(), 'transcript');
+  } finally { current.unmount(); }
+});
+
 test('a fresh configuration starts the recorder without another capabilities request', async () => {
   const current = mount({ user: 'warm', policy: relay() });
   try {
@@ -339,6 +358,40 @@ test('system policy can replace a network hint while microphone permission is pe
     assert.equal(await current.finish(), 'system transcript');
     assert.deepEqual(current.events, ['policy:read', 'permission', 'system:start']);
   } finally { current.unmount(); }
+});
+
+test('stopping after actual PCM reaches the recognizer finalizes before a delayed native start acknowledgement', async () => {
+  const mic = Promise.withResolvers();
+  const current = mount({ user: 'delayed-recorder-ack', policy: relay(), micReady: mic.promise });
+  try {
+    await nextTurn();
+    assert.equal(current.start(), true);
+    await nextTurn();
+    current.deliver(audio);
+    let text;
+    const finished = current.finish().then(result => { text = result; });
+    await nextTurn();
+    assert.equal(text, 'transcript');
+    assert.equal(current.start(), false, 'the old recorder must be stopped before a new capture');
+    mic.resolve();
+    await nextTurn();
+    assert.equal(current.events.filter(event => event === 'mic:stop').length, 1);
+    await finished;
+  } finally { mic.resolve(); current.unmount(); }
+});
+
+test('the first PCM arms the recording time limit even while native start is pending', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const mic = Promise.withResolvers();
+  const current = mount({ user: 'late-ack-timed', policy: relay(), micReady: mic.promise });
+  try {
+    await nextTurn();
+    current.start();
+    await nextTurn();
+    current.deliver(audio);
+    t.mock.timers.tick(3500);
+    assert.ok(current.state.includes('limit'));
+  } finally { mic.resolve(); current.unmount(); }
 });
 
 test('system recognition preserves final text when the native microphone naturally ends', async () => {

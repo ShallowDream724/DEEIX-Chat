@@ -300,6 +300,37 @@ test('site streaming reports a local audio error if Opus open fails after connec
   assert.equal(codec.activeID, null);
 });
 
+test('audio captured while the site connection opens catches up without replaying the entire delay', async (t) => {
+  mockSocket(t);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const codec = mockOpus({ encode: pcm => new Uint8Array([1, 0, pcm[0]]).buffer });
+  const voice = mount(t, 'relay', codec);
+  assert.equal(voice.start(), true);
+  await nextTurn();
+  const socket = voice.sockets[0];
+  for (let frame = 0; frame < 25; frame++) {
+    now += 20;
+    t.mock.timers.tick(20);
+    voice.pushAudio(new Int16Array(320).fill(frame + 1).buffer);
+  }
+  socket.receive('ready', 1);
+  const finished = voice.finish();
+  await nextTurn();
+  assert.ok(socket.sent.length <= 2, 'opening the connection must not dump the whole buffer');
+  for (let elapsed = 0; elapsed < 350; elapsed += 10) {
+    now += 10;
+    t.mock.timers.tick(10);
+    await nextTurn();
+  }
+  assert.deepEqual(socket.sent.filter(data => data instanceof Uint8Array).map(data => data[0]),
+    Array.from({ length: 25 }, (_, index) => index + 1));
+  assert.equal(socket.sent.at(-1), '{"type":"finish"}');
+  socket.receive('final', 2, '完整尾句');
+  assert.equal(await finished, '完整尾句');
+});
+
 test('site streaming reports a connection failure and releases a late Opus open', async (t) => {
   mockSocket(t);
   const opening = Promise.withResolvers();

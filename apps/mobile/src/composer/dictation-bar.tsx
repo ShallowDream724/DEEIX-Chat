@@ -10,6 +10,8 @@ export type ModelDictation = {
   level: Animated.Value;
   disabled?: boolean;
   ending?: boolean;
+  finishing?: boolean;
+  onPrepare?: () => void;
   onPress: () => void;
 };
 

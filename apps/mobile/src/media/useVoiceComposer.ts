@@ -5,6 +5,7 @@ import { Animated, AppState, Platform } from 'react-native';
 import { createReadStore, sessionReadStore } from '../session/session-read-cache';
 import type { MobileSession } from '../session/types';
 import { androidDirectCaptureFor, releaseWarmedDirect } from './android-direct-capture';
+import { pcmSpeechLevel } from './pcm';
 import { createStreamingCapture, createWaveCapture, type VoiceCapture } from './speech-capture';
 import { createSpeechInputHint } from './speech-input-hint';
 import { limitDuration, openSpeechSession, releaseSpeechSession, speechError, SpeechRequestError, speechRequest, type SpeechCapabilities, type SpeechConnection } from './speech-service';
@@ -21,11 +22,13 @@ type Attempt = {
   capture?: VoiceCapture;
   timer?: ReturnType<typeof setTimeout>;
   startupTimer?: ReturnType<typeof setTimeout>;
-  lastLevelAt?: number;
+  lastLevel?: number;
   inputEnd?: InputEnd;
   recordingAt?: number;
+  onRecordingStarted?: () => void;
   micStarted?: boolean;
   micStopRequested?: boolean;
+  previewWhileTranscribing?: boolean;
   bufferedAudio: AudioStreamBuffer[];
   bufferedBytes: number;
   preparation?: Promise<VoiceCapture | undefined>;
@@ -63,7 +66,6 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
   const [status, setStatus] = useState<VoiceStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const [inputEnd, setInputEnd] = useState<InputEnd | null>(null);
-  const [hasLevel, setHasLevel] = useState(false);
   const [snapshot, setSnapshot] = useState('');
   const [level] = useState(() => new Animated.Value(0));
   const current = useRef<Attempt | null>(null);
@@ -80,17 +82,19 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
       : createReadStore(read, CAPABILITIES_READ_OPTIONS);
   }, [origin, request, accountScope, session, sessionID]);
   const onCaptureError = useRef<(attempt: Attempt, cause: unknown) => void>(() => {});
-  const reportLevel = useCallback((attempt: Attempt, value: number, now = Date.now()) => {
+  const reportLevel = useCallback((attempt: Attempt, value: number) => {
     if (current.current !== attempt || attempt.phase !== 'recording' || attempt.inputEnd) return;
-    if (attempt.lastLevelAt === undefined) setHasLevel(true);
-    attempt.lastLevelAt = now;
-    Animated.timing(level, { toValue: value, duration: 85, useNativeDriver: true, isInteraction: false }).start();
+    const previous = attempt.lastLevel ?? 0;
+    if (value === previous) return;
+    attempt.lastLevel = value;
+    Animated.timing(level, { toValue: value, duration: value > previous ? 45 : 90, useNativeDriver: true, isInteraction: false }).start();
   }, [level]);
   const markRecording = useCallback((attempt: Attempt) => {
     if (attempt.phase !== 'preparing') return;
     attempt.recordingAt = performance.now();
     attempt.phase = 'recording';
     setStatus('recording');
+    attempt.onRecordingStarted?.();
   }, []);
   const { stream } = useAudioStream({
     sampleRate: 16000,
@@ -109,18 +113,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
           if (attempt.bufferedBytes > MAX_STARTUP_PCM_BYTES) throw new Error('连接语音服务超时，请重试');
           attempt.bufferedAudio.push(buffer);
         }
-        const now = Date.now();
-        if (attempt.phase === 'recording' && !attempt.inputEnd && now - (attempt.lastLevelAt ?? 0) >= 80) {
-          const samples = new Int16Array(buffer.data);
-          const step = Math.max(1, Math.floor(samples.length / 96));
-          let energy = 0;
-          let count = 0;
-          for (let index = 0; index < samples.length; index += step) {
-            energy += (samples[index] / 32768) ** 2;
-            count++;
-          }
-          if (count) reportLevel(attempt, Math.min(1, Math.max(0, (10 * Math.log10(energy / count) + 54) / 42)), now);
-        }
+        if (attempt.phase === 'recording' && !attempt.inputEnd) reportLevel(attempt, pcmSpeechLevel(buffer));
       } catch (cause) {
         onCaptureError.current(attempt, cause);
       }
@@ -224,6 +217,10 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     markRecording(attempt);
   }, [markRecording, stopMicrophone, stream]);
 
+  const prepare = useCallback(() => {
+    if (enabled && !current.current) void routing.load();
+  }, [enabled, routing]);
+
   const start = useCallback((onPreview?: (text: string) => void) => {
     const appState = AppState.currentState;
     if (!enabled || current.current || micOwner.current || (appState && appState !== 'active')) return false;
@@ -233,7 +230,6 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     current.current = attempt;
     setError(null);
     setInputEnd(null);
-    setHasLevel(false);
     setSnapshot('');
     level.setValue(0);
     setStatus('preparing');
@@ -278,8 +274,9 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
       let duration = limitDuration(capabilities.max_recording_duration_ms || DEFAULT_DURATION, MAX_DURATION);
       const reportError = (cause: Error) => fail(attempt, cause);
       const reportSnapshot = (text: string) => {
-        // Freeze visible words after stop, but honor a recognizer withdrawing them.
-        if (current.current !== attempt || (attempt.phase === 'transcribing' && text)) return;
+        if (current.current !== attempt) return;
+        // A hold-to-send preview freezes on release unless the recognizer withdraws it.
+        if (attempt.phase === 'transcribing' && text && !attempt.previewWhileTranscribing) return;
         onPreview?.(text);
         setSnapshot(text);
       };
@@ -340,12 +337,18 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
       }
       for (const buffer of attempt.bufferedAudio) capture.push?.(buffer);
       attempt.bufferedAudio.length = 0;
-      if (mic) await mic;
       if (signal.aborted) return;
-      clearTimeout(attempt.startupTimer);
       if (route.kind === 'system') markRecording(attempt);
-      if (attempt.inputEnd === 'limit') capture.stop?.();
-      else enforceDuration(attempt, limitDuration(capture.duration, duration));
+      // PCM can establish recording before Android acknowledges stream.start().
+      // Finalization needs the capture, while native mic ownership lasts until stop.
+      duration = limitDuration(capture.duration, duration);
+      const onRecordingStarted = () => {
+        clearTimeout(attempt.startupTimer);
+        if (attempt.inputEnd === 'limit') capture.stop?.();
+        else enforceDuration(attempt, duration);
+      };
+      if (attempt.phase === 'preparing') attempt.onRecordingStarted = onRecordingStarted;
+      else onRecordingStarted();
       return capture;
     })().catch((cause) => {
       if (signal.aborted) retire(attempt, false);
@@ -377,7 +380,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     };
   }, [enabled, hint, rememberInput, routing, session]);
 
-  const finish = useCallback(async ({ silentIfPreparing = false } = {}) => {
+  const finish = useCallback(async ({ silentIfPreparing = false, previewWhileTranscribing = false } = {}) => {
     const attempt = current.current;
     if (!attempt) return '';
     if (attempt.phase === 'preparing') {
@@ -386,6 +389,7 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
       return '';
     }
     if (attempt.work) return attempt.work;
+    attempt.previewWhileTranscribing = previewWhileTranscribing;
     attempt.phase = 'transcribing';
     clearTimeout(attempt.timer);
     stopMicrophone(attempt);
@@ -438,5 +442,5 @@ export function useVoiceComposer({ origin, request }: SpeechConnection, enabled:
     };
   }, [accountScope, cancel, enabled, origin, sessionID, userID]);
 
-  return { start, finish, cancel, status, error, atLimit: inputEnd === 'limit', inputEnded: inputEnd !== null, hasLevel, level, snapshot };
+  return { prepare, start, finish, cancel, status, error, atLimit: inputEnd === 'limit', inputEnded: inputEnd !== null, level, snapshot };
 }

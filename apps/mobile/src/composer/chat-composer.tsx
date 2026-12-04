@@ -439,11 +439,7 @@ export function ChatComposer({
   useEffect(() => { setCommandPage(1); }, [trigger?.query]);
   useEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      const attempt = voiceAttempt.current;
-      if (attempt && !attempt.releasedDraft) {
-        speech.cancel();
-        return true;
-      }
+      if (speech.discard()) return true;
       if (modelPanel) { setModelPanel(null); return true; }
       if (attachmentTray) { setAttachmentTray(false); return true; }
       if (commandKind) { closeCommands(); return true; }
@@ -844,17 +840,19 @@ export function ChatComposer({
     : voiceHeld ? "正在启动录音" : voiceMode ? "按住说话" : voiceDisabled ? "发消息" : placeholder;
   const showVoiceHold = voice.status === "recording" && voiceHeld;
   const showHoldPreview = speech.mode === "hold" && (showVoiceHold || voice.status === "transcribing");
-  const effectiveNotice = notice || voice.error;
 
   return (
     <View style={styles.wrap}>
       {commandKind ? <CommandMenu origin={origin} palette={palette} kind={commandKind} temporary={temporary} knowledgeEnabled={knowledgeEnabled}
         results={results} tab={activeCommandTab} selected={selectKeys} onTab={(tab) => { setCommandTab(tab); setCommandPage(1); }}
         onSelect={chooseCommand} onClose={closeCommands} onMore={() => setCommandPage((page) => page + 1)} /> : null}
+      {!notice && voice.error ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{voice.error}</Text> : null}
       <ModelControls model={model} models={models} recent={preferences.recent} pins={preferences.pins} selections={selections}
         dictation={voiceEnabled && (value.length > 0 || dictating) ? {
           active: dictating, listening: voice.status === "recording", level: voice.level,
+          finishing: speech.finishingDictation && voice.status === "transcribing",
           disabled: !dictating && (voiceActive || voiceDisabled),
+          onPrepare: voice.prepare,
           onPress: () => { if (dictating) speech.stopDictation(); else speech.begin("dictate"); },
         } : undefined}
         tools={activeTools} options={options} panel={modelPanel} palette={palette} origin={origin} session={session} billingEnabled={billingEnabled}
@@ -925,7 +923,7 @@ export function ChatComposer({
               showLabel={showVoiceLabel || (!dictating && !value)}
               centerInset={voiceMode ? inputIconWidth + inputRowGap : undefined} disabled={voiceDisabled}
               color={voiceActive ? voice.status === "recording" ? "transparent" : voiceTint : voiceMode ? palette.ink : palette.muted}
-              onTap={voiceMode ? undefined : focusInput} onStart={() => speech.begin("hold")} onEnd={speech.finish} onActionChange={speech.setAction} />
+              onTap={voiceMode ? undefined : focusInput} onPrepare={voice.prepare} onStart={() => speech.begin("hold")} onEnd={speech.finish} onActionChange={speech.setAction} />
           </ComposerKeyboardScope>
           {busy && onStop ? (
             <ComposerIcon label="停止生成" onPress={onStop} primary={palette}><Square size={14} fill={palette.inverse} color={palette.inverse} /></ComposerIcon>
@@ -953,9 +951,9 @@ export function ChatComposer({
           <TrayItem icon={<Paperclip size={18} strokeWidth={1.7} color={palette.ink} />} label="文件" palette={palette} onPress={() => void selectAttachments(pickFileAttachments)} />
         </View>
       ) : null}
-      {effectiveNotice ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{effectiveNotice}</Text> : null}
+      {notice ? <Text accessibilityRole="alert" style={[styles.notice, { color: palette.danger }]}>{notice}</Text> : null}
       {showHoldPreview && speech.attempt ? <HoldFeedback segment={speech.attempt.id} tint={voiceTint} label={voicePrompt} palette={palette}
-        action={speech.action} holding={showVoiceHold} live={!voice.inputEnded} hasLevel={voice.hasLevel} level={voice.level}
+        action={speech.action} holding={showVoiceHold} live={!voice.inputEnded} level={voice.level}
         transcript={speech.attempt.lastSnapshot} /> : null}
       {cameraMode ? <CameraComposer visible mode={cameraMode} onClose={() => setCameraMode(undefined)} options={cameraOptions} onSubmit={(files, mode, details) => {
         if (currentExtras.current.scopeKey !== scopeKey) return;

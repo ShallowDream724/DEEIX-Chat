@@ -117,7 +117,14 @@ const mocks = {
     Alert: { alert: assert.fail },
     Animated: { Value: AnimatedValue, View: host('Animated.View'), timing: () => ({ start: noop }) },
     AppState: { currentState: 'active', addEventListener: noListener },
-    BackHandler: { addEventListener: noListener },
+    BackHandler: {
+      addEventListener(event, listener) {
+        assert.equal(event, 'hardwareBackPress');
+        const { backListeners } = fixture;
+        backListeners.add(listener);
+        return { remove: () => backListeners.delete(listener) };
+      },
+    },
     Easing: {}, Platform: { OS: 'android', select: ({ android, default: fallback }) => android ?? fallback },
     StyleSheet: { create: (styles) => styles, absoluteFill: {}, hairlineWidth: 1 },
     Keyboard: {
@@ -140,6 +147,9 @@ const mocks = {
   'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, left: 0, right: 0, bottom: 0 }) },
   'lucide-react-native': hosts(...icons),
   'expo-audio': { requestRecordingPermissionsAsync: async () => ({ granted: true }), useAudioStream: () => ({ stream: microphone }) },
+  'expo': { requireOptionalNativeModule: () => ({ open: noop, close: noop }) },
+  'expo-file-system': { File: class {}, FileMode: {}, Paths: {} },
+  './attachments': { deleteCapture: noop },
   'expo-secure-store': { getItemAsync: async () => null, setItemAsync: async () => {} },
   '../media': hosts('CameraComposer', 'pickFileAttachments', 'pickImageAttachments'),
   '../media/attachments': { deleteCapture: noop },
@@ -164,13 +174,12 @@ const mocks = {
     },
     releaseWarmedDirect: noop,
   },
-  './speech-capture': { createStreamingCapture: assert.fail, createWaveCapture: assert.fail },
   './speech-input-hint': { createSpeechInputHint: () => ({ remember: noop, restore: async () => false }) },
   './system-recognition': { async createSystemRecognition(duration, signal, fail, _level, snapshot, endInput) {
     return recognitionAttempt(duration, signal, snapshot, fail, endInput);
   } },
 };
-const microphone = { start: () => assert.equal(fixture.direct, true), stop: noop };
+const microphone = { start: () => assert.ok(fixture.direct || fixture.relayProvider), stop: noop };
 const themeColors = { foreground: '#111', muted: '#555', subtle: '#666', surface: '#fff',
   bubble: '#eee', border: '#ddd', accent: '#159', accentSurface: '#add', inverse: '#fff', danger: '#811' };
 const defaultDraftKey = 'new-chat';
@@ -242,8 +251,24 @@ delete globalThis.__deeixComposerSpeechMocks;
 
 const origin = 'https://offline.invalid';
 const model = { platformModelName: '本地测试模型' };
-const fetcher = async (url) => {
-  assert.equal(new URL(url, origin).pathname, '/api/v1/speech/capabilities');
+const fetcher = async (url, init) => {
+  const path = new URL(url, origin).pathname;
+  const provider = fixture.relayProvider;
+  if (provider && path === '/api/v1/speech/asr/sessions') {
+    assert.equal(init?.method, 'POST');
+    assert.equal(JSON.parse(init.body).provider, provider);
+    const id = `test-${++fixture.sessions}`;
+    return Response.json({ data: { id, provider, ws_url: path + '/' + id + '/stream' } });
+  }
+  if (provider && path.startsWith('/api/v1/speech/asr/sessions/')) {
+    assert.equal(init?.method, 'DELETE');
+    return new Response(null, { status: 204 });
+  }
+  assert.equal(path, '/api/v1/speech/capabilities');
+  if (provider) return Response.json({ data: {
+    selected_input_provider: provider,
+    asr: [{ id: provider, streaming: true, formats: ['opus'], android_transport: 'relay' }],
+  } });
   const data = fixture.direct
     ? { selected_input_provider: 'doubao-ime', asr: [{ id: 'doubao-ime', android_transport: 'direct', max_duration_ms: 8000 }] }
     : { selected_input_provider: 'browser' };
@@ -254,7 +279,7 @@ function contact(x = 0, touches = 1) {
   return { nativeEvent: { pageX: 140 + x, pageY: 620, identifier: 1, touches: Array.from({ length: touches }) } };
 }
 
-async function mount(t, { draft = '', dark = false, direct = false, messages } = {}) {
+async function mount(t, { draft = '', dark = false, direct = false, relayProvider, messages } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const document = makeDocument();
   t.mock.method(globalThis, 'fetch', () => assert.fail('The test must stay offline'));
@@ -262,8 +287,8 @@ async function mount(t, { draft = '', dark = false, direct = false, messages } =
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   globalThis.requestAnimationFrame = noop;
   const root = createRoot(document.body);
-  const state = { dark, direct, document, captures: [], writes: [], sends: [], dismissals: 0, focused: null, focusSoftInput: [],
-    keyboardVisible: false, keyboardListeners: new Set(), accountKey: 'account-a', sessionID: 'session-a',
+  const state = { dark, direct, relayProvider, sessions: 0, document, captures: [], writes: [], sends: [], dismissals: 0, focused: null, focusSoftInput: [],
+    keyboardVisible: false, keyboardListeners: new Set(), backListeners: new Set(), accountKey: 'account-a', sessionID: 'session-a',
     conversationKey: 'chat-a', handle: createRef(), initialDraft: draft, scrollContent: {} };
   const session = { origin, request: fetcher, sessionID: state.sessionID, user: { publicID: state.accountKey } };
   state.chatRuntime = { messages, models: [model], selectedModel: model.platformModelName,
@@ -438,7 +463,7 @@ for (const finishing of [false, true]) {
     assert.equal(chat.input().props.value, '原来的文字\n临时猜测');
     if (finishing) await act(async () => chat.handle.current.stopDictation());
     await act(async () => recording.snapshot(''));
-    assert.equal(chat.input().props.value, finishing ? '原来的文字\n临时猜测' : '原来的文字');
+    assert.equal(chat.input().props.value, '原来的文字');
     await act(async () => recording.fail(new Error('识别中断')));
     assert.equal(chat.input().props.value, '原来的文字');
     assert.deepEqual(chat.writes, finishing ? ['原来的文字\n临时猜测', '原来的文字'] : []);
@@ -655,6 +680,61 @@ test('a final result can fill a stopped dictation with no interim words', async 
   assert.deepEqual(chat.sends, []);
 });
 
+test('stopped dictation marks pending work and shows its first late preview before the final', async (t) => {
+  const chat = await mount(t, { draft: '原稿' });
+  await chat.nativeFocus();
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await chat.press('正在倾听，点此结束');
+  assert.equal(chat.input().props.value, '原稿');
+  assert.equal(chat.input().props.editable, true);
+  assert.equal(chat.label('点击说话').props.disabled, false);
+  assert.equal(chat.label('发送').props.disabled, false);
+  await act(async () => recording.snapshot('尾句先到'));
+  assert.equal(chat.input().props.value, '原稿\n尾句先到');
+  assert.equal(chat.text('正在补全听写…').props.accessibilityLiveRegion, 'polite');
+  assert.equal(chat.focused, chat.input().node);
+  await act(async () => recording.resolve('尾句先到'));
+  assert.deepEqual(chat.writes, ['原稿\n尾句先到']);
+  assert.equal(chat.text('正在补全听写…')?.props.accessibilityLiveRegion, undefined);
+  assert.deepEqual(chat.sends, []);
+});
+
+test('late dictation previews revise their range without moving a selection outside it', async (t) => {
+  const chat = await mount(t, { draft: '甲旧词乙丁', direct: true });
+  await chat.nativeFocus();
+  await chat.selection(1, 3);
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await act(async () => recording.snapshot('初步'));
+  await chat.press('正在倾听，点此结束');
+  await chat.tapEditor();
+  await chat.selection(4, 5);
+  await act(async () => recording.snapshot('完整句子'));
+  assert.equal(chat.input().props.value, '甲完整句子乙丁');
+  assert.deepEqual(chat.input().props.selection, { start: 6, end: 7 });
+  await act(async () => recording.snapshot('完整句子'));
+  await act(async () => recording.resolve('改正'));
+  assert.deepEqual(chat.writes, ['甲初步乙丁', '甲完整句子乙丁', '甲改正乙丁']);
+  assert.deepEqual(chat.input().props.selection, { start: 4, end: 5 });
+  assert.equal(chat.keyboardVisible, true);
+});
+
+test('dictation can keep the last recoverable words when stop and a preview arrive together', async (t) => {
+  const chat = await mount(t, { draft: '原稿', direct: true });
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await act(async () => {
+    chat.handle.current.stopDictation();
+    recording.snapshot('停麦时收到的词');
+  });
+  assert.equal(chat.input().props.value, '原稿\n停麦时收到的词');
+  await act(async () => recording.fail(new Error('识别中断'), '可保留的词'));
+  assert.deepEqual(chat.writes, ['原稿\n停麦时收到的词', '原稿\n可保留的词']);
+  assert.equal(chat.text('正在补全听写…'), undefined);
+  assert.ok(chat.text('识别中断'));
+});
+
 test('manual editing takes ownership before a pending final result arrives', async (t) => {
   const chat = await mount(t, { draft: '原稿' });
   await chat.nativeFocus();
@@ -672,6 +752,28 @@ test('manual editing takes ownership before a pending final result arrives', asy
   assert.equal(chat.input().props.value, '用户修改后的草稿');
   assert.deepEqual(chat.writes, ['原稿\n初步文字', '用户修改后的草稿']);
   assert.deepEqual(chat.sends, []);
+});
+
+test('Android Back discards the active preview and restores its original selection for the next dictation', async (t) => {
+  const chat = await mount(t, { draft: '甲旧词乙', direct: true });
+  await chat.selection(1, 3);
+  await chat.press('点击说话');
+  const [recording] = chat.captures;
+  await act(async () => recording.snapshot('临时预览'));
+  assert.deepEqual(chat.input().props.selection, { start: 5, end: 5 });
+  await act(async () => assert.equal([...chat.backListeners].reverse().some((handle) => handle()), true));
+  assert.equal(recording.signal.aborted, true);
+  assert.equal(recording.finishes, 0);
+  assert.equal(chat.input().props.value, '甲旧词乙');
+  assert.deepEqual(chat.input().props.selection, { start: 1, end: 3 });
+  assert.deepEqual(chat.writes, []);
+  await chat.press('点击说话');
+  await act(async () => {
+    recording.snapshot('过期片段');
+    recording.resolve('过期定稿');
+    chat.captures[1].snapshot('新词');
+  });
+  assert.equal(chat.input().props.value, '甲新词乙');
 });
 
 test('a stale native change cannot clear a draft in the same batch as stopping dictation', async (t) => {
@@ -747,7 +849,12 @@ test('starting another dictation retains the first draft and drops its late fina
   const next = chat.captures[1];
   assert.ok(next);
   assert.equal(previous.signal.aborted, true);
-  await act(async () => { previousChange(''); previous.resolve('上一段的过期定稿'); next.snapshot('第二段'); });
+  await act(async () => {
+    previousChange('');
+    previous.snapshot('上一段的迟到尾句');
+    previous.resolve('上一段的过期定稿');
+    next.snapshot('第二段');
+  });
   assert.equal(chat.input().props.value, '原稿\n第一段\n第二段');
   await chat.press('正在倾听，点此结束');
   await act(async () => next.resolve('第二段定稿'));
@@ -763,7 +870,7 @@ test('the send button can send the visible draft while its final result is pendi
   await chat.press('正在倾听，点此结束');
   await chat.press('发送');
   assert.equal(recording.signal.aborted, true);
-  await act(async () => recording.resolve('过期的定稿'));
+  await act(async () => { recording.snapshot('迟到的尾句'); recording.resolve('过期的定稿'); });
   assert.equal(chat.input().props.value, '');
   assert.deepEqual(chat.sends, ['原稿\n可以发送']);
   assert.deepEqual(chat.writes, ['原稿\n可以发送', '']);
@@ -916,3 +1023,37 @@ test('a tap and native caret move in the same event turn set the next dictation 
   await act(async () => chat.captures[1].snapshot('下一段'));
   assert.equal(chat.input().props.value, '下一段甲临时乙');
 });
+
+async function checkRelayDictationRetry(t, relayProvider) {
+  const sockets = [];
+  class LocalSocket {
+    static OPEN = 1;
+    readyState = LocalSocket.OPEN;
+    constructor() { sockets.push(this); }
+    close() { this.readyState = 3; }
+    send() {}
+    receive(event) { this.onmessage({ data: JSON.stringify(event) }); }
+  }
+  const original = globalThis.WebSocket;
+  globalThis.WebSocket = LocalSocket;
+  t.after(() => { globalThis.WebSocket = original; });
+  const chat = await mount(t, { draft: '我是', relayProvider });
+  await chat.nativeFocus();
+  await chat.selection(1);
+  await chat.press('点击说话');
+  await act(async () => sockets[0].receive({ session_id: 'test-1', sequence: 1, type: 'ready' }));
+  await act(async () => sockets[0].receive({ session_id: 'test-1', type: 'error', code: 'speech.backpressure' }));
+  assert.equal(chat.input().props.value, '我是');
+  assert.deepEqual(chat.writes, []);
+  assert.ok(chat.text('语音服务暂时跟不上录音，请重试'));
+  await chat.press('点击说话');
+  await act(async () => sockets[1].receive({ session_id: 'test-2', sequence: 1, type: 'ready' }));
+  await act(async () => sockets[1].receive({ session_id: 'test-2', sequence: 2, type: 'transcript', text: '也' }));
+  assert.equal(chat.input().props.value, '我也是');
+  assert.deepEqual(chat.sends, []);
+}
+
+for (const provider of ['doubao-ime', 'wetype']) {
+  test(`${provider} relay backpressure during tap dictation preserves the draft and insertion point on retry`,
+    t => checkRelayDictationRetry(t, provider));
+}

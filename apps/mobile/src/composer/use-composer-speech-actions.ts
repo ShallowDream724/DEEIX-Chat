@@ -43,6 +43,17 @@ export function useComposerSpeechActions(options: Options) {
     detach();
     latest.current.voice.cancel();
   }
+  function discard() {
+    const turn = owner.current;
+    const current = latest.current;
+    if (!turn || turn.releasedDraft || turn.scope !== current.scope) return false;
+    cancel();
+    if (turn.mode === "dictate" && current.insertion().base === turn.base) {
+      // The editor may still have the preview's collapsed caret.
+      current.commit(turn.base, turn.range, false);
+    }
+    return true;
+  }
   function cancelFinishingDictation() {
     if (owner.current?.releasedDraft) cancel();
   }
@@ -79,6 +90,16 @@ export function useComposerSpeechActions(options: Options) {
     detach();
   }, [scope, voice.status]);
 
+  function reviseReleasedDraft(turn: ComposerRecording, words: string) {
+    const released = turn.releasedDraft;
+    if (!released || released.words === words || owner.current !== turn || latest.current.scope !== turn.scope) return;
+    const target = latest.current.insertion();
+    if (target.base !== released.text) return;
+    const { draft, selection } = reviseVoiceText(turn, released, words, target.range);
+    turn.releasedDraft = draft;
+    if (draft.text !== target.base) latest.current.commit(draft.text, selection, false);
+  }
+
   function begin(kind: Mode) {
     const current = latest.current;
     if ((owner.current && !owner.current.releasedDraft) || !current.enabled || !current.canStart()) return false;
@@ -89,7 +110,10 @@ export function useComposerSpeechActions(options: Options) {
       mode: kind, released: false, lastSnapshot: "" };
     // Recognition can retract text and fail in the same native event batch.
     // Keep the segment's last result even when React never paints that update.
-    if (!current.voice.start((text) => { turn.lastSnapshot = text; })) return false;
+    if (!current.voice.start((text) => {
+      turn.lastSnapshot = text;
+      reviseReleasedDraft(turn, text);
+    })) return false;
     owner.current = turn;
     setMode(kind);
     setAction("send");
@@ -99,7 +123,7 @@ export function useComposerSpeechActions(options: Options) {
   function finish(outcome: VoiceHoldAction) {
     const turn = owner.current;
     if (!turn || turn.released || turn.scope !== latest.current.scope) return;
-    if (outcome === "cancel") { cancel(); return; }
+    if (outcome === "cancel") { discard(); return; }
     turn.released = true;
     setAction(outcome);
     if (turn.mode === "dictate") {
@@ -113,13 +137,11 @@ export function useComposerSpeechActions(options: Options) {
       setMode(null);
     }
     const current = () => owner.current === turn && latest.current.scope === turn.scope;
-    void latest.current.voice.finish({ silentIfPreparing: turn.mode === "dictate" }).then(async (text) => {
+    const dictation = turn.mode === "dictate";
+    void latest.current.voice.finish({ silentIfPreparing: dictation, previewWhileTranscribing: dictation }).then(async (text) => {
       if (!current()) return;
       if (turn.releasedDraft) {
-        const target = latest.current.insertion();
-        if (target.base !== turn.releasedDraft.text) return;
-        const result = reviseVoiceText(turn, turn.releasedDraft, text || turn.lastSnapshot, target.range);
-        if (result.text !== target.base) latest.current.commit(result.text, result.selection, false);
+        reviseReleasedDraft(turn, text || turn.lastSnapshot);
       } else if (outcome === "edit") {
         save(turn, text || turn.lastSnapshot, true);
       } else if (text) {
@@ -147,5 +169,5 @@ export function useComposerSpeechActions(options: Options) {
     if (voice.inputEnded && voice.status === "recording" && owner.current?.mode === "dictate") stopDictation();
   }, [voice.inputEnded, voice.status]);
   return { attempt, owner, mode: attempt ? mode : null, finishingDictation, action, setAction,
-    begin, finish, cancel, cancelFinishingDictation, stopDictation, takeOverDictation };
+    begin, finish, cancel, discard, cancelFinishingDictation, stopDictation, takeOverDictation };
 }

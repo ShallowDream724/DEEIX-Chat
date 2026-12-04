@@ -7,7 +7,7 @@ const { outputFiles: [bundle] } = await build({
   entryPoints: [fileURLToPath(new URL('./pcm.ts', import.meta.url))],
   format: 'esm', platform: 'node', write: false,
 });
-const { resampleToMono16k } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
+const { pcmSpeechLevel, resampleToMono16k } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
 
 test('16 kHz mono preserves all 512 samples in an owned buffer', () => {
   const samples = Int16Array.from({ length: 512 }, (_, index) => index * 113 - 30000);
@@ -52,4 +52,28 @@ test('44.1 kHz stereo downmix retains unfinished sample groups between callbacks
 
   assert.equal(chunks[0].byteLength, 0);
   assert.deepEqual(Buffer.concat(chunks), Buffer.from(expected.buffer));
+});
+
+function speechLevel(db, duration = 100, activeDuration = duration) {
+  const sampleRate = 16000;
+  const amplitude = Math.SQRT2 * 32768 * 10 ** (db / 20);
+  const samples = Int16Array.from({ length: duration * 16 }, (_, index) =>
+    index < activeDuration * 16 ? Math.round(amplitude * Math.sin(2 * Math.PI * 200 * index / sampleRate)) : 0);
+  return pcmSpeechLevel({ data: samples.buffer, channels: 1, sampleRate, timestamp: 0 });
+}
+
+test('the PCM meter separates the noise floor and soft speech while leaving room above loud speech', () => {
+  assert.equal(speechLevel(-Infinity), 0);
+  assert.equal(speechLevel(-65), 0);
+  assert.ok(speechLevel(-52) < 0.1);
+  assert.ok(speechLevel(-42) > 0.24);
+  assert.ok(speechLevel(-34) - speechLevel(-42) > 0.17);
+  assert.ok(speechLevel(-12) - speechLevel(-34) > 0.2);
+  assert.ok(speechLevel(-12) < 0.9);
+});
+
+test('a short syllable remains visible when the rest of the microphone buffer is quiet', () => {
+  const sustained = speechLevel(-35);
+  assert.ok(sustained - speechLevel(-35, 100, 20) < 0.05);
+  assert.ok(Math.abs(sustained - speechLevel(-35, 20)) < 0.01);
 });
