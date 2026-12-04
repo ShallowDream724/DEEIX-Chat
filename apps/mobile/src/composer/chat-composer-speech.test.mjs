@@ -188,7 +188,7 @@ Object.assign(mocks, chatScreenMocks);
 
 globalThis.__deeixComposerSpeechMocks = mocks;
 const { outputFiles: [bundle] } = await build({
-  stdin: { contents: "export { ChatComposer } from './chat-composer';\nexport { ChatScreen } from '../chat/ui/chat-screen';",
+  stdin: { contents: "export { ChatComposer } from './chat-composer';\nexport { ChatScreen } from '../chat/ui/chat-screen';\nexport { WindowKeyboardInsetActive } from '../system/window-keyboard';",
     resolveDir: fileURLToPath(new URL('./', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, jsx: 'automatic', write: false, loader: { '.png': 'empty' },
   plugins: [{ name: 'composer-native-host', setup(builder) {
@@ -206,7 +206,7 @@ const { outputFiles: [bundle] } = await build({
   } }],
 });
 const source = `${bundle.text}\n//# sourceURL=deeix-chat-composer-speech-test-bundle.mjs`;
-const { ChatComposer, ChatScreen } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const { ChatComposer, ChatScreen, WindowKeyboardInsetActive } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 delete globalThis.__deeixComposerSpeechMocks;
 
 const origin = 'https://offline.invalid';
@@ -267,7 +267,9 @@ async function mount(t, { draft = '', dark = false, direct = false, relayProvide
       models, expanded, onExpandedChange, viewport, accountKey: state.accountKey, sessionID: state.sessionID,
       conversationKey: state.conversationKey, session: speechSession, ref: state.handle });
   }
-  const render = () => root.render(messages ? createElement(ChatScreen, { session, onWorkspace: noop, onLogout: noop }) : createElement(Parent));
+  let keyboardInsetActive = false;
+  const render = () => root.render(createElement(WindowKeyboardInsetActive.Provider, { value: keyboardInsetActive },
+    messages ? createElement(ChatScreen, { session, onWorkspace: noop, onLogout: noop }) : createElement(Parent)));
   t.after(async () => {
     try { await act(async () => root.unmount()); }
     finally {
@@ -289,6 +291,7 @@ async function mount(t, { draft = '', dark = false, direct = false, relayProvide
   const label = (value) => find((props) => props.accessibilityLabel === value);
   return Object.assign(state, {
     find, label,
+    setKeyboardInsetActive: (active) => act(async () => { keyboardInsetActive = active; render(); }),
     input: () => find(({ name }) => name === 'TextInput'),
     surface: () => find(({ onResponderGrant }) => Boolean(onResponderGrant)),
     text: (value) => find(({ name }, node) => name === 'Text' && node.textContent === value),
@@ -323,6 +326,43 @@ async function mount(t, { draft = '', dark = false, direct = false, relayProvide
     release: (x) => act(async () => state.surface().props.onResponderRelease(contact(x, 0))),
   });
 }
+
+for (const [dx, prompt, tint] of [[-64, '松手取消', '#9e3643'], [62, '松手编辑文字', '#00776a']]) {
+  test(`a text hold reveals the current ${prompt} gesture when the keyboard finishes closing`, async (t) => {
+    const chat = await mount(t);
+    await chat.nativeFocus();
+    await chat.setKeyboardInsetActive(true);
+    const recording = await chat.hold();
+    await chat.move(dx);
+    await act(async () => recording.snapshot('键盘收起期间的预览'));
+    assert.equal(chat.text('左滑取消'), undefined);
+    assert.equal(chat.text('键盘收起期间的预览'), undefined);
+    assert.equal(chat.find(({ id }) => id === 'voice-hold-arc'), undefined);
+
+    await chat.setKeyboardInsetActive(false);
+    assert.ok(chat.text('左滑取消'));
+    assert.ok(chat.text(prompt));
+    assert.ok(chat.text('键盘收起期间的预览'));
+    assert.ok(chat.find(({ stopColor }) => stopColor === tint));
+    assert.equal(chat.captures.length, 1);
+    await chat.release(dx);
+    assert.equal(recording.signal.aborted, dx < 0);
+    assert.equal(recording.finishes, dx > 0 ? 1 : 0);
+  });
+}
+
+test('canceling before the keyboard finishes closing never reveals the recording layer', async (t) => {
+  const chat = await mount(t);
+  await chat.nativeFocus();
+  await chat.setKeyboardInsetActive(true);
+  const recording = await chat.hold();
+  await chat.move(-64);
+  await chat.release(-64);
+  await chat.setKeyboardInsetActive(false);
+  assert.ok(recording.signal.aborted);
+  assert.equal(chat.text('左滑取消'), undefined);
+  assert.deepEqual(chat.sends, []);
+});
 
 test('an existing draft stays a native editor during a normal long press', async (t) => {
   const chat = await mount(t, { draft: '保留原有草稿' });

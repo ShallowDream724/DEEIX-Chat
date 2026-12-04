@@ -4,7 +4,7 @@ import {
   ArrowUp, BookOpen, FileText, Images, Maximize2, Minimize2,
   Paperclip, Square, Sparkles, Wrench, X,
 } from "lucide-react-native";
-import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator, BackHandler, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
 } from "react-native";
@@ -13,6 +13,7 @@ import { deleteCapture } from "../media/attachments";
 import { disposePreparedAttachments } from "../pictures/prepare-attachment";
 import { cameraFollowUpContext } from "../question-answers/question-context";
 import { solveCameraQuestions } from "../question-answers/solve-questions";
+import { WindowKeyboardInsetActive } from "../system/window-keyboard";
 import type { CameraFollowUpInput, CameraSubmitDetails, CameraVisionOptions } from "../vision/camera-vision-api";
 import { CommandMenu } from "./command-menu";
 import { InputGlyph } from "./input-glyph";
@@ -1019,7 +1020,9 @@ export function ChatComposer({
 }
 
 function HoldFeedback({ segment, transcript, ...overlay }: Parameters<typeof VoiceHoldOverlay>[0] & { segment: number }) {
+  const keyboardInsetActive = useContext(WindowKeyboardInsetActive);
   const preview = useVoicePreview({ segmentKey: segment, active: true, snapshot: transcript ?? "", immediate: !overlay.holding });
+  if (keyboardInsetActive) return null;
   return <VoiceHoldOverlay {...overlay} transcript={preview} />;
 }
 

@@ -21,6 +21,7 @@ import {
 	initialWindowMetrics,
 } from "react-native-safe-area-context";
 import { ChatScreen } from "./src/chat/ui/chat-screen";
+import { WindowKeyboardInsetActive } from "./src/system/window-keyboard";
 import { AnnouncementHost } from "./src/announcements/announcement-host";
 import { LoginScreen } from "./src/session/LoginScreen";
 import { needsOnboarding, OnboardingScreen } from "./src/session/OnboardingScreen";
@@ -148,7 +149,9 @@ function ApplicationWindow({ children }: { children: React.ReactNode }) {
 				onKeyboardInset={setKeyboardInset}
 			/>
 			<View style={[styles.full, { marginBottom: keyboardInset }]}>
-				{children}
+				<WindowKeyboardInsetActive.Provider value={keyboardInset > 0}>
+					{children}
+				</WindowKeyboardInsetActive.Provider>
 			</View>
 		</View>
 	);
