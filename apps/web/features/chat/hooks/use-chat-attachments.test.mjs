@@ -21,6 +21,7 @@ const deferred = () => { let resolve; const promise = new Promise((yes) => { res
 const sourceFile = () => new File(["image"], "image.png", { type: "image/png" });
 const attachment = (fileID, previewURL) => ({ fileID, fileName: `${fileID}.png`, mimeType: "image/png", sizeBytes: 5, previewURL });
 const uploaded = (fileID = "B") => ({ file: { ...attachment(fileID), processingReady: true }, reused: false, quota: {}, preparedFile: sourceFile() });
+const nativeSupportMessages = JSON.parse(readFileSync(new URL("../../../i18n/messages/en-US/chat.json", import.meta.url), "utf8")).attachments.nativeSupport;
 
 function harness({
   existing = [], upload = async () => uploaded(), detectImage = async () => true,
@@ -33,8 +34,16 @@ function harness({
   let props;
   let result;
   let session = "session-a";
-  const calls = { upload: [], append: [], localPrep: [], preflight: [] };
+  let readiness = {};
+  const calls = { upload: [], append: [], localPrep: [], preflight: [], warnings: [] };
   const stable = (key) => key;
+  const translate = (key, values) => {
+    if (!key.startsWith("nativeSupport.")) return key;
+    const message = key.split(".").slice(1).reduce((messages, part) => messages[part], nativeSupportMessages);
+    return message.replace(/\{(\w+)\}/g, (_, name) => values[name]);
+  };
+  const listFormat = new Intl.ListFormat("en-US");
+  const formatter = { list: (values) => listFormat.format(values) };
   const memo = (factory, deps) => {
     const index = cursor++;
     const previous = slots[index];
@@ -52,11 +61,11 @@ function harness({
     },
   };
   hooks.useLayoutEffect = hooks.useEffect;
-  const toast = { error() {}, success() {} };
+  const toast = { error() {}, success() {}, warning: (title, details) => calls.warnings.push({ title, ...details }) };
   const bulk = load(bulkSource, { sonner: { toast } });
   const dependencies = {
-    react: hooks, "next-intl": { useTranslations: () => stable }, sonner: { toast },
-    "@/features/chat/hooks/use-chat-native-readiness": { useChatNativeReadiness: () => ({}) },
+    react: hooks, "next-intl": { useTranslations: () => translate, useFormatter: () => formatter }, sonner: { toast },
+    "@/features/chat/hooks/use-chat-native-readiness": { useChatNativeReadiness: () => readiness },
     "@/features/chat/utils/attachments": { inferUploadCategory: () => "image", resolveUploadPolicyRejection: (file) => { calls.preflight.push(file); return rejectByPolicy(file); } },
     "@/features/chat/utils/browser-media": {}, "@/features/chat/utils/chat-runtime": { resolveMaxFilesPerMessage: () => 10 },
     "@/i18n/use-localized-error": { useLocalizedErrorMessage: () => stable },
@@ -81,7 +90,7 @@ function harness({
     return result;
   };
   const settle = async () => { for (let index = 0; index < 10; index += 1) { await Promise.resolve(); render(); } return result; };
-  return { render, settle, calls, current: () => result, setSession: (value) => { session = value; }, unmount: () => { for (const slot of slots) slot?.cleanup?.(); } };
+  return { render, settle, calls, current: () => result, setSession: (value) => { session = value; }, setReadiness: (value) => { readiness = value; }, unmount: () => { for (const slot of slots) slot?.cleanup?.(); } };
 }
 
 async function withURLs(callback) {
@@ -178,4 +187,55 @@ test("an upload completed after switching conversations appends only to its orig
   assert.equal(h.calls.append[0][1][0].fileID, "old-a");
   assert.equal(result[0].previewURL, undefined);
   assert.deepEqual(urls.revoked, urls.created);
+}));
+
+test("an upload batch warns once after readiness confirms the attached files' native support", () => withURLs(async () => {
+  const batchFiles = ["report-1", "report-2", "interview"].map((name) => new File([name], name));
+  const h = harness({ upload: async (_token, file) => ({ ...uploaded(file.name), reused: true }) });
+  h.render(); await h.settle();
+  const attachments = await h.current().onUploadFiles(batchFiles);
+  h.render({ attachments });
+  assert.deepEqual(h.calls.warnings, []);
+
+  const files = [
+    { fileID: "report-1", nativeSupport: "none", nativeFileType: "pdf" },
+    { fileID: "report-2", nativeSupport: "none", nativeFileType: "pdf" },
+    { fileID: "interview", nativeSupport: "partial", nativeFileType: "audio" },
+  ];
+  h.setReadiness({ files });
+  h.render();
+  assert.deepEqual(h.calls.warnings, [{
+    title: "Limited native support for uploaded files",
+    description: "The selected model lacks native support for some files (PDF). Other files have native support on only some channels (audio). The app needs to parse PDF when native support is unavailable. Sending audio requires a channel that supports the file format.",
+  }]);
+
+  h.setReadiness({ files: [...files] });
+  h.render({ attachments: attachments.map((file) => ({ ...file, processingReady: true })) });
+  assert.equal(h.calls.warnings.length, 1);
+}));
+
+test("existing attachments and uploads interrupted by a model change or readiness failure cannot trigger a warning", () => withURLs(async () => {
+  const files = [{ fileID: "B", nativeSupport: "partial", nativeFileType: "pdf" }];
+  const existing = harness({ existing: [attachment("B")] });
+  existing.render(); await existing.settle();
+  await existing.current().onUploadFiles([sourceFile()]);
+  existing.setReadiness({ files });
+  existing.render();
+  assert.deepEqual(existing.calls.warnings, []);
+
+  for (const interruption of ["model", "unavailable"]) {
+    const h = harness();
+    h.render(); await h.settle();
+    const attachments = await h.current().onUploadFiles([sourceFile()]);
+    h.render({ attachments });
+    if (interruption === "model") {
+      h.render({ model: "other" });
+    } else {
+      h.setReadiness({ unavailable: true });
+      h.render();
+    }
+    h.setReadiness({ files });
+    h.render({ model: "model" });
+    assert.deepEqual(h.calls.warnings, []);
+  }
 }));

@@ -16,6 +16,7 @@ const AGENT_TRACE_STEP_VALUE = "details";
 export function AgentTraceStep({
   icon,
   title,
+  adornment,
   status,
   duration,
   open,
@@ -27,6 +28,7 @@ export function AgentTraceStep({
 }: {
   icon: ReactNode;
   title: string;
+  adornment?: ReactNode;
   status?: string;
   duration?: string;
   open: boolean;
@@ -58,13 +60,14 @@ export function AgentTraceStep({
           >
             <span
               className={cn(
-                "shrink-0 font-medium text-muted-foreground/82 transition-colors group-hover/agent-trace-step:text-foreground",
+                "min-w-0 truncate font-medium text-muted-foreground/82 transition-colors group-hover/agent-trace-step:text-foreground",
                 failed && "text-destructive/85 group-hover/agent-trace-step:text-destructive",
                 loading && "shimmer",
               )}
             >
               {title}
             </span>
+            {adornment}
             {status ? <span className="shrink-0 font-normal text-muted-foreground/58">{status}</span> : null}
             {duration ? (
               <span className="shrink-0 font-normal tabular-nums text-muted-foreground/58">{duration}</span>

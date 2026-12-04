@@ -46,6 +46,7 @@ type paymentCheckoutPreparation struct {
 	cancelURL  string
 	notifyURL  string
 	epayType   string
+	expiresAt  int64
 }
 
 // CreateCheckout godoc
@@ -61,12 +62,33 @@ type paymentCheckoutPreparation struct {
 // @Failure 500 {object} ErrorDoc
 // @Router /billing/payments/checkout [post]
 func (h *Handler) CreateCheckout(c *gin.Context) {
+	h.createCheckout(c, "")
+}
+
+func (h *Handler) createCheckout(c *gin.Context, attempt string) {
 	var req CreateCheckoutRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.InvalidRequestBody(c, err)
 		return
 	}
-	settings, err := h.resolvePaymentSettings(c.Request.Context())
+	ctx := c.Request.Context()
+	userID := middleware.MustUserID(c)
+	orderType := resolveCheckoutOrderType(req)
+	var order *domainbilling.PaymentOrder
+	var plan *domainbilling.Plan
+	var identity *appbilling.CheckoutAttempt
+	if attempt != "" {
+		identity = &appbilling.CheckoutAttempt{OrderNo: mobileOrderNo(userID, attempt), RequestHash: mobileCheckoutRequestHash(req)}
+		var done bool
+		order, done = h.findMobileCheckout(c, userID, identity)
+		if done {
+			return
+		}
+		if order != nil {
+			req.PaymentProvider = order.Provider
+		}
+	}
+	settings, err := h.resolvePaymentSettings(ctx)
 	if err != nil {
 		response.InternalError(c, err)
 		return
@@ -76,35 +98,42 @@ func (h *Handler) CreateCheckout(c *gin.Context) {
 		response.ErrorFrom(c, http.StatusBadRequest, errPaymentProviderUnavailable)
 		return
 	}
-	preparation, err := h.preparePaymentCheckout(c, provider, settings, req)
+	preparation, err := h.preparePaymentCheckout(c, provider, settings, req, attempt)
 	if err != nil {
 		h.respondPaymentCheckoutError(c, provider, "validate", err)
 		return
 	}
 
-	userID := middleware.MustUserID(c)
-	orderType := resolveCheckoutOrderType(req)
-	var order *domainbilling.PaymentOrder
-	var plan *domainbilling.Plan
-	switch orderType {
-	case domainbilling.PaymentOrderTypeTopUp:
-		order, err = h.service.CreateTopUpPaymentOrder(c.Request.Context(), appbilling.TopUpPaymentOrderInput{
+	if order == nil && orderType == domainbilling.PaymentOrderTypeTopUp {
+		order, err = h.service.CreateTopUpPaymentOrder(ctx, appbilling.TopUpPaymentOrderInput{
 			UserID:               userID,
 			AmountMinorUnits:     req.AmountMinorUnits,
 			AmountCurrency:       settings.DisplayCurrency,
 			Provider:             provider,
 			USDToCNYRate:         settings.USDToCNYRate,
 			PreferredPayCurrency: settings.DisplayCurrency,
+			CheckoutAttempt:      identity,
 		})
-	default:
-		order, plan, _, err = h.service.CreatePaymentOrder(c.Request.Context(), appbilling.PaymentOrderInput{
+	} else if order == nil {
+		order, plan, _, err = h.service.CreatePaymentOrder(ctx, appbilling.PaymentOrderInput{
 			UserID:               userID,
 			PriceID:              req.PriceID,
 			Cycles:               optionalIntValue(req.Cycles),
 			Provider:             provider,
 			USDToCNYRate:         settings.USDToCNYRate,
 			PreferredPayCurrency: settings.DisplayCurrency,
+			CheckoutAttempt:      identity,
 		})
+	}
+	if identity != nil && errors.Is(err, appbilling.ErrCheckoutAttemptConflict) {
+		var done bool
+		order, done = h.findMobileCheckout(c, userID, identity)
+		if done {
+			return
+		}
+		if order != nil {
+			err = nil
+		}
 	}
 	if err != nil {
 		if isPublicPaymentOrderError(err) {
@@ -113,6 +142,16 @@ func (h *Handler) CreateCheckout(c *gin.Context) {
 			response.InternalError(c, err)
 		}
 		return
+	}
+	if identity != nil {
+		if order.Provider != provider {
+			response.ErrorWithCode(c, http.StatusConflict, "payment.provider_unavailable")
+			return
+		}
+		plan = mobileCheckoutSnapshot(order).plan()
+		if order.ExpiredAt != nil {
+			preparation.expiresAt = order.ExpiredAt.Unix()
+		}
 	}
 
 	checkoutID := ""
@@ -129,12 +168,19 @@ func (h *Handler) CreateCheckout(c *gin.Context) {
 		h.respondPaymentCheckoutError(c, provider, "create", err)
 		return
 	}
-	if err = h.service.AttachPaymentCheckout(c.Request.Context(), order.OrderNo, checkoutID, checkoutURL); err != nil {
+	if err = h.service.AttachPaymentCheckout(ctx, order.OrderNo, checkoutID, checkoutURL); err != nil {
 		response.InternalError(c, fmt.Errorf("attach payment checkout provider=%s order_no=%s: %w", provider, order.OrderNo, err))
 		return
 	}
 	order.ExternalCheckoutID = checkoutID
 	order.CheckoutURL = checkoutURL
+	if identity != nil {
+		order, err = h.service.GetPaymentOrder(ctx, identity.OrderNo)
+		if err != nil {
+			response.InternalError(c, err)
+			return
+		}
+	}
 
 	h.recordAudit(
 		c,
@@ -155,7 +201,11 @@ func (h *Handler) CreateCheckout(c *gin.Context) {
 		},
 	)
 
-	response.Success(c, CheckoutDataResponse{Checkout: toCheckoutResponse(order)})
+	if identity != nil {
+		writeMobileCheckout(c, order)
+	} else {
+		response.Success(c, CheckoutDataResponse{Checkout: toCheckoutResponse(order)})
+	}
 }
 
 // StripeWebhook godoc
@@ -186,8 +236,9 @@ func (h *Handler) StripeWebhook(c *gin.Context) {
 	}
 
 	var event struct {
-		Type string `json:"type"`
-		Data struct {
+		Type    string `json:"type"`
+		Created int64  `json:"created"`
+		Data    struct {
 			Object stripeCheckoutSession `json:"object"`
 		} `json:"data"`
 	}
@@ -195,18 +246,28 @@ func (h *Handler) StripeWebhook(c *gin.Context) {
 		response.ErrorFrom(c, http.StatusBadRequest, errInvalidStripeEvent)
 		return
 	}
-	if event.Type != "checkout.session.completed" {
+	var closedStatus string
+	switch event.Type {
+	case "checkout.session.completed", "checkout.session.async_payment_succeeded":
+	case "checkout.session.expired":
+		closedStatus = domainbilling.PaymentStatusExpired
+	case "checkout.session.async_payment_failed":
+		closedStatus = domainbilling.PaymentStatusFailed
+	default:
 		response.Success(c, PaymentWebhookIgnoredResponse{Ignored: true})
 		return
 	}
 	session := event.Data.Object
-	if session.PaymentStatus != "" && session.PaymentStatus != "paid" {
-		response.Success(c, PaymentWebhookIgnoredResponse{Ignored: true})
-		return
-	}
 	orderNo := strings.TrimSpace(session.Metadata["order_no"])
 	if orderNo == "" {
 		orderNo = strings.TrimSpace(session.ClientReferenceID)
+	}
+	providerExpiry := domainbilling.PaymentExpiryManagedByProvider(orderNo)
+	if (!providerExpiry && event.Type != "checkout.session.completed") ||
+		(closedStatus == "" && session.PaymentStatus != "paid" && (providerExpiry || session.PaymentStatus != "")) ||
+		(closedStatus != "" && session.PaymentStatus == "paid") {
+		response.Success(c, PaymentWebhookIgnoredResponse{Ignored: true})
+		return
 	}
 	if orderNo == "" {
 		response.ErrorFrom(c, http.StatusBadRequest, errOrderNoRequired)
@@ -221,7 +282,19 @@ func (h *Handler) StripeWebhook(c *gin.Context) {
 		writePaymentWebhookError(c, err)
 		return
 	}
-	order, activated, err := h.service.CompletePaymentOrder(c.Request.Context(), orderNo, textutil.FirstNonEmpty(session.PaymentIntent, session.ID), time.Now())
+	if closedStatus != "" {
+		if err = h.service.ClosePaymentOrder(c.Request.Context(), orderNo, closedStatus); err != nil {
+			writePaymentWebhookError(c, err)
+			return
+		}
+		response.Success(c, PaymentWebhookOKResponse{OK: true})
+		return
+	}
+	paidAt := time.Now()
+	if event.Created > 0 && providerExpiry {
+		paidAt = time.Unix(event.Created, 0)
+	}
+	order, activated, err := h.service.CompletePaymentOrder(c.Request.Context(), orderNo, textutil.FirstNonEmpty(session.PaymentIntent, session.ID), paidAt)
 	if err != nil {
 		writePaymentWebhookError(c, err)
 		return
@@ -301,19 +374,26 @@ func (h *Handler) preparePaymentCheckout(
 	provider string,
 	settings billingPaymentSettings,
 	req CreateCheckoutRequest,
+	attempt string,
 ) (paymentCheckoutPreparation, error) {
 	preparation := paymentCheckoutPreparation{}
+	returnURL := func(raw string, path string) (string, error) {
+		if attempt != "" {
+			return h.paymentNotifyURL(c, "/api/v1"+mobileCheckoutReturnPath+"/"+attempt)
+		}
+		return h.paymentReturnURL(c, raw, path)
+	}
 	switch provider {
 	case domainbilling.PaymentProviderStripe:
 		if strings.TrimSpace(settings.StripeSecretKey) == "" {
 			return preparation, appbilling.ErrPaymentProviderUnavailable
 		}
 		var err error
-		preparation.successURL, err = h.paymentReturnURL(c, req.SuccessURL, "/settings/subscription?payment=success")
+		preparation.successURL, err = returnURL(req.SuccessURL, "/settings/subscription?payment=success")
 		if err != nil {
 			return preparation, err
 		}
-		preparation.cancelURL, err = h.paymentReturnURL(c, req.CancelURL, "/settings/subscription?payment=cancel")
+		preparation.cancelURL, err = returnURL(req.CancelURL, "/settings/subscription?payment=cancel")
 		if err != nil {
 			return preparation, err
 		}
@@ -333,7 +413,7 @@ func (h *Handler) preparePaymentCheckout(
 		if err != nil {
 			return preparation, err
 		}
-		preparation.successURL, err = h.paymentReturnURL(c, req.SuccessURL, "/settings/subscription?payment=success")
+		preparation.successURL, err = returnURL(req.SuccessURL, "/settings/subscription?payment=success")
 		if err != nil {
 			return preparation, err
 		}
@@ -396,6 +476,7 @@ func (h *Handler) createStripeCheckoutSession(
 		SecretKey:  settings.StripeSecretKey,
 		SuccessURL: preparation.successURL,
 		CancelURL:  preparation.cancelURL,
+		ExpiresAt:  preparation.expiresAt,
 		Order:      order,
 		Plan:       plan,
 	})

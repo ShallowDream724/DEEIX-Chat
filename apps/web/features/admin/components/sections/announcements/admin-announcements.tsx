@@ -285,13 +285,10 @@ export function AdminAnnouncementsPage() {
   }
 
   return (
-    <div className="space-y-3 pb-10">
-      <div className="flex h-10 items-center px-1">
-        <h3 className="text-sm font-semibold">{t("title")}</h3>
-      </div>
-
+    <section className="space-y-3 pb-10">
       <div className="space-y-3">
         <TableToolbar
+          heading={t("title")}
           query={query}
           onQueryChange={(value) => {
             setQuery(value);
@@ -348,9 +345,17 @@ export function AdminAnnouncementsPage() {
           loading={loading || saving}
           onRefresh={load}
         >
-          <Button type="button" size="sm" onClick={openCreate} disabled={loading || saving}>
+          <Button
+            type="button"
+            size="sm"
+            className="size-8 px-0 sm:h-7 sm:w-auto sm:px-3"
+            onClick={openCreate}
+            disabled={loading || saving}
+            aria-label={t("create")}
+            title={t("create")}
+          >
             <Plus className="size-3.5 stroke-1" />
-            {t("create")}
+            <span className="hidden sm:inline">{t("create")}</span>
           </Button>
         </TableToolbar>
 
@@ -603,6 +608,6 @@ export function AdminAnnouncementsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </section>
   );
 }

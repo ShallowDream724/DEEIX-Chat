@@ -25,7 +25,8 @@ var (
 	// ErrConversationShareSchemaOutdated 会话分享表结构未更新。
 	ErrConversationShareSchemaOutdated = apperr.NewMasked("conversation_share.schema_outdated", "conversation share schema is outdated", "conversation share schema outdated")
 	// ErrInvalidConversationTitle 会话标题不合法。
-	ErrInvalidConversationTitle = apperr.New("conversation.invalid_title", "invalid conversation title")
+	ErrInvalidConversationTitle  = apperr.New("conversation.invalid_title", "invalid conversation title")
+	ErrConversationTitleConflict = apperr.New("conversation.title_conflict", "conversation title changed while editing")
 	// ErrInvalidConversationLabels 会话标签不合法。
 	ErrInvalidConversationLabels = apperr.New("request.invalid_conversation_labels", "invalid conversation labels")
 	// ErrConversationProjectNotFound 会话项目不存在或无权限。
@@ -59,6 +60,12 @@ var (
 	ErrImageProcessingFailed = apperr.New("file.image_processing_failed", "The image could not be prepared. Optimize the image and upload it again.")
 	// ErrUnsupportedImageAnimation 动画或无法确认动画状态的图片尚不支持发送。
 	ErrUnsupportedImageAnimation = apperr.New("file.animation_unsupported", "Animated images are not supported. Upload a static image.")
+	// ErrVisionDisabled 相机分析功能或所选模式未启用。
+	ErrVisionDisabled = apperr.New("vision.disabled", "camera analysis is unavailable")
+	// ErrVisionInvalidInput 相机分析请求不合法。
+	ErrVisionInvalidInput = apperr.New("vision.invalid_input", "invalid camera analysis request")
+	// ErrVisionInvalidResult 模型返回的相机分析结果无法读取。
+	ErrVisionInvalidResult = apperr.New("vision.invalid_result", "the model returned an unreadable camera analysis")
 	// ErrFileTooLargeForFullContext 文件过大，无法全文注入。
 	ErrFileTooLargeForFullContext = apperr.NewMasked("file.too_large_for_context", "file is too large for full context", "file too large for full context")
 	// ErrEmbeddingUnavailable 当前未配置可用 embedding，无法处理大文档 / RAG。
@@ -103,6 +110,7 @@ var (
 	ErrMessageEditTargetInvalid = apperr.NewMasked("message.edit_target_invalid", "message edit target invalid", "invalid message edit target")
 	// ErrMessageEditStateInvalid 当前消息状态不允许编辑。
 	ErrMessageEditStateInvalid = apperr.NewMasked("message.edit_state_invalid", "message edit state invalid", "invalid message edit state")
+	ErrMessageContentConflict  = apperr.New("message.content_conflict", "message content changed while editing")
 	// ErrMessageForkStateInvalid 当前消息状态不允许 fork。
 	ErrMessageForkStateInvalid = apperr.New("conversation.message_fork_state_invalid", "message is still generating")
 	// ErrMessageForkTargetInvalid 当前消息角色不允许 fork。

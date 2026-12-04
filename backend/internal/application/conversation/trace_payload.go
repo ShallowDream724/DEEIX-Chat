@@ -76,7 +76,9 @@ type traceCitation struct {
 type traceToolCall struct {
 	ToolCallID         string                   `json:"tool_call_id,omitempty"`
 	Name               string                   `json:"name,omitempty"`
+	DisplayName        string                   `json:"display_name,omitempty"`
 	Type               string                   `json:"type,omitempty"`
+	Action             string                   `json:"action,omitempty"`
 	Status             string                   `json:"status,omitempty"`
 	LatencyMS          int64                    `json:"latency_ms,omitempty"`
 	Error              string                   `json:"error,omitempty"`

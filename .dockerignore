@@ -18,9 +18,10 @@ apps/web/package-lock.json
 backend/storage
 storage
 tmp
-# The image only builds the web app and the API; the desktop shell and local build
-# artifacts would otherwise be walked for every COPY.
+# The image builds the web app and API. Keep the native clients and their
+# local build artifacts out of the build context.
 apps/desktop
+apps/mobile
 **/target
 **/*.tsbuildinfo
 **/__pycache__

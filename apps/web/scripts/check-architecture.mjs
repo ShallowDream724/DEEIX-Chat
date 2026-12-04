@@ -6,6 +6,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ADMIN_SECTIONS } from "@deeix/core";
 
 // fileURLToPath, not URL.pathname: the latter yields "/E:/..." on Windows.
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -79,8 +80,7 @@ const rules = [
     match: (file) => /^app\/\(app\)\/\(project\)\/admin\/[^/]+\/page\.tsx$/.test(file.path),
     allow: (file) => {
       const section = file.path.split("/").at(-2);
-      const table = files.find((f) => f.path === "features/admin/model/admin-sections.ts");
-      return table !== undefined && new RegExp(`href:\\s*["']/${section}["']`).test(table.source);
+      return ADMIN_SECTIONS.some((entry) => entry.href === `/${section}`);
     },
   },
   {
@@ -97,11 +97,9 @@ const rules = [
         return existsSync(join(root, ADMIN_ROUTE_DIR, section, "page.tsx"));
       }
       const section = file.path.split("/").at(-2);
-      const table = files.find((f) => f.path === "features/admin/model/admin-sections.ts");
       return (
         existsSync(join(root, ADMIN_SECTIONS_DIR, section, `admin-${section}.tsx`)) &&
-        table !== undefined &&
-        new RegExp(`id:\\s*["']${section}["'][^}]*href:\\s*["']/${section}["']`).test(table.source)
+        ADMIN_SECTIONS.some((entry) => entry.id === section && entry.href === `/${section}`)
       );
     },
   },

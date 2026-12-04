@@ -23,9 +23,11 @@ type NativeReadinessInput struct {
 }
 
 type NativeFileReadiness struct {
-	FileID   string
-	Eligible bool
-	Reason   string
+	FileID         string
+	Eligible       bool
+	Reason         string
+	NativeSupport  string
+	NativeFileType string
 }
 
 type AttachmentReadinessIssue struct {
@@ -116,6 +118,7 @@ func (s *Service) GetNativeReadiness(ctx context.Context, input NativeReadinessI
 		}
 	}
 	currentCount := len(current)
+	unsupportedRouteCounts := make([]int, currentCount)
 	metadataCache := newNativeInputCache()
 	for i, route := range routes {
 		policy := resolveNativeInputPolicy(route, cfg.InputLimitsJSON)
@@ -153,13 +156,46 @@ func (s *Service) GetNativeReadiness(ctx context.Context, input NativeReadinessI
 			}}, routeIssues...)
 		}
 		for index, file := range result.Files {
-			if reason := reasons[file.FileID]; reason != "" && (file.Eligible || nativeReadinessReasonPriority(reason) > nativeReadinessReasonPriority(file.Reason)) {
+			reason := reasons[file.FileID]
+			if reason == "unsupported" {
+				unsupportedRouteCounts[index]++
+			}
+			if reason != "" && (file.Eligible || nativeReadinessReasonPriority(reason) > nativeReadinessReasonPriority(file.Reason)) {
 				result.Files[index].Eligible, result.Files[index].Reason = false, reason
 			}
 		}
 		result.Issues = intersectReadinessIssues(result.Issues, routeIssues, i == 0)
 	}
+	for i, count := range unsupportedRouteCounts {
+		if count == 0 {
+			continue
+		}
+		if fileType := nativeSupportNoticeFileType(current[i]); fileType != "" {
+			result.Files[i].NativeFileType = fileType
+			result.Files[i].NativeSupport = "partial"
+			if count == len(routes) {
+				result.Files[i].NativeSupport = "none"
+			}
+		}
+	}
 	return result, nil
+}
+
+func nativeSupportNoticeFileType(att AttachmentInput) string {
+	if isImageOriginal(att) {
+		return ""
+	}
+	if kind := nativeInputKindOf(att); kind != "" {
+		return string(kind)
+	}
+	switch strings.ToLower(strings.TrimSpace(att.FileCategory)) {
+	case fileCategoryWord, fileCategoryPresentation, fileCategoryExcel, "document":
+		return "document"
+	}
+	if deepSeekNativeDocument(att, true) {
+		return "document"
+	}
+	return ""
 }
 
 // These aggregates are lower bounds: converted images, repeated parts, text,

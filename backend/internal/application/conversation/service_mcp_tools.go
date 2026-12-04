@@ -30,6 +30,7 @@ type mcpToolCallBinding struct {
 	ServerID     uint
 	ServerName   string
 	ToolName     string
+	DisplayName  string
 	PriceNanousd int64
 }
 
@@ -158,6 +159,7 @@ func (s *Service) resolveSelectedToolRuntime(ctx context.Context, toolIDs []uint
 			ServerID:     server.ID,
 			ServerName:   server.Name,
 			ToolName:     tool.Name,
+			DisplayName:  strings.TrimSpace(tool.DisplayName),
 			PriceNanousd: tool.PriceNanousd,
 		}
 		if isAttachmentProcessor {

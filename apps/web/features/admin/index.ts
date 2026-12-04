@@ -21,3 +21,4 @@ export { AdminToolsPage } from "@/features/admin/components/sections/tools/admin
 export { AdminUpstreamsPage } from "@/features/admin/components/sections/upstreams/admin-upstreams";
 export { AdminUserKeysPage } from "@/features/admin/components/sections/user-keys/admin-user-keys";
 export { AdminUsersPage } from "@/features/admin/components/sections/users/admin-users";
+export { AdminVisionPage } from "@/features/admin/components/sections/vision/admin-vision";

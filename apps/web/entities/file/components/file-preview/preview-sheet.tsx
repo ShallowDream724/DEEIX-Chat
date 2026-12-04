@@ -1,5 +1,6 @@
 "use client";
 
+import { parseDelimitedRows } from "@deeix/core/files/delimited-rows";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { Maximize2, Minimize2 } from "lucide-react";
@@ -30,62 +31,6 @@ const SHEET_ZOOM = {
   step: 0.1,
   initial: 1,
 };
-
-function detectDelimiter(text: string): "," | "\t" {
-  const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
-  const tabCount = (firstLine.match(/\t/g) ?? []).length;
-  const commaCount = (firstLine.match(/,/g) ?? []).length;
-  return tabCount > commaCount ? "\t" : ",";
-}
-
-function parseDelimitedRows(text: string): string[][] {
-  const delimiter = detectDelimiter(text);
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let cell = "";
-  let quoted = false;
-
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index];
-    const next = text[index + 1];
-
-    if (char === "\"") {
-      if (quoted && next === "\"") {
-        cell += "\"";
-        index += 1;
-        continue;
-      }
-      quoted = !quoted;
-      continue;
-    }
-
-    if (!quoted && char === delimiter) {
-      row.push(cell);
-      cell = "";
-      continue;
-    }
-
-    if (!quoted && (char === "\n" || char === "\r")) {
-      if (char === "\r" && next === "\n") {
-        index += 1;
-      }
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = "";
-      continue;
-    }
-
-    cell += char;
-  }
-
-  if (cell !== "" || row.length > 0 || text.endsWith(delimiter)) {
-    row.push(cell);
-    rows.push(row);
-  }
-
-  return rows;
-}
 
 export function PreviewSheet({ source, toolbarContainer, showLoading = true, onLoadingChange, allowFullscreen = true }: PreviewSheetProps) {
   const t = useTranslations("files.previewErrors");
@@ -129,7 +74,7 @@ export function PreviewSheet({ source, toolbarContainer, showLoading = true, onL
         setStatus("loading");
         const response = await fetch(source, { signal: abortController.signal });
         const text = await response.text();
-        const rows = parseDelimitedRows(text);
+        const { rows } = parseDelimitedRows(text);
 
         if (cancelled) {
           return;

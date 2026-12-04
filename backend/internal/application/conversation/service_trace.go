@@ -1699,8 +1699,14 @@ func mergeTraceToolCall(dst *tracePayload, incoming traceToolCall) {
 		if incoming.Name != "" {
 			current.Name = incoming.Name
 		}
+		if incoming.DisplayName != "" {
+			current.DisplayName = incoming.DisplayName
+		}
 		if incoming.Type != "" {
 			current.Type = incoming.Type
+		}
+		if incoming.Action != "" {
+			current.Action = incoming.Action
 		}
 		if incoming.LatencyMS != 0 {
 			current.LatencyMS = incoming.LatencyMS
@@ -2193,7 +2199,7 @@ func buildToolTrace(rows []model.ToolCall) (string, string, *tracePayload) {
 		}
 		lines = append(lines, formatTraceStep(toolName, joinTraceParts(parts...)))
 		toolCallID := strings.TrimSpace(row.ToolCallID)
-		toolCall := traceToolCall{ToolCallID: toolCallID, Name: toolName, Type: strings.TrimSpace(row.ToolType), Status: status, LatencyMS: row.LatencyMS, Error: errorDetail, InputPreview: inputPreview, InputDetail: inputDetail, InputSize: len(input), OutputPreview: outputPreview, OutputDetail: outputDetail}
+		toolCall := traceToolCall{ToolCallID: toolCallID, Name: toolName, Type: strings.TrimSpace(row.ToolType), Action: toolTraceAction(input), Status: status, LatencyMS: row.LatencyMS, Error: errorDetail, InputPreview: inputPreview, InputDetail: inputDetail, InputSize: len(input), OutputPreview: outputPreview, OutputDetail: outputDetail}
 		if detailRunID := strings.TrimSpace(row.RunID); detailRunID != "" {
 			toolCall.DetailRunID = detailRunID
 		}
@@ -2219,6 +2225,36 @@ func buildToolTrace(rows []model.ToolCall) (string, string, *tracePayload) {
 func isCodeToolTrace(row model.ToolCall) bool {
 	kind := strings.ToLower(strings.TrimSpace(row.ToolType) + " " + strings.TrimSpace(row.ToolName))
 	return strings.Contains(kind, "code") || strings.Contains(kind, "python") || strings.Contains(kind, "shell")
+}
+
+func toolTraceAction(input string) string {
+	if len(input) > toolresult.MaxPresentationInputBytes || !strings.HasPrefix(input, "{") {
+		return ""
+	}
+	var arguments struct {
+		Action json.RawMessage
+		Kind   string
+		Type   string
+	}
+	if json.Unmarshal([]byte(input), &arguments) != nil {
+		return ""
+	}
+	var action string
+	if json.Unmarshal(arguments.Action, &action) != nil {
+		var nested struct{ Type string }
+		if json.Unmarshal(arguments.Action, &nested) == nil {
+			action = nested.Type
+		}
+	}
+	for _, value := range []string{action, arguments.Kind, arguments.Type} {
+		switch strings.TrimSpace(strings.ToLower(value)) {
+		case "read_link", "open_page", "read_url", "read_page", "web_fetch", "find_in_page":
+			return "web_read"
+		case "search", "web_search":
+			return "web_search"
+		}
+	}
+	return ""
 }
 
 func toolOutputPreview(raw string, presentation *toolresult.Presentation) string {

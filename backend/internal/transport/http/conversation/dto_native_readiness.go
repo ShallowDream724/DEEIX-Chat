@@ -14,6 +14,9 @@ type NativeFileReadinessResponse struct {
 	FileID   string `json:"fileID"`
 	Eligible bool   `json:"eligible"`
 	Reason   string `json:"reason,omitempty" enums:"unsupported,budget_exceeded,unavailable"`
+	// NativeSupport describes the fraction of candidate routes that accept the file type, independent of limits.
+	NativeSupport  string `json:"nativeSupport,omitempty" enums:"none,partial"`
+	NativeFileType string `json:"nativeFileType,omitempty" enums:"pdf,document,audio,video"`
 }
 
 type NativeReadinessResponse struct {
@@ -54,7 +57,10 @@ type NativeReadinessResponseDoc struct {
 func toNativeReadinessResponse(result *appconversation.NativeReadinessResult) NativeReadinessResponse {
 	files := make([]NativeFileReadinessResponse, len(result.Files))
 	for i, file := range result.Files {
-		files[i] = NativeFileReadinessResponse{FileID: file.FileID, Eligible: file.Eligible, Reason: file.Reason}
+		files[i] = NativeFileReadinessResponse{
+			FileID: file.FileID, Eligible: file.Eligible, Reason: file.Reason,
+			NativeSupport: file.NativeSupport, NativeFileType: file.NativeFileType,
+		}
 	}
 	issues := make([]AttachmentReadinessIssueResponse, len(result.Issues))
 	for i, issue := range result.Issues {

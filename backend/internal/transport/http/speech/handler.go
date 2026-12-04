@@ -71,7 +71,7 @@ func describe(err error) response.Description {
 		public = apperr.New("speech.limited", "too many concurrent speech requests")
 	case errors.Is(err, domain.ErrBackpressure):
 		status = 429
-		public = apperr.New("speech.backpressure", "audio connection is too slow; recorded text is preserved")
+		public = apperr.New("speech.backpressure", "audio processing fell behind; please try again")
 	case errors.Is(err, domain.ErrUnavailable):
 		status = 503
 		public = apperr.New("speech.unavailable", "speech provider unavailable")
@@ -271,6 +271,8 @@ type wire struct {
 	kind byte
 }
 
+const streamFrameQueueSize = 32
+
 func (h *Handler) Stream(c *gin.Context) {
 	id := c.Param("id")
 	user, err := h.service.SessionUser(id, c.Query("ticket"))
@@ -299,8 +301,7 @@ func (h *Handler) Stream(c *gin.Context) {
 		ws.MaxPayloadBytes = 16 << 10
 		ctx, cancel := context.WithCancel(c.Request.Context())
 		defer cancel()
-		frames := make(chan []byte, 32)
-		readerErr := make(chan error, 1)
+		frames := make(chan []byte, streamFrameQueueSize)
 		readerDone := make(chan struct{})
 		codec := websocket.Codec{Unmarshal: func(b []byte, t byte, v any) error {
 			p := v.(*wire)
@@ -312,10 +313,10 @@ func (h *Handler) Stream(c *gin.Context) {
 			defer close(readerDone)
 			closed := false
 			defer func() {
+				cancel()
 				if !closed {
 					close(frames)
 				}
-				cancel()
 			}()
 			for {
 				var msg wire
@@ -342,12 +343,11 @@ func (h *Handler) Stream(c *gin.Context) {
 				if closed || msg.kind != websocket.BinaryFrame || len(msg.data) > 1275 {
 					return
 				}
+				// Pause socket reads while the bounded queue drains. The
+				// application detects stalls where audio reaches the provider.
 				select {
 				case frames <- msg.data:
 				case <-ctx.Done():
-					return
-				default:
-					readerErr <- domain.ErrBackpressure
 					return
 				}
 			}
@@ -356,25 +356,24 @@ func (h *Handler) Stream(c *gin.Context) {
 			_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			return websocket.JSON.Send(ws, e)
 		}
-		if err := h.service.Stream(ctx, user, id, frames, emit); err != nil {
-			select {
-			case readErr := <-readerErr:
-				err = readErr
-			default:
-			}
-			description := describe(err)
-			response.RecordError(c, err)
-			_ = emit(domain.Event{Type: "error", SessionID: id, Code: description.Code, Message: description.Message})
-			// Drain a bounded tail before closing. Abruptly closing a socket
-			// with unread client audio can reset TCP and discard the error event.
-			cancel()
-			_ = ws.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		err := h.service.Stream(ctx, user, id, frames, emit)
+		cancel()
+		if err == nil {
+			_ = ws.SetReadDeadline(time.Now())
 			<-readerDone
-			for i := 0; i < 128; i++ {
-				var discarded wire
-				if codec.Receive(ws, &discarded) != nil {
-					break
-				}
+			return
+		}
+		description := describe(err)
+		response.RecordError(c, err)
+		_ = emit(domain.Event{Type: "error", SessionID: id, Code: description.Code, Message: description.Message})
+		// Drain a bounded tail before closing. Abruptly closing a socket
+		// with unread client audio can reset TCP and discard the error event.
+		_ = ws.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		<-readerDone
+		for i := 0; i < 128; i++ {
+			var discarded wire
+			if codec.Receive(ws, &discarded) != nil {
+				break
 			}
 		}
 	}}

@@ -142,6 +142,7 @@
     "renameTitle": "Rename",
     "renameDescription": "Enter a new conversation name.",
     "renamePlaceholder": "Enter a new conversation name",
+    "renameFailed": "Unable to save the title. Please try again.",
     "autoRename": "Auto rename",
     "autoRenameFailed": "Auto rename failed",
     "deleteTitle": "Delete conversation",

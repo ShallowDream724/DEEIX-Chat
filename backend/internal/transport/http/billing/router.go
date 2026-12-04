@@ -15,6 +15,8 @@ func (m *Module) RegisterPublicRoutes(publicGroup *gin.RouterGroup, gate middlew
 	gating.POST("/billing/payments/stripe/webhook", m.Handler.StripeWebhook)
 	gating.GET("/billing/payments/epay/notify", m.Handler.EPayNotify)
 	gating.POST("/billing/payments/epay/notify", m.Handler.EPayNotify)
+	gating.GET(mobileCheckoutReturnPath+"/:attempt", m.Handler.MobileCheckoutReturn)
+	gating.POST(mobileCheckoutReturnPath+"/:attempt", m.Handler.MobileCheckoutReturn)
 }
 
 // RegisterRoutes 注册计费域路由。
@@ -30,6 +32,8 @@ func (m *Module) RegisterRoutes(authRequired *gin.RouterGroup, gate middleware.F
 	gating.GET("/billing/plans", m.Handler.ListPlans)
 	gating.POST("/billing/subscriptions", m.Handler.Subscribe)
 	gating.POST("/billing/payments/checkout", m.Handler.CreateCheckout)
+	gating.POST(mobileCheckoutPath+"/:attempt", m.Handler.CreateMobileCheckout)
+	gating.GET(mobileCheckoutPath+"/:attempt", m.Handler.GetMobileCheckout)
 	gating.POST("/billing/redemptions", m.Handler.RedeemCode)
 }
 

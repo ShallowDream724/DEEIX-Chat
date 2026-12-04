@@ -116,6 +116,8 @@ const (
 	// PaymentStatusExpired 表示支付单已过期。
 	PaymentStatusExpired = "expired"
 
+	MobilePaymentOrderPrefix = "app_"
+
 	// PaymentOrderTypeSubscription 表示订阅套餐支付单。
 	PaymentOrderTypeSubscription = "subscription"
 	// PaymentOrderTypeTopUp 表示按量余额充值支付单。
@@ -145,6 +147,12 @@ const (
 	// UsageReservationMaxActivePerUser 限制单个用户同时占用的付费调用预算数量。
 	UsageReservationMaxActivePerUser = 5
 )
+
+// PaymentExpiryManagedByProvider reports whether a verified gateway event
+// determines the final status of an expired checkout.
+func PaymentExpiryManagedByProvider(orderNo string) bool {
+	return strings.HasPrefix(orderNo, MobilePaymentOrderPrefix)
+}
 
 // PaymentOrder 表示一次支付单。
 type PaymentOrder struct {

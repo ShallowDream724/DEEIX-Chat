@@ -117,6 +117,8 @@ export function AppRecent() {
         renameTarget={controller.renameTarget}
         renameValue={controller.renameValue}
         renamingAutomatically={controller.renamingAutomatically}
+        renaming={controller.renaming}
+        currentTitle={controller.currentTitle}
         labelsTarget={controller.labelsTarget}
         deleteTarget={controller.deleteTarget}
         deleteFiles={controller.deleteFiles}

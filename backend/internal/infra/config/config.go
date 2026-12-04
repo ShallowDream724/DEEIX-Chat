@@ -502,6 +502,11 @@ type Config struct {
 	ContextCompactPreserve       int
 	ConversationDefaultModel     string
 	ConversationTaskModel        string
+	VisionInspectEnabled         bool
+	VisionSuggestionsEnabled     bool
+	VisionQuestionsEnabled       bool
+	VisionQuestionBankEnabled    bool
+	VisionInspectModel           string
 	ConversationTitlePrompt      string
 	ConversationLabelsPrompt     string
 	DefaultSystemPrompt          string

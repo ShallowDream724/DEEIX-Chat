@@ -1,11 +1,14 @@
 "use client";
 
-import type * as React from "react";
+import * as React from "react";
 
-import { ArrowUpRight, Check, Copy, Wrench } from "lucide-react";
+import { Check, Code2, Copy, Globe, Image as ImageIcon, Search, Terminal, Wrench } from "lucide-react";
 
 import { AgentTraceStep } from "@/features/chat/components/message/message-agent-trace-step";
 import { MessageToolResultDialog } from "@/features/chat/components/message/message-tool-result-dialog";
+import { ToolPageLink, ToolSearchSiteIcons, ToolSearchSites } from "@/features/chat/components/message/message-tool-search-sites";
+import { useChatToolCallDetail } from "@/features/chat/hooks/use-chat-tool-call-detail";
+import { Spinner } from "@/components/ui/spinner";
 import { useCopyAction } from "@/shared/components/copy-action";
 import { useAutoExpandDisclosure } from "@/shared/hooks/use-auto-expand-disclosure";
 import { useChatElapsedDurationMS } from "@/features/chat/hooks/use-chat-elapsed-duration";
@@ -17,79 +20,32 @@ import type { TraceDisplayEvent } from "@/features/chat/model/message-process-tr
 import { StreamdownRender } from "@/shared/components/markdown/streamdown-render";
 import {
   collectToolImageSources,
+  collectToolNarrativeText,
+  collectToolSearchQueries,
   collectToolSearchSources,
   collectToolStrings,
   countToolPayloadItems,
-  firstToolPayloadString,
+  defaultToolSoftWrap,
   formatToolPayload,
   isToolPayloadRecord,
   isChat01ToolInput,
+  normalizeHTTPLink,
   parseToolPayload,
+  parseToolTraceCalls,
   prepareToolArguments,
   readToolPayloadNumber,
   readToolPayloadString,
-  resolveToolResultCategory,
   toolPresentationInput,
+  toolTraceCallID,
+  toolTraceCategory,
+  toolTraceInput,
+  toolTraceOutput,
+  toolTraceSearchSites,
+  toolSearchIconSites,
+  type ToolTraceCall,
   type ToolResultCategory,
-  type ToolSearchSource,
+  type ToolSearchSite,
 } from "@/features/chat/model/tool-result-presentation";
-
-type ToolTraceCall = {
-  tool_call_id?: string;
-  id?: string;
-  call_id?: string;
-  detail_run_id?: string;
-  name?: string;
-  type?: string;
-  status?: string;
-  latency_ms?: number;
-  error?: string;
-  input?: string;
-  input_preview?: string;
-  input_detail?: string;
-  output?: string;
-  output_text?: string;
-  output_preview?: string;
-  output_detail?: string;
-  output_presentation?: unknown;
-  input_size?: number;
-};
-
-function parseToolTraceCalls(payloadJson: string | undefined): ToolTraceCall[] {
-  if (!payloadJson) return [];
-  try {
-    const parsed: unknown = JSON.parse(payloadJson);
-    if (!isToolPayloadRecord(parsed) || !Array.isArray(parsed.tool_calls)) return [];
-
-    return parsed.tool_calls.flatMap((value): ToolTraceCall[] => {
-      if (!isToolPayloadRecord(value)) return [];
-      return [
-        {
-          tool_call_id: readToolPayloadString(value.tool_call_id) || undefined,
-          id: readToolPayloadString(value.id) || undefined,
-          call_id: readToolPayloadString(value.call_id) || undefined,
-          detail_run_id: readToolPayloadString(value.detail_run_id) || undefined,
-          name: readToolPayloadString(value.name) || undefined,
-          type: readToolPayloadString(value.type) || undefined,
-          status: readToolPayloadString(value.status) || undefined,
-          latency_ms: readToolPayloadNumber(value.latency_ms) ?? undefined,
-          error: readToolPayloadString(value.error) || undefined,
-          input: readToolPayloadString(value.input) || undefined,
-          input_preview: readToolPayloadString(value.input_preview) || undefined,
-          input_detail: readToolPayloadString(value.input_detail) || undefined,
-          output: readToolPayloadString(value.output) || undefined,
-          output_text: readToolPayloadString(value.output_text) || undefined,
-          output_preview: readToolPayloadString(value.output_preview) || undefined,
-          output_detail: readToolPayloadString(value.output_detail) || undefined,
-          output_presentation: value.output_presentation,
-          input_size: readToolPayloadNumber(value.input_size) ?? undefined,
-        },
-      ];
-    });
-  } catch {
-    return [];
-  }
-}
 
 function normalizeToolTraceStatus(status: string | undefined): string {
   return status?.trim().toLowerCase() || "";
@@ -103,15 +59,6 @@ function isToolTraceStatusActive(status: string | undefined): boolean {
 
 function isToolTraceStatusFailed(status: string | undefined): boolean {
   return ["error", "failed"].includes(normalizeToolTraceStatus(status));
-}
-
-function toolResultCategory(call: ToolTraceCall) {
-  return resolveToolResultCategory({
-    name: call.name,
-    type: call.type,
-    input: toolInputPayload(call),
-    output: call.output_presentation ?? toolOutputPayload(call),
-  });
 }
 
 function toolStatusLabel(status: string | undefined, labels: ProcessTraceLabels, chat01 = false): string {
@@ -141,6 +88,8 @@ function toolTraceCallLabel(call: ToolTraceCall, category: ToolResultCategory, l
   switch (category) {
     case "web_search":
       return labels.tool.names.webSearch;
+    case "web_read":
+      return labels.tool.names.webRead;
     case "code_execution":
       return labels.tool.names.codeInterpreter;
     case "image_generation":
@@ -149,7 +98,7 @@ function toolTraceCallLabel(call: ToolTraceCall, category: ToolResultCategory, l
       return labels.tool.names.shell;
     default:
       if (isChat01Call(call) && [call.name, call.type].includes("chat01_activity")) return labels.tool.names.activity;
-      return call.name?.trim() || call.type?.trim() || labels.tool.names.generic;
+      return call.display_name?.trim() || call.name?.trim() || call.type?.trim() || labels.tool.names.generic;
   }
 }
 
@@ -174,18 +123,34 @@ function toolTraceCallDetail(call: ToolTraceCall, labels: ProcessTraceLabels): {
   return { detail: parts.join("\n"), failed };
 }
 
-function ToolPre({ children, failed }: { children: string; failed?: boolean }) {
+function ToolPre({ children, labels, failed, kind }: { children: string; labels?: ProcessTraceLabels; failed?: boolean; kind?: string }) {
+  const [wrapOverride, setWrapOverride] = React.useState<boolean>();
+  const [full, setFull] = React.useState(false);
   if (!children.trim()) return null;
+  const wrap = wrapOverride ?? defaultToolSoftWrap(children, kind);
+  const lines = children.split("\n", 11);
+  const lengthy = lines.length > 10 || children.length > 2400;
+  const text = labels && !full && lengthy ? `${lines.slice(0, 10).join("\n").slice(0, 2400)}…` : children;
   return (
-    <pre
+    <div className="group/tool-arg-row min-w-0">
+      {labels ? <div className="flex min-h-5 items-center justify-end gap-1.5 text-[11px] text-muted-foreground">
+        <button type="button" className="px-1 hover:text-foreground" onClick={() => setWrapOverride(!wrap)}>
+          {wrap ? labels.tool.detail.unwrap : labels.tool.detail.wrap}
+        </button>
+        <ToolArgumentCopyButton value={children} labels={labels} />
+      </div> : null}
+      <pre
       className={cn(
-        "max-h-[7.25rem] overflow-auto rounded-md bg-background/48 px-2.5 py-2 font-mono text-[11px] leading-5",
-        "whitespace-pre-wrap break-words text-muted-foreground/88",
+        "max-w-full overflow-x-auto rounded-md bg-background/48 px-2.5 py-1.5 font-mono text-[11px] leading-5 text-muted-foreground/88",
+        wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre",
         failed && "bg-destructive/5 text-destructive/85",
       )}
     >
-      {children}
-    </pre>
+      {text}
+      </pre>
+      {labels && lengthy ? <button type="button" aria-expanded={full} className="py-1 text-[11px] text-muted-foreground hover:text-foreground"
+        onClick={() => setFull(!full)}>{full ? labels.tool.detail.collapseText : labels.tool.detail.expandText}</button> : null}
+    </div>
   );
 }
 
@@ -206,40 +171,6 @@ function normalizeToolLink(value: string): string {
   } catch {
     return "";
   }
-}
-
-function ToolSearchSources({ sources, labels }: { sources: ToolSearchSource[]; labels: ProcessTraceLabels }) {
-  const unique = sources
-    .flatMap((source) => {
-      const url = normalizeToolLink(source.url);
-      return url ? [{ ...source, url }] : [];
-    })
-    .slice(0, 8);
-  if (unique.length === 0) return null;
-  return (
-    <div className="divide-y divide-border/20">
-      {unique.map((source, index) => (
-        <a
-          key={`${source.url}-${index}`}
-          href={source.url}
-          target="_blank"
-          rel="noreferrer"
-          className="group/tool-source flex min-w-0 items-center gap-2 py-2 transition-colors"
-          title={source.url}
-        >
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[12px] font-medium leading-5 text-foreground/80 transition-colors group-hover/tool-source:text-foreground">
-              {source.title || safeURLHostname(source.url) || labels.tool.detail.sourceFallback(index + 1)}
-            </span>
-            <span className="block min-w-0 truncate text-[11px] leading-4 text-muted-foreground/62">
-              {[safeURLHostname(source.url), source.snippet].filter(Boolean).join(" · ")}
-            </span>
-          </span>
-          <ArrowUpRight className="size-3 shrink-0 text-muted-foreground/38 transition-colors group-hover/tool-source:text-muted-foreground/72" />
-        </a>
-      ))}
-    </div>
-  );
 }
 
 function ToolReadableText({ children }: { children: string }) {
@@ -318,32 +249,6 @@ function toolOutputPayload(call: ToolTraceCall): unknown {
   return parseToolPayload(call.output_detail) ?? parseToolPayload(call.output) ?? parseToolPayload(call.output_text) ?? parseToolPayload(call.output_preview);
 }
 
-function toolOutputPayloads(call: ToolTraceCall): unknown[] {
-  const values = [
-    call.output_presentation,
-    parseToolPayload(call.output_detail),
-    parseToolPayload(call.output),
-    parseToolPayload(call.output_text),
-    parseToolPayload(call.output_preview),
-  ];
-  return values.filter((value): value is unknown => value !== null && value !== undefined);
-}
-
-function toolSearchSources(call: ToolTraceCall): ToolSearchSource[] {
-  const sources = new Map<string, ToolSearchSource>();
-  for (const payload of toolOutputPayloads(call)) {
-    for (const source of collectToolSearchSources(payload)) {
-      const current = sources.get(source.url);
-      sources.set(source.url, {
-        url: source.url,
-        title: current?.title || source.title,
-        snippet: current?.snippet || source.snippet,
-      });
-    }
-  }
-  return Array.from(sources.values());
-}
-
 function toolSearchNarrative(call: ToolTraceCall): string {
   const text = toolDisplayText(call);
   return text && collectToolSearchSources(text).length === 0 ? text : "";
@@ -351,15 +256,12 @@ function toolSearchNarrative(call: ToolTraceCall): string {
 
 function toolOutputText(call: ToolTraceCall, keys: string[]): string {
   const output = toolOutputPayload(call);
-  if (isToolPayloadRecord(output)) {
-    return firstToolPayloadString(output, keys);
-  }
-  return readToolPayloadString(output);
+  return collectToolStrings(output, keys, true)[0] || "";
 }
 
 function hasToolArguments(call: ToolTraceCall): boolean {
   const input = toolPresentationInput(toolInputPayload(call), toolTraceCallID(call));
-  return isToolPayloadRecord(input) ? Object.keys(input).length > 0 : isChat01Call(call) && Boolean(readToolPayloadString(input));
+  return isToolPayloadRecord(input) ? Object.keys(input).length > 0 : Boolean(readToolPayloadString(input));
 }
 
 function toolDisplayText(call: ToolTraceCall): string {
@@ -371,10 +273,11 @@ function toolDisplayText(call: ToolTraceCall): string {
   return readToolPayloadString(parseToolPayload(call.output_preview));
 }
 
-function toolSearchSummary(output: unknown, sources: ToolSearchSource[], labels: ProcessTraceLabels): string {
+function toolSearchSummary(output: unknown, sites: number, sources: number, labels: ProcessTraceLabels): string {
   const supports = countToolPayloadItems(output, ["groundingSupports", "support_count"]);
   const parts = [];
-  if (sources.length > 0) parts.push(labels.tool.detail.sourceCount(sources.length));
+  if (sites > 0) parts.push(labels.tool.detail.siteCount(sites));
+  if (sources > 0) parts.push(labels.tool.detail.sourceCount(sources));
   if (supports > 0) parts.push(labels.tool.detail.groundingSupportCount(supports));
   return parts.join(" · ");
 }
@@ -394,10 +297,6 @@ export type ToolChainStep = {
   toolCategory?: ToolResultCategory;
   toolCall?: ToolTraceCall;
 };
-
-function toolTraceCallID(call: ToolTraceCall): string {
-  return call.tool_call_id?.trim() || call.id?.trim() || call.call_id?.trim() || "";
-}
 
 function toolTraceCallKey(call: ToolTraceCall): string {
   const callID = toolTraceCallID(call);
@@ -515,7 +414,7 @@ export function buildToolChainSteps(events: TraceDisplayEvent[], labels: Process
     }
 
     return calls.map((call) => {
-      const category = toolResultCategory(call);
+      const category = toolTraceCategory(call);
       const label = toolTraceCallLabel(call, category, labels);
       const { detail, failed } = toolTraceCallDetail(call, labels);
       return {
@@ -557,7 +456,7 @@ function buildToolChainStepsFromBlock(block: ChatTraceBlock | undefined, labels:
     ];
   }
   return calls.map((call) => {
-    const category = toolResultCategory(call);
+    const category = toolTraceCategory(call);
     const label = toolTraceCallLabel(call, category, labels);
     const { detail, failed } = toolTraceCallDetail(call, labels);
     return {
@@ -588,8 +487,9 @@ function isToolStepDone(step: ToolChainStep): boolean {
 }
 
 function ToolStepStatusIcon({ step, active }: { step: ToolChainStep; active: boolean }) {
+  const Icon = { web_search: Search, web_read: Globe, code_execution: Code2, shell: Terminal, image_generation: ImageIcon, generic: Wrench }[step.toolCategory ?? "generic"];
   return (
-    <Wrench
+    <Icon
       className={cn(
         "size-3 text-muted-foreground/68",
         active && "text-foreground/78",
@@ -611,7 +511,7 @@ function ToolArgumentCopyButton({ value, labels }: { value: string; labels: Proc
       aria-label={labels.tool.detail.copy}
       className={cn(
         "shrink-0 rounded p-1 text-muted-foreground/50 transition-colors hover:bg-muted/50 hover:text-foreground",
-        "opacity-0 focus-visible:opacity-100 group-hover/tool-arg-row:opacity-100",
+        "opacity-70 focus-visible:opacity-100 group-hover/tool-arg-row:opacity-100",
       )}
       onClick={(event) => {
         event.stopPropagation();
@@ -623,14 +523,39 @@ function ToolArgumentCopyButton({ value, labels }: { value: string; labels: Proc
   );
 }
 
-function ToolArgumentsCard({ call, labels }: { call: ToolTraceCall; labels: ProcessTraceLabels }) {
+function ToolArgumentsCard({ call, labels, category }: { call: ToolTraceCall; labels: ProcessTraceLabels; category: ToolResultCategory }) {
   const input = toolPresentationInput(toolInputPayload(call), toolTraceCallID(call));
+  if (category === "web_search") {
+    const queries = collectToolSearchQueries(input, toolOutputPayload(call));
+    if (queries.length) return <div className="space-y-1 text-[12px] text-muted-foreground">
+      <p className="text-[11px] font-medium">{labels.tool.detail.queries}</p>
+      <ul className="space-y-0.5">{queries.map((query) => <li key={query} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{query}</li>)}</ul>
+    </div>;
+  }
+  if (category === "web_read") {
+    const urls = [...new Set(collectToolStrings(input, ["url", "uri", "link", "href"]).map(normalizeHTTPLink).filter(Boolean))];
+    if (urls.length) return <div className="space-y-0.5">{urls.map((url) => <ToolPageLink key={url} url={url} title={new URL(url).hostname + new URL(url).pathname} />)}</div>;
+  }
+  if (category === "image_generation") {
+    const prompts = collectToolStrings(input, ["prompt", "input", "text"], true);
+    const models = collectToolStrings(input, ["model", "model_name", "model_id", "target_model"]);
+    if (prompts.length || models.length) return <div className="space-y-1 text-[12px] text-muted-foreground">
+      {models.length ? <p>{labels.tool.detail.targetModel} · {models.join(" · ")}</p> : null}
+      {prompts.length ? <div><p>{labels.tool.detail.prompt}</p><ToolPre labels={labels}>{prompts.join("\n\n")}</ToolPre></div> : null}
+    </div>;
+  }
+  if (category === "generic" && !isChat01Call(call) && toolTraceInput(call)) {
+    return <div role="group" aria-label={labels.tool.detail.argumentsTitle}>
+      <p className="text-[11px] text-muted-foreground">{labels.tool.detail.request}</p>
+      <ToolPre labels={labels}>{toolTraceInput(call)}</ToolPre>
+    </div>;
+  }
   const { raw, arguments: argumentsList } = prepareToolArguments(input);
   if (raw) {
     if (isChat01Call(call) && [call.name, call.type].includes("chat01_activity")) {
       return <div className="pb-1 pt-1"><ToolReadableText>{raw}</ToolReadableText></div>;
     }
-    return <div className="pb-1 pt-1" role="group" aria-label={labels.tool.detail.argumentsTitle}><ToolPre>{raw}</ToolPre></div>;
+    return <div className="pb-1 pt-1" role="group" aria-label={labels.tool.detail.argumentsTitle}><ToolPre labels={labels}>{raw}</ToolPre></div>;
   }
   if (argumentsList.length === 0) return null;
   const compactArguments = argumentsList.filter((argument) => argument.compact);
@@ -660,7 +585,7 @@ function ToolArgumentsCard({ call, labels }: { call: ToolTraceCall; labels: Proc
                 <code className="min-w-0 truncate font-mono text-[11px] text-muted-foreground/58">{key}</code>
                 <ToolArgumentCopyButton value={`${key}: ${text}`} labels={labels} />
               </div>
-              <ToolPre>{text}</ToolPre>
+              <ToolPre labels={labels} kind={key}>{typeof input === "object" && isToolPayloadRecord(input) && typeof input[key] === "string" ? input[key] : text}</ToolPre>
             </div>
           ))}
         </div>
@@ -674,48 +599,51 @@ function ToolResultCard({
   category,
   labels,
   divided,
+  readyIcons,
 }: {
   call: ToolTraceCall;
   category: ToolResultCategory;
   labels: ProcessTraceLabels;
   divided: boolean;
+  readyIcons: string[];
 }) {
   const failedStatus = isToolTraceStatusFailed(call.status);
   const output = toolOutputPayload(call);
   let content: React.ReactNode = null;
   let meta = "";
 
-  if (failedStatus) {
-    const errorText = call.error?.trim();
-    if (errorText) {
-      content = <ToolPre failed>{errorText}</ToolPre>;
-    }
-  } else if (category === "web_search") {
-    const sources = toolSearchSources(call);
+  if (category === "web_search") {
+    const sites = toolTraceSearchSites(call);
     const narrative = toolSearchNarrative(call);
-    const summary = toolSearchSummary(output, sources, labels);
-    meta = summary;
-    if (sources.length > 0 || narrative) {
+    meta = toolSearchSummary(output, sites.length, sites.reduce((count, site) => count + site.sources.length, 0), labels);
+    if (sites.length > 0 || narrative) {
       content = (
         <>
-          {narrative ? <ToolReadableText>{narrative}</ToolReadableText> : null}
-          {sources.length > 0 ? <ToolSearchSources sources={sources} labels={labels} /> : null}
+          {!sites.length && narrative ? <ToolReadableText>{narrative}</ToolReadableText> : null}
+          <ToolSearchSites sites={sites} labels={labels} readyIcons={readyIcons} />
         </>
       );
     }
+  } else if (category === "web_read") {
+    const text = collectToolNarrativeText(output) || collectToolStrings(output, ["markdown", "content", "text", "body", "page_content"], true).join("\n\n")
+      || readToolPayloadString(output) || toolDisplayText(call);
+    meta = labels.tool.detail.pageContent;
+    if (text) content = <ToolPre labels={labels}>{text}</ToolPre>;
   } else if (category === "code_execution") {
-    const logs = collectToolStrings(output, ["logs", "stdout", "stderr", "text", "output"]).join("\n\n");
+    const logs = collectToolStrings(output, ["logs", "stdout", "text", "output"], true).join("\n\n");
+    const stderr = collectToolStrings(output, ["stderr"], true).join("\n\n");
     const artifactURLs = collectToolStrings(output, ["url", "uri", "image_url"]);
-    if (logs || artifactURLs.length > 0) {
+    if (logs || stderr || artifactURLs.length > 0) {
       content = (
         <>
-          {logs ? <ToolPre failed={failedStatus}>{logs}</ToolPre> : null}
+          {logs ? <ToolPre labels={labels}>{logs}</ToolPre> : null}
+          {stderr ? <ToolPre labels={labels} failed>{stderr}</ToolPre> : null}
           {artifactURLs.length > 0 ? <ToolArtifactLinks urls={artifactURLs} labels={labels} /> : null}
         </>
       );
     } else {
       const text = toolDisplayText(call);
-      content = text ? <ToolPre>{text}</ToolPre> : null;
+      content = text ? <ToolPre labels={labels}>{text}</ToolPre> : null;
     }
   } else if (category === "image_generation") {
     const urls = collectToolImageSources(output);
@@ -723,10 +651,10 @@ function ToolResultCard({
       content = <ToolImageGrid urls={urls} labels={labels} />;
     } else {
       const text = toolDisplayText(call);
-      content = text ? <ToolPre>{text}</ToolPre> : null;
+      content = text ? <ToolPre labels={labels}>{text}</ToolPre> : null;
     }
   } else if (category === "shell") {
-    const stdout = toolOutputText(call, ["stdout", "output"]);
+    const stdout = toolOutputText(call, ["stdout", "output"]) || (typeof output === "string" ? output : "");
     const stderr = toolOutputText(call, ["stderr", "error"]);
     const exitCode = isToolPayloadRecord(output)
       ? readToolPayloadNumber(output.exit_code) ?? readToolPayloadNumber(output.code)
@@ -734,22 +662,23 @@ function ToolResultCard({
     if (stdout || stderr || exitCode !== null) {
       content = (
         <>
-          {stdout ? <ToolPre>{stdout}</ToolPre> : null}
-          {stderr ? <ToolPre failed>{stderr}</ToolPre> : null}
+          {stdout ? <ToolPre labels={labels}>{stdout}</ToolPre> : null}
+          {stderr ? <ToolPre labels={labels} failed>{stderr}</ToolPre> : null}
           {exitCode !== null ? <div className="text-[11px] text-muted-foreground/62">{labels.tool.detail.exitCode(exitCode)}</div> : null}
         </>
       );
     } else {
       const text = toolDisplayText(call);
-      content = text ? <ToolPre>{text}</ToolPre> : null;
+      content = text ? <ToolPre labels={labels}>{text}</ToolPre> : null;
     }
   } else {
-    const text = toolDisplayText(call);
+    const text = toolTraceOutput(call) || toolDisplayText(call);
     if (text) {
-      content = <ToolReadableText>{text}</ToolReadableText>;
+      content = isChat01Call(call) ? <ToolReadableText>{text}</ToolReadableText> : <ToolPre labels={labels}>{text}</ToolPre>;
     }
   }
 
+  if (call.error) content = <>{content}<ToolPre labels={labels} failed={failedStatus}>{call.error}</ToolPre></>;
   if (!content) {
     return null;
   }
@@ -772,46 +701,66 @@ function ToolCallDetailCard({
   labels,
   runID,
   allowFullResult,
+  open,
+  readyIcons,
+  onDiscoveredSites,
 }: {
   step: ToolChainStep;
   labels: ProcessTraceLabels;
   runID?: string;
   allowFullResult: boolean;
+  open: boolean;
+  readyIcons: string[];
+  onDiscoveredSites: (sites: ToolSearchSite[]) => void;
 }) {
-  const call = step.toolCall;
-  const hasArguments = Boolean(call && hasToolArguments(call));
-  const toolName = call && isChat01Call(call) ? step.label : step.toolName?.trim() || step.label;
-  const toolCallID = call ? toolTraceCallID(call) : "";
-  const detailRunID = call?.detail_run_id?.trim() || runID?.trim() || "";
+  const preview = step.toolCall;
+  const toolName = step.label;
+  const toolCallID = preview ? toolTraceCallID(preview) : "";
+  const detailRunID = preview?.detail_run_id?.trim() || runID?.trim() || "";
   const canViewFullResult = Boolean(allowFullResult && detailRunID && toolCallID);
+  const category = step.toolCategory ?? "generic";
+  const loadInline = open && canViewFullResult;
+  const { detail, loading, loadFailed, retry } = useChatToolCallDetail({ open: loadInline, runID: detailRunID, toolCallID });
+  React.useEffect(() => {
+    if (category === "web_search" && preview && detail?.outputJSON) {
+      onDiscoveredSites(toolSearchIconSites(toolTraceSearchSites(preview, detail.outputJSON)));
+    }
+  }, [category, preview, detail, onDiscoveredSites]);
+  const call = preview && detail ? {
+    ...preview, input_detail: detail.inputJSON || preview.input_detail,
+    output_detail: detail.outputJSON || preview.output_detail, error: detail.errorJSON || preview.error,
+  } : preview;
+  const hasArguments = Boolean(call && hasToolArguments(call));
   return (
     <div className="w-full max-w-[48rem]">
-      <div className="flex min-h-6 min-w-0 items-center gap-2 px-0.5">
-        <span className="min-w-0 flex-1 truncate text-[12px] leading-5 text-muted-foreground/78" title={toolName}>
-          {labels.tool.detail.nameLabel} · {toolName}
-        </span>
-        {canViewFullResult ? (
+      {canViewFullResult ? <div className="flex min-h-6 min-w-0 justify-end gap-2 px-0.5">
           <MessageToolResultDialog
-            runID={detailRunID}
-            toolCallID={toolCallID}
             toolName={toolName}
+            detail={detail}
+            loading={loading}
+            loadFailed={loadFailed}
+            retry={retry}
           />
-        ) : null}
-      </div>
+      </div> : null}
       <div className="min-w-0 px-0.5">
         {call ? (
           <>
-            <ToolArgumentsCard call={call} labels={labels} />
+            <ToolArgumentsCard call={call} labels={labels} category={category} />
             <ToolResultCard
               call={call}
-              category={step.toolCategory || toolResultCategory(call)}
+              category={category}
               labels={labels}
               divided={hasArguments}
+              readyIcons={readyIcons}
             />
           </>
         ) : step.detail ? (
           <div className="whitespace-pre-wrap break-words py-1 text-[12px] leading-5 text-muted-foreground/84">{step.detail}</div>
         ) : null}
+        {loading ? <div role="status" className="flex items-center gap-1.5 py-1 text-[11px] text-muted-foreground"><Spinner className="size-3" />{labels.run.detailLoading}</div> : null}
+        {loadFailed ? <div className="flex items-center gap-2 py-1 text-[11px] text-destructive">
+          {labels.run.detailFailed}<button type="button" className="text-muted-foreground hover:text-foreground" onClick={retry}>{labels.run.detailRetry}</button>
+        </div> : null}
       </div>
     </div>
   );
@@ -836,20 +785,28 @@ export function AgentToolStepRow({
   // write was lost); counting from startedAt would then show days. Only a live reply runs.
   const reportedActive = isToolChainStepActive(step);
   const active = messageStreaming && reportedActive;
+  const [readyIcons, setReadyIcons] = React.useState<string[]>([]);
+  const [discoveredSites, setDiscoveredSites] = React.useState<ToolSearchSite[]>([]);
   const { open, onOpenChange } = useAutoExpandDisclosure({ active, autoExpand });
   const failed = step.failed;
-  const statusText = isToolStepDone(step) || (reportedActive && !active)
+  const names = { web_search: "webSearch", web_read: "webRead", code_execution: "codeInterpreter", image_generation: "imageGeneration", shell: "shell" } as const;
+  const categoryName = step.toolCategory && step.toolCategory !== "generic" ? names[step.toolCategory] : undefined;
+  const done = isToolStepDone(step);
+  const title = categoryName && (active || done) ? labels.tool.progress(categoryName, active ? "active" : "done") : step.label;
+  const statusText = done || (reportedActive && (!active || categoryName))
     ? ""
     : toolStatusLabel(step.toolCall?.status ?? step.toolStatus, labels, Boolean(step.toolCall && isChat01Call(step.toolCall)));
   const expandable = Boolean(step.toolCall || step.detail);
   const liveDurationMS = useChatElapsedDurationMS(active, step.startedAt);
   const durationText = formatDurationMS(active ? liveDurationMS : step.latencyMS);
+  const sites = React.useMemo(() => step.toolCall && step.toolCategory === "web_search" ? toolSearchIconSites(toolTraceSearchSites(step.toolCall), discoveredSites) : [], [discoveredSites, step.toolCall, step.toolCategory]);
 
   return (
     <li className="group/agent-trace-step">
       <AgentTraceStep
         icon={<ToolStepStatusIcon step={step} active={active} />}
-        title={labels.tool.names.generic}
+        title={title}
+        adornment={sites.length ? <ToolSearchSiteIcons sites={sites} onLoad={(url) => setReadyIcons((current) => current.includes(url) ? current : [...current, url])} /> : undefined}
         status={statusText || undefined}
         duration={durationText}
         open={open}
@@ -862,7 +819,10 @@ export function AgentToolStepRow({
           step={step}
           labels={labels}
           runID={runID}
-          allowFullResult={allowFullResult}
+          allowFullResult={allowFullResult && !messageStreaming}
+          open={open}
+          readyIcons={readyIcons}
+          onDiscoveredSites={setDiscoveredSites}
         />
       </AgentTraceStep>
     </li>

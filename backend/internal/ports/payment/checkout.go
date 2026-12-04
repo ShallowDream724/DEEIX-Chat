@@ -6,6 +6,7 @@ type StripeCheckoutInput struct {
 	SecretKey          string
 	SuccessURL         string
 	CancelURL          string
+	ExpiresAt          int64
 	OrderNo            string
 	OrderType          string
 	UserID             uint

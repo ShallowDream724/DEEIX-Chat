@@ -977,8 +977,9 @@ func (h *Handler) ListModels(c *gin.Context) {
 		return
 	}
 	results := make([]ModelResponse, 0, len(items))
+	resolver := h.service.ModelCapabilityResolver()
 	for _, item := range items {
-		results = append(results, toModelResponse(item))
+		results = append(results, toModelResponse(item, resolver))
 	}
 	response.SuccessPage(c, total, results)
 }
@@ -1055,7 +1056,7 @@ func (h *Handler) CreateModel(c *gin.Context) {
 		}
 		return
 	}
-	response.Success(c, ModelDataResponse{Model: toModelResponse(*item)})
+	response.Success(c, ModelDataResponse{Model: toModelResponse(*item, h.service.ModelCapabilityResolver())})
 }
 
 // UpdateModel godoc
@@ -1137,7 +1138,7 @@ func (h *Handler) UpdateModel(c *gin.Context) {
 		}
 		return
 	}
-	response.Success(c, ModelDataResponse{Model: toModelResponse(*item)})
+	response.Success(c, ModelDataResponse{Model: toModelResponse(*item, h.service.ModelCapabilityResolver())})
 }
 
 // SetModelProtocols godoc
@@ -1195,7 +1196,7 @@ func (h *Handler) SetModelProtocols(c *gin.Context) {
 		}
 		return
 	}
-	response.Success(c, ModelDataResponse{Model: toModelResponse(*item)})
+	response.Success(c, ModelDataResponse{Model: toModelResponse(*item, h.service.ModelCapabilityResolver())})
 }
 
 // ReorderModels godoc

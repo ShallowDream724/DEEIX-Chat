@@ -90,6 +90,47 @@ func TestNonstreamSessionKeepsStartSnapshotAcrossAdminChangeAndReplays(t *testin
 		t.Fatal("session budget was re-authorized or lost", b.authorized, b.usages)
 	}
 }
+
+type limitedInputProvider struct{ completeProvider }
+
+func (*limitedInputProvider) ASRCapability() *domain.Capability {
+	return &domain.Capability{ID: "limited", Formats: []string{"wav"}, MaxDurationMS: 900, MaxBytes: 32}
+}
+
+func TestInputLimitsAgreeAcrossCapabilitiesSessionsAndUploads(t *testing.T) {
+	store, err := infra.NewFileStore(t.TempDir(), 1<<20, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := app.Config{SelectedInputProvider: "limited", MaxRecordingSeconds: 60, MaxAudioBytes: 128}
+	p := &limitedInputProvider{}
+	b := &billing{}
+	s := app.NewService(func() app.Config { return config }, map[string]domain.Provider{"limited": p}, b, b, store)
+	t.Cleanup(func() { _ = s.Close() })
+	caps := s.Capabilities()
+	if caps.MaxRecordingDurationMS != 900 || len(caps.ASR) != 1 || caps.ASR[0].MaxDurationMS != 900 || caps.ASR[0].MaxBytes != 32 {
+		t.Fatalf("advertised limits: %+v", caps)
+	}
+
+	for _, size := range []int{33, 32} {
+		session, err := s.CreateSession(t.Context(), 1, app.SessionInput{Provider: "limited", Format: "wav", DraftID: "draft"})
+		if err != nil || session.MaxDurationMS != 900 || session.MaxBytes != 32 {
+			t.Fatalf("session limits: %+v, %v", session, err)
+		}
+		audio := domain.Audio{Format: "wav", Bytes: make([]byte, size), DurationMS: 900}
+		_, sessionErr := s.TranscribeSession(t.Context(), 1, "limited", session.ID, session.ID, session.SessionToken, audio)
+		_, uploadErr := s.Transcribe(t.Context(), 2, "limited", session.ID, audio)
+		if size == 33 && (!errors.Is(sessionErr, domain.ErrInvalid) || !errors.Is(uploadErr, domain.ErrInvalid)) {
+			t.Fatalf("oversize audio: session %v, upload %v", sessionErr, uploadErr)
+		}
+		if size == 32 && (sessionErr != nil || uploadErr != nil) {
+			t.Fatalf("audio at the limit: session %v, upload %v", sessionErr, uploadErr)
+		}
+	}
+	if got := p.transcriptions.Load(); got != 2 {
+		t.Fatalf("provider received %d accepted uploads, want 2", got)
+	}
+}
 func TestCancelPendingNonstreamReleasesBudgetAndActiveUploadStaysUncertain(t *testing.T) {
 	s, b, p, _ := newPolicyService(t)
 	in := app.SessionInput{Provider: "deepseek", Format: "wav", DraftID: "draft"}

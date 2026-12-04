@@ -3,6 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import * as React from "react";
+import { currentEditValue } from "@/shared/lib/conversation-edit-conflict";
 import { toast } from "sonner";
 
 import {
@@ -131,6 +132,9 @@ export function useRecentPage() {
   const [renameTarget, setRenameTarget] = React.useState<ConversationDTO | null>(null);
   const [renameValue, setRenameValue] = React.useState("");
   const [renamingAutomatically, setRenamingAutomatically] = React.useState(false);
+  const [currentTitle, setCurrentTitle] = React.useState<string>();
+  const [renaming, setRenaming] = React.useState(false);
+  const renamePending = React.useRef(false);
   const [labelsTarget, setLabelsTarget] = React.useState<ConversationDTO | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<RecentDeleteTarget>(null);
   const [deleteFiles, setDeleteFiles] = React.useState(false);
@@ -368,9 +372,11 @@ export function useRecentPage() {
   );
 
   const onRename = React.useCallback((item: ConversationDTO) => {
+    if (renamePending.current) return;
     setRenameTarget(item);
-    setRenameValue(item.title || t("untitled"));
-  }, [t]);
+    setRenameValue(item.title);
+    setCurrentTitle(undefined);
+  }, []);
 
   const onManageLabels = React.useCallback((item: ConversationDTO) => {
     setLabelsTarget(item);
@@ -490,27 +496,39 @@ export function useRecentPage() {
   }, [resolveErrorMessage, t]);
 
   const onRenameCommit = React.useCallback(async () => {
-    if (!renameTarget) {
+    if (!renameTarget || renamePending.current || renamingAutomatically) {
       return;
     }
 
     const nextTitle = renameValue.trim();
-    if (!nextTitle || nextTitle === renameTarget.title) {
+    if (!nextTitle) return;
+    if (nextTitle === renameTarget.title && currentTitle === undefined) {
       setRenameTarget(null);
       setRenameValue("");
       return;
     }
 
-    const updated = await renameByPublicID(renameTarget.publicID, nextTitle);
-    if (updated) {
-      setItems((current) => upsertByPublicID(current, updated));
+    renamePending.current = true;
+    setRenaming(true);
+    try {
+      const updated = await renameByPublicID(renameTarget.publicID, nextTitle, currentTitle ?? renameTarget.title);
+      if (updated) {
+        setItems((current) => upsertByPublicID(current, updated));
+        setRenameTarget(null);
+        setRenameValue("");
+      }
+    } catch (error) {
+      const current = currentEditValue(error, "title");
+      if (current !== undefined) setCurrentTitle(current);
+      else toast.error(t("dialogs.renameFailed"));
+    } finally {
+      renamePending.current = false;
+      setRenaming(false);
     }
-    setRenameTarget(null);
-    setRenameValue("");
-  }, [renameByPublicID, renameTarget, renameValue]);
+  }, [currentTitle, renameByPublicID, renameTarget, renameValue, renamingAutomatically, t]);
 
   const onAutoRename = React.useCallback(async () => {
-    if (!renameTarget || renamingAutomatically) {
+    if (!renameTarget || renamingAutomatically || renamePending.current) {
       return;
     }
 
@@ -523,7 +541,9 @@ export function useRecentPage() {
         setRenameValue("");
       }
     } catch (error) {
-      toast.error(t("dialogs.autoRenameFailed"), {
+      const current = currentEditValue(error, "title");
+      if (current !== undefined) setCurrentTitle(current);
+      else toast.error(t("dialogs.autoRenameFailed"), {
         description: resolveErrorMessage(error, t("dialogs.autoRenameFailed")),
       });
     } finally {
@@ -797,6 +817,8 @@ export function useRecentPage() {
     renameTarget,
     renameValue,
     renamingAutomatically,
+    renaming,
+    currentTitle,
     labelsTarget,
     deleteTarget,
     deleteFiles,
@@ -827,6 +849,7 @@ export function useRecentPage() {
     onRenameCommit,
     onAutoRename,
     closeRenameDialog: () => {
+      if (renamePending.current || renamingAutomatically) return;
       setRenameTarget(null);
       setRenameValue("");
     },

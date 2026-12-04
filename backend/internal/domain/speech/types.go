@@ -42,8 +42,12 @@ type Capability struct {
 	Model                 string   `json:"model,omitempty"`
 	ConfigurationVersion  string   `json:"configuration_version,omitempty"`
 	Streaming             bool     `json:"streaming"`
+	SupportsProviderReady bool     `json:"-"`
 	Formats               []string `json:"formats"`
 	SampleRate            int      `json:"sample_rate,omitempty"`
+	// AndroidTransport is explicit for WeType and Doubao: "direct" for free
+	// input, "relay" for metered input. Other providers omit it.
+	AndroidTransport string `json:"android_transport,omitempty"`
 	MaxDurationMS         int64    `json:"max_duration_ms,omitempty"`
 	MaxBytes              int64    `json:"max_bytes,omitempty"`
 	Voices                []Voice  `json:"voices,omitempty"`
@@ -84,6 +88,7 @@ type StreamRequest struct {
 	SessionID  string
 	Format     string
 	SampleRate int
+	OnReady    func() error
 }
 type Synthesis struct {
 	Text   string

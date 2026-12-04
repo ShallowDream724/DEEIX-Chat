@@ -63,6 +63,7 @@ export type TableToolbarSort = {
 };
 
 export type TableToolbarProps = {
+  heading?: string;
   query: string;
   onQueryChange: (value: string) => void;
   queryDebounceMs?: number;
@@ -256,6 +257,7 @@ function ToolbarButton({
 }
 
 export function TableToolbar({
+  heading,
   query,
   onQueryChange,
   queryDebounceMs = DEFAULT_QUERY_DEBOUNCE_MS,
@@ -283,14 +285,17 @@ export function TableToolbar({
   const hasQuery = queryDraft.draft.trim() !== "";
   const activeFilterCount = filters.filter((filter) => (isCustomFilter(filter) ? filter.active : filter.value.trim() !== "")).length;
 
-  return (
+  const toolbar = (
     <section
       className={cn(
-        "flex min-h-10 flex-nowrap items-center gap-1.5 overflow-x-auto overscroll-x-contain px-0.5 py-1 [scrollbar-width:none] [-ms-overflow-style:none] md:gap-3 [&::-webkit-scrollbar]:hidden",
-        className,
+        "flex min-h-10 items-center gap-1.5 px-0.5 py-1 md:gap-3",
+        heading
+          ? "min-w-0 max-w-full grow flex-wrap md:basis-full"
+          : "flex-nowrap overflow-x-auto overscroll-x-contain [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden",
+        !heading && className,
       )}
     >
-      <div className="flex min-w-max flex-nowrap items-center gap-1.5 md:min-w-0 md:flex-1">
+      <div className={cn("flex items-center gap-1.5 md:min-w-0 md:flex-1", heading ? "min-w-0 flex-wrap" : "min-w-max flex-nowrap")}>
         <div className="md:hidden">
           <Popover>
             <PopoverTrigger asChild>
@@ -435,7 +440,7 @@ export function TableToolbar({
         )}
       </div>
 
-      <div className="ml-auto flex min-h-8 shrink-0 items-center gap-1 md:gap-1">
+      <div className={cn("ml-auto flex min-h-8 shrink-0 items-center gap-1", heading && "max-w-full flex-wrap justify-end")}>
         <ToolbarButton
           onClick={onRefresh}
           disabled={refreshDisabled ?? loading}
@@ -447,6 +452,19 @@ export function TableToolbar({
         {children}
       </div>
     </section>
+  );
+
+  if (!heading) {
+    return toolbar;
+  }
+
+  return (
+    <header className={cn("flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-0.5 md:gap-y-3 md:px-0", className)}>
+      <h3 className="min-w-0 grow px-0.5 text-sm font-semibold wrap-anywhere md:flex md:min-h-10 md:basis-full md:items-center">
+        {heading}
+      </h3>
+      {toolbar}
+    </header>
   );
 }
 

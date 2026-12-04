@@ -48,6 +48,7 @@ type TemporaryMessage = TemporaryChatHistoryMessage & {
   inputTokens?: number;
   outputTokens?: number;
   latencyMS?: number;
+  firstTokenLatencyMS?: number;
   reasoningEffort?: ChatAreaMessage["reasoningEffort"];
   activityLabel?: string;
   processTrace?: ChatAreaMessage["processTrace"];
@@ -134,6 +135,7 @@ function toAreaMessage(message: TemporaryMessage): ChatAreaMessage {
     inputTokens: message.inputTokens,
     outputTokens: message.outputTokens,
     latencyMS: message.latencyMS,
+    firstTokenLatencyMS: message.firstTokenLatencyMS,
     reasoningEffort: message.reasoningEffort,
     activityLabel: message.activityLabel,
     processTrace: message.processTrace,
@@ -602,6 +604,7 @@ export function useChatTemporaryRuntime({
         inputTokens: completed.userMessage.inputTokens,
         outputTokens: completed.assistantMessage.outputTokens,
         latencyMS: completed.assistantMessage.latencyMS,
+        firstTokenLatencyMS: mappedAssistant.firstTokenLatencyMS,
         reasoningEffort: mappedAssistant.reasoningEffort,
         activityLabel: undefined,
         processTrace: mappedAssistant.processTrace,

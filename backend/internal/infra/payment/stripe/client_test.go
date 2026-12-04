@@ -25,6 +25,9 @@ func TestCreateCheckoutSessionMapsProtocolAndValidatesResponse(t *testing.T) {
 		if !ok || username != "sk_test_example" {
 			t.Fatal("stripe secret was not sent with HTTP Basic auth")
 		}
+		if request.Header.Get("Idempotency-Key") != "order-123" {
+			t.Fatal("stripe retry identity must use the order number")
+		}
 		body, err := io.ReadAll(request.Body)
 		if err != nil {
 			t.Fatalf("read request body: %v", err)
@@ -39,6 +42,9 @@ func TestCreateCheckoutSessionMapsProtocolAndValidatesResponse(t *testing.T) {
 		if form.Get("metadata[user_id]") != "42" || form.Get("metadata[pay_amount_cents]") != "1999" {
 			t.Fatalf("missing checkout metadata: %#v", form)
 		}
+		if form.Get("expires_at") != "1800000000" {
+			t.Fatalf("unexpected checkout expiry: %q", form.Get("expires_at"))
+		}
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Body:       io.NopCloser(strings.NewReader(`{"id":"cs_test_123","url":"https://checkout.stripe.com/c/pay/cs_test_123"}`)),
@@ -51,6 +57,7 @@ func TestCreateCheckoutSessionMapsProtocolAndValidatesResponse(t *testing.T) {
 		SuccessURL:         "https://chat.example.com/settings/subscription?payment=success",
 		CancelURL:          "https://chat.example.com/settings/subscription?payment=cancel",
 		OrderNo:            "order-123",
+		ExpiresAt:          1800000000,
 		OrderType:          "subscription",
 		UserID:             42,
 		BaseCurrency:       "USD",

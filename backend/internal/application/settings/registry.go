@@ -128,6 +128,16 @@ var settingSpecs = append([]settingSpec{
 		Validate: maxLength(512)},
 
 	// 对话配置
+	{Namespace: "chat", Key: "vision_inspect_enabled", ValueType: "bool", Default: "false", Description: "启用相机图像分析",
+		Validate: boolValue(), Apply: applyField(func(c *config.Config) *bool { return &c.VisionInspectEnabled }, toBool)},
+	{Namespace: "chat", Key: "vision_suggestions_enabled", ValueType: "bool", Default: "true", Description: "拍照后推荐与图片相关的操作",
+		Validate: boolValue(), Apply: applyField(func(c *config.Config) *bool { return &c.VisionSuggestionsEnabled }, toBool)},
+	{Namespace: "chat", Key: "vision_questions_enabled", ValueType: "bool", Default: "true", Description: "拍题后定位题干、选项和图示",
+		Validate: boolValue(), Apply: applyField(func(c *config.Config) *bool { return &c.VisionQuestionsEnabled }, toBool)},
+	{Namespace: "chat", Key: "vision_question_bank_enabled", ValueType: "bool", Default: "false", Description: "启用移动端云盘题库",
+		Validate: boolValue(), Apply: applyField(func(c *config.Config) *bool { return &c.VisionQuestionBankEnabled }, toBool)},
+	{Namespace: "chat", Key: "vision_inspect_model", ValueType: "string", Default: "", Description: "相机图像分析使用的平台聊天模型标识，需要支持图片输入",
+		Validate: maxLength(255), Apply: applyField(func(c *config.Config) *string { return &c.VisionInspectModel }, trimmedText)},
 	{Namespace: "chat", Key: "max_context_messages", ValueType: "int", Default: "20", Description: "上下文消息数",
 		Validate: integerValue(), Apply: applyField(func(c *config.Config) *int { return &c.MaxContextMessages }, toInt)},
 	{Namespace: "chat", Key: "context_max_turns", ValueType: "int", Default: "48", Description: "最大对话轮次",

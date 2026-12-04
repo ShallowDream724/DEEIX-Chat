@@ -29,6 +29,7 @@ const messageTraceSummary = "summary"
 // @Success 200 {object} MessageResponseDoc
 // @Failure 400 {object} ErrorDoc
 // @Failure 404 {object} ErrorDoc
+// @Failure 409 {object} ErrorDoc "消息正文已变化，details.currentContent 为当前正文"
 // @Failure 500 {object} ErrorDoc
 // @Router /messages/{id} [patch]
 func (h *Handler) UpdateMessage(c *gin.Context) {
@@ -45,7 +46,7 @@ func (h *Handler) UpdateMessage(c *gin.Context) {
 		return
 	}
 
-	item, err := h.service.UpdateMessageContent(c.Request.Context(), userID, publicID, req.Content)
+	item, err := h.service.UpdateMessageContent(c.Request.Context(), userID, publicID, req.Content, req.ExpectedContent)
 	if err != nil {
 		switch {
 		case errors.Is(err, appconversation.ErrInvalidMessageContent):
@@ -59,6 +60,11 @@ func (h *Handler) UpdateMessage(c *gin.Context) {
 			return
 		case errors.Is(err, appconversation.ErrMessageNotFound):
 			response.ErrorFrom(c, http.StatusNotFound, err)
+			return
+		case errors.Is(err, appconversation.ErrMessageContentConflict):
+			description := response.Describe(http.StatusConflict, err)
+			description.Details = gin.H{"currentContent": item.Content}
+			response.ErrorDescribed(c, description)
 			return
 		default:
 			response.InternalError(c, err)

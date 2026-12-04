@@ -57,6 +57,7 @@ func (c *Client) CreateCheckoutSession(ctx context.Context, input paymentport.St
 	}
 	request.SetBasicAuth(input.SecretKey, "")
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Idempotency-Key", input.OrderNo)
 
 	response, err := c.httpClient.Do(request)
 	if err != nil {
@@ -95,6 +96,9 @@ func checkoutForm(input paymentport.StripeCheckoutInput) url.Values {
 	form.Set("mode", "payment")
 	form.Set("success_url", input.SuccessURL)
 	form.Set("cancel_url", input.CancelURL)
+	if input.ExpiresAt > 0 {
+		form.Set("expires_at", strconv.FormatInt(input.ExpiresAt, 10))
+	}
 	form.Set("client_reference_id", input.OrderNo)
 	form.Set("metadata[order_no]", input.OrderNo)
 	form.Set("metadata[order_type]", input.OrderType)

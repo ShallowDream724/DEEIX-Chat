@@ -29,7 +29,7 @@ func (s *Service) migrateSpeechInputProvider(ctx context.Context, rows []domains
 			return err
 		}
 	}
-	for _, key := range []string{"enabled", "doubao_enabled", "wetype_enabled", "deepseek_asr_enabled", "input_provider_migration_required"} {
+	for _, key := range []string{"enabled", "doubao_enabled", "wetype_enabled", "deepseek_asr_enabled", "input_provider_migration_required", "android_direct"} {
 		if err := s.repo.Delete(ctx, "speech", key); err != nil {
 			return err
 		}

@@ -1370,6 +1370,7 @@ func (s *Service) sendMessageInternal(
 		ServerSideToolUsage:   runner.nativeToolUsage,
 		MCPToolUsage:          totalMCPToolUsage,
 		LLMCallCount:          runner.completedLLMCallCount,
+		FirstTokenLatencyMS:   run.FirstTokenLatencyMS,
 		LatencyMS:             time.Since(startedAt).Milliseconds(),
 		StartedAt:             startedAt,
 		postBillingCompaction: postBillingCompaction,

@@ -28,9 +28,23 @@ type Config struct {
 	MaxConcurrentPerUser   int
 	MaxConcurrent          int
 	MaxAudioBytes          int64
+	ChargeASR              bool
 }
 
 const APIBasePath = "/api/v1"
+
+// AndroidTransportDirect tells an Android client to reach the provider itself.
+const AndroidTransportDirect = "direct"
+
+func androidInputTransport(provider string, chargeASR bool) string {
+	if provider != "wetype" && provider != "doubao-ime" {
+		return ""
+	}
+	if chargeASR {
+		return "relay"
+	}
+	return AndroidTransportDirect
+}
 
 type Service struct {
 	cfg       func() Config
@@ -53,38 +67,42 @@ type Service struct {
 	closeErr  error
 }
 type session struct {
-	user          uint
-	input         SessionInput
-	expires       time.Time
-	claimed       bool
-	release       func()
-	ticket        domain.BillingTicket
-	wsTicket      string
-	provider      domain.Provider
-	maxDurationMS int64
-	maxBytes      int64
-	timer         *time.Timer
-	ctx           context.Context
-	cancel        context.CancelFunc
+	user               uint
+	input              SessionInput
+	expires            time.Time
+	claimed            bool
+	release            func()
+	ticket             domain.BillingTicket
+	wsTicket           string
+	provider           domain.Provider
+	readyAfterProvider bool
+	maxDurationMS      int64
+	maxBytes           int64
+	timer              *time.Timer
+	ctx                context.Context
+	cancel             context.CancelFunc
 }
 type job struct {
 	done    chan struct{}
 	changed chan struct{}
 }
 type SessionInput struct {
-	Provider   string `json:"provider"`
-	Format     string `json:"format"`
-	SampleRate int    `json:"sample_rate"`
-	DraftID    string `json:"draft_id"`
+	Provider           string `json:"provider"`
+	Format             string `json:"format"`
+	SampleRate         int    `json:"sample_rate"`
+	DraftID            string `json:"draft_id"`
+	ReadyAfterProvider bool   `json:"ready_after_provider,omitempty"`
+	ClientPlatform     string `json:"client_platform,omitempty"`
 }
 type Session struct {
-	ID            string    `json:"id"`
-	WSURL         string    `json:"ws_url"`
-	MaxDurationMS int64     `json:"max_duration_ms"`
-	MaxBytes      int64     `json:"max_bytes"`
-	Provider      string    `json:"provider"`
-	SessionToken  string    `json:"session_token,omitempty"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	ID                 string    `json:"id"`
+	WSURL              string    `json:"ws_url"`
+	MaxDurationMS      int64     `json:"max_duration_ms"`
+	MaxBytes           int64     `json:"max_bytes"`
+	Provider           string    `json:"provider"`
+	SessionToken       string    `json:"session_token,omitempty"`
+	ExpiresAt          time.Time `json:"expires_at"`
+	ReadyAfterProvider bool      `json:"ready_after_provider,omitempty"`
 }
 type TTSInput struct {
 	// ConfigurationVersion 是语音能力接口返回的可选配置预检值。
@@ -185,9 +203,6 @@ func (s *Service) provider(id string) domain.Provider {
 func (s *Service) Capabilities() Capabilities {
 	cfg := s.config()
 	maximum := int64(cfg.MaxRecordingSeconds) * 1000
-	if cfg.SelectedInputProvider == "deepseek" && maximum > 120000 {
-		maximum = 120000
-	}
 	c := Capabilities{SelectedInputProvider: cfg.SelectedInputProvider, SelectedTTSProvider: cfg.SelectedTTSProvider, AutoReadRepliesDefault: cfg.AutoReadRepliesDefault, ASR: []domain.Capability{}, TTS: []domain.Capability{}, MaxRecordingDurationMS: maximum}
 	if cfg.SelectedInputProvider == "browser" {
 		c.ASR = append(c.ASR, domain.Capability{ID: "browser", Name: "浏览器", Streaming: true, Formats: []string{}, MaxDurationMS: maximum})
@@ -195,10 +210,9 @@ func (s *Service) Capabilities() Capabilities {
 	if p := s.provider(cfg.SelectedInputProvider); p != nil {
 		if a := p.ASRCapability(); a != nil {
 			v := *a
-			v.MaxDurationMS = maximum
-			if v.MaxBytes == 0 || v.MaxBytes > cfg.MaxAudioBytes {
-				v.MaxBytes = cfg.MaxAudioBytes
-			}
+			v.MaxDurationMS, v.MaxBytes = cfg.inputLimits(a)
+			c.MaxRecordingDurationMS = v.MaxDurationMS
+			v.AndroidTransport = androidInputTransport(v.ID, cfg.ChargeASR)
 			c.ASR = append(c.ASR, v)
 		}
 	}
@@ -246,12 +260,16 @@ func (s *Service) SearchVoices(ctx context.Context, provider, query string) ([]d
 	}
 	return catalog.SearchVoices(ctx, query)
 }
-func (s *Service) maxDuration(hard int64) int64 {
-	v := int64(s.config().MaxRecordingSeconds) * 1000
-	if hard > 0 && hard < v {
-		return hard
+func (cfg Config) inputLimits(capability *domain.Capability) (durationMS, bytes int64) {
+	durationMS = int64(cfg.MaxRecordingSeconds) * 1000
+	bytes = cfg.MaxAudioBytes
+	if capability.MaxDurationMS > 0 {
+		durationMS = min(durationMS, capability.MaxDurationMS)
 	}
-	return v
+	if capability.MaxBytes > 0 {
+		bytes = min(bytes, capability.MaxBytes)
+	}
+	return durationMS, bytes
 }
 func (s *Service) reserve(ctx context.Context, a domain.Access) (func(), domain.BillingTicket, error) {
 	if s.policy == nil || s.meter == nil || s.store == nil {
@@ -325,11 +343,21 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 	if in.Provider != cfg.SelectedInputProvider || in.Provider == "browser" {
 		return Session{}, domain.ErrProviderChanged
 	}
+	// Billing can change after Android reads capabilities but before it opens
+	// the relay. Reject before reserving usage or issuing an upload ticket.
+	if in.ClientPlatform == "android" && androidInputTransport(in.Provider, cfg.ChargeASR) == AndroidTransportDirect {
+		return Session{}, domain.ErrProviderChanged
+	}
 	p := s.provider(in.Provider)
-	if p == nil || p.ASRCapability() == nil {
+	if p == nil {
 		return Session{}, domain.ErrUnavailable
 	}
-	streaming := p.ASRCapability().Streaming
+	capability := p.ASRCapability()
+	if capability == nil {
+		return Session{}, domain.ErrUnavailable
+	}
+	streaming := capability.Streaming
+	readyAfterProvider := streaming && in.ReadyAfterProvider && capability.SupportsProviderReady
 	if in.Format == "" && !streaming {
 		in.Format = "wav"
 	}
@@ -337,7 +365,7 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		in.SampleRate = 16000
 	}
 	validFormat := false
-	for _, format := range p.ASRCapability().Formats {
+	for _, format := range capability.Formats {
 		if in.Format == format {
 			validFormat = true
 		}
@@ -346,10 +374,7 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		return Session{}, domain.ErrInvalid
 	}
 	id := uuid.NewString()
-	max := int64(cfg.MaxRecordingSeconds) * 1000
-	if hard := p.ASRCapability().MaxDurationMS; hard > 0 && hard < max {
-		max = hard
-	}
+	max, maxBytes := cfg.inputLimits(capability)
 	release, ticket, err := s.reserve(ctx, domain.Access{UserID: user, OperationID: id, Operation: "asr", Provider: in.Provider, Units: max})
 	if err != nil {
 		return Session{}, err
@@ -369,7 +394,7 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		return Session{}, domain.ErrUnavailable
 	}
 	expiresAt := time.Now().Add(lifetime)
-	s.sessions[id] = &session{user: user, input: in, expires: expiresAt, release: release, ticket: ticket, wsTicket: wsTicket, provider: p, maxDurationMS: max, maxBytes: cfg.MaxAudioBytes, ctx: sessionCtx, cancel: sessionCancel}
+	s.sessions[id] = &session{user: user, input: in, expires: expiresAt, release: release, ticket: ticket, wsTicket: wsTicket, provider: p, readyAfterProvider: readyAfterProvider, maxDurationMS: max, maxBytes: maxBytes, ctx: sessionCtx, cancel: sessionCancel}
 	s.mu.Unlock()
 	timer := time.AfterFunc(lifetime, func() {
 		s.mu.Lock()
@@ -393,7 +418,7 @@ func (s *Service) CreateSession(ctx context.Context, user uint, in SessionInput)
 		timer.Stop()
 	}
 	s.mu.Unlock()
-	result := Session{ID: id, Provider: in.Provider, MaxDurationMS: max, MaxBytes: cfg.MaxAudioBytes, ExpiresAt: expiresAt}
+	result := Session{ID: id, Provider: in.Provider, MaxDurationMS: max, MaxBytes: maxBytes, ExpiresAt: expiresAt, ReadyAfterProvider: readyAfterProvider}
 	if streaming {
 		result.WSURL = APIBasePath + "/speech/asr/sessions/" + id + "/stream?ticket=" + wsTicket
 	} else {
@@ -431,6 +456,11 @@ func (s *Service) SessionUser(id, ticket string) (uint, error) {
 	}
 	return v.user, nil
 }
+
+// Provider operations can wait up to 15 seconds for an upstream response.
+// Leave time for that response and the next handoff before declaring a stall.
+const streamProviderStallTimeout = 20 * time.Second
+
 func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-chan []byte, emit func(domain.Event) error) error {
 	s.mu.Lock()
 	v := s.sessions[id]
@@ -446,32 +476,35 @@ func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-cha
 	defer func() { v.cancel(); v.release(); s.mu.Lock(); delete(s.sessions, id); s.mu.Unlock() }()
 	p := v.provider
 	max := v.maxDurationMS
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(max)*time.Millisecond+20*time.Second)
-	defer cancel()
-	stop := context.AfterFunc(s.ctx, cancel)
-	defer stop()
-	stopSession := context.AfterFunc(v.ctx, cancel)
+	deadlineCtx, stopDeadline := context.WithTimeout(ctx, time.Duration(max)*time.Millisecond+20*time.Second)
+	defer stopDeadline()
+	ctx, cancel := context.WithCancelCause(deadlineCtx)
+	defer cancel(nil)
+	stopSession := context.AfterFunc(v.ctx, func() { cancel(context.Cause(v.ctx)) })
 	defer stopSession()
-	bounded := make(chan []byte, 16)
+	providerAudio := make(chan []byte)
 	guardCtx, stopGuard := context.WithCancel(ctx)
 	defer stopGuard()
 	guardDone := make(chan struct{})
 	var duration, bytes int64
 	var guardErr error
-	var guardMu sync.Mutex
 	go func() {
 		defer close(guardDone)
 		inputClosed := false
 		defer func() {
 			if !inputClosed {
-				close(bounded)
+				close(providerAudio)
 			}
 		}()
 		var tailTimer *time.Timer
 		var tailDeadline <-chan time.Time
+		var stallTimer *time.Timer
 		defer func() {
 			if tailTimer != nil {
 				tailTimer.Stop()
+			}
+			if stallTimer != nil {
+				stallTimer.Stop()
 			}
 		}()
 		for {
@@ -479,18 +512,16 @@ func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-cha
 			case <-guardCtx.Done():
 				return
 			case <-tailDeadline:
-				close(bounded)
+				close(providerAudio)
 				inputClosed = true
 				tailDeadline = nil
 			case f, ok := <-frames:
 				if !ok {
 					return
 				}
-				guardMu.Lock()
 				if !validOpus20ms(f) || bytes+int64(len(f)) > v.maxBytes {
 					guardErr = domain.ErrInvalid
-					guardMu.Unlock()
-					cancel()
+					cancel(guardErr)
 					return
 				}
 				// Opus encoders can flush additional packets containing delayed
@@ -499,19 +530,34 @@ func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-cha
 				// recording duration and cannot extend an input indefinitely.
 				if inputClosed || duration+20 > max+80 {
 					guardErr = domain.ErrDurationLimit
-					guardMu.Unlock()
-					cancel()
+					cancel(guardErr)
 					return
+				}
+				// Measure actual handoff to the provider. Each accepted frame
+				// ends the stall interval, even if the socket queue stays full.
+				select {
+				case providerAudio <- f:
+				case <-guardCtx.Done():
+					return
+				default:
+					if stallTimer == nil {
+						stallTimer = time.NewTimer(streamProviderStallTimeout)
+					} else {
+						stallTimer.Reset(streamProviderStallTimeout)
+					}
+					select {
+					case providerAudio <- f:
+						stallTimer.Stop()
+					case <-guardCtx.Done():
+						return
+					case <-stallTimer.C:
+						cancel(domain.ErrBackpressure)
+						return
+					}
 				}
 				duration += 20
 				bytes += int64(len(f))
 				atLimit, tailFull := duration >= max, duration >= max+80
-				guardMu.Unlock()
-				select {
-				case bounded <- f:
-				case <-guardCtx.Done():
-					return
-				}
 				if atLimit && tailTimer == nil {
 					// Give the client's encoder flush and finish control message a
 					// bounded delivery window, then finish even if it never closes.
@@ -519,7 +565,7 @@ func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-cha
 					tailDeadline = tailTimer.C
 				}
 				if tailFull {
-					close(bounded)
+					close(providerAudio)
 					inputClosed = true
 					tailDeadline = nil
 					tailTimer.Stop()
@@ -544,22 +590,22 @@ func (s *Service) Stream(ctx context.Context, user uint, id string, frames <-cha
 		e.Sequence = seq
 		return emit(e)
 	}
-	_ = send(domain.Event{Type: "ready"})
-	result, err := p.Stream(ctx, domain.StreamRequest{UserID: user, SessionID: id, Format: v.input.Format, SampleRate: v.input.SampleRate}, bounded, send)
+	request := domain.StreamRequest{UserID: user, SessionID: id, Format: v.input.Format, SampleRate: v.input.SampleRate}
+	if v.readyAfterProvider {
+		request.OnReady = func() error { return send(domain.Event{Type: "ready"}) }
+	} else {
+		_ = send(domain.Event{Type: "ready"})
+	}
+	result, err := p.Stream(ctx, request, providerAudio, send)
 	stopGuard()
 	<-guardDone
-	if ctx.Err() != nil {
-		err = ctx.Err()
-	}
-	guardMu.Lock()
-	actual := duration
-	if actual > max {
-		actual = max
-	}
 	if guardErr != nil {
 		err = guardErr
+	} else if cause := context.Cause(ctx); cause != nil && (err == nil || errors.Is(err, ctx.Err())) {
+		// Preserve a concrete provider error even if the stream was cancelled.
+		err = cause
 	}
-	guardMu.Unlock()
+	actual := min(duration, max)
 	status := "complete"
 	if err != nil {
 		status = "uncertain"
@@ -636,9 +682,8 @@ func (s *Service) transcribe(ctx context.Context, user uint, provider, requestID
 	s.asrClaims[id] = struct{}{}
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.asrClaims, id); s.mu.Unlock() }()
-	p := s.provider(provider)
-	maximum := s.maxDuration(0)
-	maxBytes := s.config().MaxAudioBytes
+	var p domain.Provider
+	var maximum, maxBytes int64
 	operationID := id
 	var ticket domain.BillingTicket
 	if accepted != nil {
@@ -648,15 +693,19 @@ func (s *Service) transcribe(ctx context.Context, user uint, provider, requestID
 		operationID = sessionID
 		ticket = accepted.ticket
 	} else {
-		if provider != s.config().SelectedInputProvider || provider == "browser" {
+		cfg := s.config()
+		if provider != cfg.SelectedInputProvider || provider == "browser" {
 			return domain.Transcript{}, domain.ErrProviderChanged
 		}
-	}
-	if p == nil || p.ASRCapability() == nil || p.ASRCapability().Streaming {
-		return domain.Transcript{}, domain.ErrUnavailable
-	}
-	if hard := p.ASRCapability().MaxDurationMS; hard > 0 && hard < maximum {
-		maximum = hard
+		p = s.provider(provider)
+		if p == nil {
+			return domain.Transcript{}, domain.ErrUnavailable
+		}
+		capability := p.ASRCapability()
+		if capability == nil || capability.Streaming {
+			return domain.Transcript{}, domain.ErrUnavailable
+		}
+		maximum, maxBytes = cfg.inputLimits(capability)
 	}
 	if audio.DurationMS > maximum || int64(len(audio.Bytes)) > maxBytes || (accepted != nil && audio.Format != accepted.input.Format) {
 		return domain.Transcript{}, domain.ErrInvalid

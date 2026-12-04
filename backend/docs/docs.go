@@ -10541,6 +10541,94 @@ const docTemplate = `{
                 }
             }
         },
+        "/billing/payments/mobile-checkout/{attempt}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "查询移动端支付单状态",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "客户端付款尝试标识",
+                        "name": "attempt",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/CheckoutResponseDoc"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/BillingErrorDoc"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "billing"
+                ],
+                "summary": "创建或恢复移动端支付收银台",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "客户端付款尝试标识",
+                        "name": "attempt",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "支付参数",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/CreateCheckoutRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/CheckoutResponseDoc"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/BillingErrorDoc"
+                        }
+                    }
+                }
+            }
+        },
         "/billing/payments/stripe/webhook": {
             "post": {
                 "consumes": [
@@ -13511,6 +13599,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/ConversationErrorDoc"
                         }
                     },
+                    "409": {
+                        "description": "标题已变化，details.currentTitle 为当前标题",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -13562,6 +13656,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "409": {
+                        "description": "标题已变化，details.currentTitle 为当前标题",
                         "schema": {
                             "$ref": "#/definitions/ConversationErrorDoc"
                         }
@@ -16729,6 +16829,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/ConversationErrorDoc"
                         }
                     },
+                    "409": {
+                        "description": "消息正文已变化，details.currentContent 为当前正文",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -18677,6 +18783,137 @@ const docTemplate = `{
                         "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/UserErrorDoc"
+                        }
+                    }
+                }
+            }
+        },
+        "/vision/capabilities": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "获取相机图像分析能力、临时分析图大小上限和移动端云盘题库开关",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/VisionCapabilitiesResponseDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    }
+                }
+            }
+        },
+        "/vision/inspect": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "pageIds 和 photos 按拍摄顺序分别重复提交，数量必须相等。每个框为页面千分位整数 [top,left,bottom,right]。分析图仅用于本次推理。",
+                "consumes": [
+                    "multipart/form-data"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "推荐图片操作或定位试卷题目",
+                "parameters": [
+                    {
+                        "enum": [
+                            "suggestions",
+                            "questions"
+                        ],
+                        "type": "string",
+                        "description": "分析模式",
+                        "name": "mode",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "界面语言",
+                        "name": "locale",
+                        "in": "formData"
+                    },
+                    {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "collectionFormat": "multi",
+                        "description": "本次拍摄的稳定页面标识",
+                        "name": "pageIds",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "file",
+                        "description": "JPEG、PNG 或 WebP；多页重复该字段",
+                        "name": "photos",
+                        "in": "formData",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/VisionInspectResponseDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "413": {
+                        "description": "Request Entity Too Large",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
                         }
                     }
                 }
@@ -26701,6 +26938,10 @@ const docTemplate = `{
                     "description": "ErrorRequestID 是失败助手消息（status 为 error / interrupted）对应生成请求的 requestId，\n即用户可见的“错误 ID”，管理员凭它检索访问日志；其他消息为空串。",
                     "type": "string"
                 },
+                "firstTokenLatencyMS": {
+                    "description": "FirstTokenLatencyMS comes from this assistant message's run; zero means no timing was recorded.",
+                    "type": "integer"
+                },
                 "id": {
                     "type": "integer"
                 },
@@ -28030,7 +28271,9 @@ const docTemplate = `{
                 "displayGroupName",
                 "icon",
                 "id",
+                "inputModalities",
                 "kindsJSON",
+                "outputModalities",
                 "platformModelName",
                 "protocolsJSON",
                 "sortOrder",
@@ -28091,8 +28334,20 @@ const docTemplate = `{
                 "id": {
                     "type": "integer"
                 },
+                "inputModalities": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "kindsJSON": {
                     "type": "string"
+                },
+                "outputModalities": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "platformModelName": {
                     "type": "string"
@@ -28453,6 +28708,23 @@ const docTemplate = `{
                 },
                 "fileID": {
                     "type": "string"
+                },
+                "nativeFileType": {
+                    "type": "string",
+                    "enum": [
+                        "pdf",
+                        "document",
+                        "audio",
+                        "video"
+                    ]
+                },
+                "nativeSupport": {
+                    "description": "NativeSupport describes the fraction of candidate routes that accept the file type, independent of limits.",
+                    "type": "string",
+                    "enum": [
+                        "none",
+                        "partial"
+                    ]
                 },
                 "reason": {
                     "type": "string",
@@ -31448,6 +31720,10 @@ const docTemplate = `{
                 "title"
             ],
             "properties": {
+                "expectedTitle": {
+                    "type": "string",
+                    "maxLength": 255
+                },
                 "title": {
                     "type": "string",
                     "maxLength": 255
@@ -33897,6 +34173,9 @@ const docTemplate = `{
             ],
             "properties": {
                 "content": {
+                    "type": "string"
+                },
+                "expectedContent": {
                     "type": "string"
                 }
             }
@@ -36367,6 +36646,161 @@ const docTemplate = `{
                     "$ref": "#/definitions/UserSettingsResponse"
                 },
                 "errorMsg": {
+                    "type": "string"
+                }
+            }
+        },
+        "VisionCapabilities": {
+            "type": "object",
+            "required": [
+                "enabled",
+                "maxPageBytes",
+                "maxPages",
+                "maxTotalBytes",
+                "questionBankEnabled",
+                "questionsEnabled",
+                "suggestionsEnabled"
+            ],
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "maxPageBytes": {
+                    "type": "integer"
+                },
+                "maxPages": {
+                    "type": "integer"
+                },
+                "maxTotalBytes": {
+                    "type": "integer"
+                },
+                "questionBankEnabled": {
+                    "description": "移动端云盘题库开关，独立于相机图像分析及模型配置。",
+                    "type": "boolean"
+                },
+                "questionsEnabled": {
+                    "type": "boolean"
+                },
+                "suggestionsEnabled": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "VisionCapabilitiesResponseDoc": {
+            "type": "object",
+            "required": [
+                "data",
+                "errorMsg"
+            ],
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/VisionCapabilities"
+                },
+                "errorMsg": {
+                    "type": "string"
+                }
+            }
+        },
+        "VisionInspectResponseDoc": {
+            "type": "object",
+            "required": [
+                "data",
+                "errorMsg"
+            ],
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/VisionInspection"
+                },
+                "errorMsg": {
+                    "type": "string"
+                }
+            }
+        },
+        "VisionInspection": {
+            "type": "object",
+            "required": [
+                "questions",
+                "suggestions"
+            ],
+            "properties": {
+                "questions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/VisionQuestion"
+                    }
+                },
+                "suggestions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/VisionSuggestion"
+                    }
+                }
+            }
+        },
+        "VisionQuestion": {
+            "type": "object",
+            "required": [
+                "continuesPrevious",
+                "id",
+                "label",
+                "printedLabel",
+                "regions"
+            ],
+            "properties": {
+                "continuesPrevious": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "printedLabel": {
+                    "type": "string"
+                },
+                "regions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/VisionRegion"
+                    }
+                }
+            }
+        },
+        "VisionRegion": {
+            "type": "object",
+            "required": [
+                "box",
+                "kind",
+                "pageId"
+            ],
+            "properties": {
+                "box": {
+                    "description": "Box is top, left, bottom, right in integer thousandths of its own page.",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "pageId": {
+                    "type": "string"
+                }
+            }
+        },
+        "VisionSuggestion": {
+            "type": "object",
+            "required": [
+                "label",
+                "prompt"
+            ],
+            "properties": {
+                "label": {
+                    "type": "string"
+                },
+                "prompt": {
                     "type": "string"
                 }
             }

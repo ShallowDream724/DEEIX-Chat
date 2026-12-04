@@ -38,6 +38,8 @@ import { useDialogSnapshot } from "@/shared/hooks/use-dialog-snapshot";
 type RecentDialogsProps = {
   renameTarget: ConversationDTO | null;
   renameValue: string;
+  currentTitle?: string;
+  renaming: boolean;
   renamingAutomatically: boolean;
   labelsTarget: ConversationDTO | null;
   deleteTarget: RecentDeleteTarget;
@@ -64,6 +66,8 @@ type RecentDialogsProps = {
 export function RecentDialogs({
   renameTarget,
   renameValue,
+  currentTitle,
+  renaming,
   renamingAutomatically,
   labelsTarget,
   deleteTarget,
@@ -89,6 +93,7 @@ export function RecentDialogs({
   const t = useTranslations("recent.dialogs");
   const deleteFilesID = React.useId();
   const stableRenameValue = useDialogSnapshot(renameTarget ? renameValue : null) ?? "";
+  const tTitle = useTranslations("chat.labelMenu");
   const stableLabelsTarget = useDialogSnapshot(labelsTarget);
   const stableDeleteTarget = useDialogSnapshot(deleteTarget);
   const stableShareTarget = useDialogSnapshot(shareTarget);
@@ -141,6 +146,7 @@ export function RecentDialogs({
               <Input
                 autoFocus
                 value={stableRenameValue}
+                disabled={renaming || renamingAutomatically}
                 className="pr-10"
                 onChange={(event) => onRenameValueChange(event.target.value)}
                 placeholder={t("renamePlaceholder")}
@@ -150,7 +156,7 @@ export function RecentDialogs({
                 className="absolute right-1 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-60"
                 aria-label={t("autoRename")}
                 title={t("autoRename")}
-                disabled={renamingAutomatically}
+                disabled={renaming || renamingAutomatically}
                 onClick={(event) => {
                   event.preventDefault();
                   void onAutoRename();
@@ -163,11 +169,12 @@ export function RecentDialogs({
                 )}
               </button>
             </div>
+            {currentTitle !== undefined && <p role="alert" className="break-words text-sm text-destructive">{tTitle("renameConflict", { title: currentTitle })}</p>}
             <DialogFooter>
-              <Button type="button" variant="ghost" onClick={onCloseRenameDialog}>
-                {t("cancel")}
+              <Button type="button" variant="ghost" disabled={renaming || renamingAutomatically} onClick={onCloseRenameDialog}>
+                {currentTitle === undefined ? t("cancel") : tTitle("renameConflictKeep")}
               </Button>
-              <Button type="submit">{t("save")}</Button>
+              <Button type="submit" disabled={renaming || renamingAutomatically || !stableRenameValue.trim()}>{currentTitle === undefined ? t("save") : tTitle("renameConflictSave")}</Button>
             </DialogFooter>
           </form>
         </DialogContent>

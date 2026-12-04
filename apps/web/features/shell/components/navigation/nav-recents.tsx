@@ -34,12 +34,12 @@ import {
 import { SidebarConversationItem } from "@/features/shell/components/navigation/sidebar-conversation-item";
 import { SidebarConversationSkeleton } from "@/features/shell/components/navigation/sidebar-conversation-skeleton";
 import { useShellActiveConversation } from "@/features/shell/hooks/use-shell-active-conversation";
+import { useShellTitleDraft } from "@/features/shell/hooks/use-shell-title-draft";
 import { useShellSidebarListFlip } from "@/features/shell/hooks/use-shell-sidebar-list-flip";
 import { useShellSidebarNavigation } from "@/features/shell/hooks/use-shell-sidebar-navigation";
 import { groupConversationsByTime } from "@/features/shell/model/conversation-time-groups";
 import type {
   SidebarConversationDeleteTarget,
-  SidebarConversationRenameTarget,
 } from "@/features/shell/types/navigation";
 import { useSettingsChatPreferences } from "@/features/settings";
 import { cn } from "@/lib/utils";
@@ -79,13 +79,12 @@ export function NavRecents() {
 
   const [deleteTarget, setDeleteTarget] = React.useState<SidebarConversationDeleteTarget>(null);
   const [deleteFiles, setDeleteFiles] = React.useState(false);
-  const [renameTarget, setRenameTarget] = React.useState<SidebarConversationRenameTarget>(null);
+  const renameDraft = useShellTitleDraft(renameByPublicID);
   const [labelsTarget, setLabelsTarget] = React.useState<ConversationLabelsTarget | null>(null);
   const [shareTarget, setShareTarget] = React.useState<{
     publicID: string;
     title: string;
   } | null>(null);
-  const [renameValue, setRenameValue] = React.useState("");
   const [autoRenamingPublicID, setAutoRenamingPublicID] = React.useState<string | null>(null);
   const [recentsOpen, setRecentsOpen] = useStoredBoolean(RECENTS_OPEN_STORAGE_KEY, true);
   const listContainerRef = React.useRef<HTMLDivElement | null>(null);
@@ -103,28 +102,7 @@ export function NavRecents() {
     onLoadMore: loadMore,
   });
 
-  const onRename = React.useCallback((publicID: string, currentTitle: string) => {
-    setRenameTarget({ publicID, currentTitle });
-    setRenameValue(currentTitle);
-  }, []);
-
-  const onRenameCancel = React.useCallback(() => {
-    setRenameTarget(null);
-    setRenameValue("");
-  }, []);
-
-  const onRenameCommit = React.useCallback(
-    async (publicID: string, currentTitle: string) => {
-      const nextTitle = renameValue.trim();
-      if (!nextTitle || nextTitle === currentTitle) {
-        onRenameCancel();
-        return;
-      }
-      await renameByPublicID(publicID, nextTitle);
-      onRenameCancel();
-    },
-    [onRenameCancel, renameByPublicID, renameValue],
-  );
+  const { target: renameTarget, value: renameValue, setValue: setRenameValue, open: onRename, close: onRenameCancel, commit: onRenameCommit } = renameDraft;
 
   const onAutoRename = React.useCallback(
     async (publicID: string) => {
@@ -274,6 +252,7 @@ export function NavRecents() {
                               item={{
                                 publicID,
                                 title,
+                                storedTitle: item.title,
                                 url: `/chat?conversation_id=${publicID}`,
                                 shareActive: item.shareStatus === "active" && Boolean(item.shareID?.trim()),
                                 labelsJSON: item.labelsJSON,
@@ -296,6 +275,9 @@ export function NavRecents() {
                               onRename={onRename}
                               isRenaming={renameTarget?.publicID === publicID}
                               renameValue={renameTarget?.publicID === publicID ? renameValue : title}
+                              renameConflict={renameDraft.currentTitle}
+                              renamePending={renameDraft.pending}
+                              renameFailed={renameDraft.failed}
                               onRenameValueChange={setRenameValue}
                               onRenameCommit={onRenameCommit}
                               onRenameCancel={onRenameCancel}

@@ -1,0 +1,42 @@
+{
+  "title": "Image understanding",
+  "scenarios": "Camera features",
+  "status": {
+    "disabled": "Off",
+    "unconfigured": "Model required",
+    "unavailable": "Model unavailable",
+    "noScenarios": "No image understanding features",
+    "ready": "Enabled"
+  },
+  "fields": {
+    "enabled": {
+      "label": "Enable image understanding",
+      "description": "Allow photo suggestions and question localization in the mobile app to use the configured model."
+    },
+    "suggestions": {
+      "label": "Photo suggestions",
+      "description": "Suggest what to ask or do with a photo."
+    },
+    "questions": {
+      "label": "Find questions in photos",
+      "description": "Locate questions in a photo so users can select the one they want."
+    },
+    "questionBank": {
+      "label": "China Mobile Cloud Drive question bank",
+      "description": "Let users search the question bank for answers when photographing questions in the mobile app."
+    }
+  },
+  "model": {
+    "label": "Platform model",
+    "description": "Choose a chat model that accepts images and returns text. Requests use its bound upstreams.",
+    "unset": "Select a model",
+    "required": "Select a platform model before enabling image understanding.",
+    "unavailable": "The selected model is unavailable or no longer supports image understanding.",
+    "noModels": "Set up a chat model with image input and a usable upstream.",
+    "manageModels": "Manage models",
+    "manageUpstreams": "Manage upstreams"
+  },
+  "loadFailed": "Could not load image understanding settings.",
+  "saveFailed": "Could not save image understanding settings.",
+  "saved": "Image understanding settings saved."
+}

@@ -2500,6 +2500,8 @@ export interface MessageResponse {
    * 即用户可见的“错误 ID”，管理员凭它检索访问日志；其他消息为空串。
    */
   errorRequestID: string;
+  /** FirstTokenLatencyMS comes from this assistant message's run; zero means no timing was recorded. */
+  firstTokenLatencyMS?: number;
   id: number;
   inputTokens: number;
   knowledgeSources?: MessageKnowledgeSourceResponse[];
@@ -2945,7 +2947,9 @@ export interface ModelResponse {
   displayGroupName: string;
   icon: string;
   id: number;
+  inputModalities: string[];
   kindsJSON: string;
+  outputModalities: string[];
   platformModelName: string;
   protocolsJSON: string;
   sortOrder: number;
@@ -3050,6 +3054,9 @@ export interface ModelVendorResponse {
 export interface NativeFileReadinessResponse {
   eligible: boolean;
   fileID: string;
+  nativeFileType?: "pdf" | "document" | "audio" | "video";
+  /** NativeSupport describes the fraction of candidate routes that accept the file type, independent of limits. */
+  nativeSupport?: "none" | "partial";
   reason?: "unsupported" | "budget_exceeded" | "unavailable";
 }
 
@@ -4031,6 +4038,8 @@ export interface RefreshTokenResponseDoc {
 
 export interface RenameConversationRequest {
   /** @maxLength 255 */
+  expectedTitle?: string;
+  /** @maxLength 255 */
   title: string;
 }
 
@@ -4877,6 +4886,7 @@ export interface UpdateFileRequest {
 
 export interface UpdateMessageRequest {
   content: string;
+  expectedContent?: string;
 }
 
 export interface UpdateModelDisplayGroupRequest {
@@ -5657,6 +5667,52 @@ export interface UserSettingsResponse {
 export interface UserSettingsResponseDoc {
   data: UserSettingsResponse;
   errorMsg: string;
+}
+
+export interface VisionCapabilities {
+  enabled: boolean;
+  maxPageBytes: number;
+  maxPages: number;
+  maxTotalBytes: number;
+  /** 移动端云盘题库开关，独立于相机图像分析及模型配置。 */
+  questionBankEnabled: boolean;
+  questionsEnabled: boolean;
+  suggestionsEnabled: boolean;
+}
+
+export interface VisionCapabilitiesResponseDoc {
+  data: VisionCapabilities;
+  errorMsg: string;
+}
+
+export interface VisionInspectResponseDoc {
+  data: VisionInspection;
+  errorMsg: string;
+}
+
+export interface VisionInspection {
+  questions: VisionQuestion[];
+  suggestions: VisionSuggestion[];
+}
+
+export interface VisionQuestion {
+  continuesPrevious: boolean;
+  id: string;
+  label: string;
+  printedLabel: string;
+  regions: VisionRegion[];
+}
+
+export interface VisionRegion {
+  /** Box is top, left, bottom, right in integer thousandths of its own page. */
+  box: number[];
+  kind: string;
+  pageId: string;
+}
+
+export interface VisionSuggestion {
+  label: string;
+  prompt: string;
 }
 
 export interface Voice {
@@ -9558,6 +9614,44 @@ export namespace Billing {
   /**
    * No description
    * @tags billing
+   * @name PaymentsMobileCheckoutDetail
+   * @summary 查询移动端支付单状态
+   * @request GET:/billing/payments/mobile-checkout/{attempt}
+   * @secure
+   */
+  export namespace PaymentsMobileCheckoutDetail {
+    export type RequestParams = {
+      /** 客户端付款尝试标识 */
+      attempt: string;
+    };
+    export type RequestQuery = {};
+    export type RequestBody = never;
+    export type RequestHeaders = {};
+    export type ResponseBody = CheckoutResponseDoc;
+  }
+
+  /**
+   * No description
+   * @tags billing
+   * @name PaymentsMobileCheckoutCreate
+   * @summary 创建或恢复移动端支付收银台
+   * @request POST:/billing/payments/mobile-checkout/{attempt}
+   * @secure
+   */
+  export namespace PaymentsMobileCheckoutCreate {
+    export type RequestParams = {
+      /** 客户端付款尝试标识 */
+      attempt: string;
+    };
+    export type RequestQuery = {};
+    export type RequestBody = CreateCheckoutRequest;
+    export type RequestHeaders = {};
+    export type ResponseBody = CheckoutResponseDoc;
+  }
+
+  /**
+   * No description
+   * @tags billing
    * @name PaymentsStripeWebhookCreate
    * @summary Stripe 支付回调
    * @request POST:/billing/payments/stripe/webhook
@@ -12423,5 +12517,51 @@ export namespace Users {
     export type RequestBody = never;
     export type RequestHeaders = {};
     export type ResponseBody = File;
+  }
+}
+
+export namespace Vision {
+  /**
+   * No description
+   * @tags chat
+   * @name CapabilitiesList
+   * @summary 获取相机图像分析能力、临时分析图大小上限和移动端云盘题库开关
+   * @request GET:/vision/capabilities
+   * @secure
+   */
+  export namespace CapabilitiesList {
+    export type RequestParams = {};
+    export type RequestQuery = {};
+    export type RequestBody = never;
+    export type RequestHeaders = {};
+    export type ResponseBody = VisionCapabilitiesResponseDoc;
+  }
+
+  /**
+   * @description pageIds 和 photos 按拍摄顺序分别重复提交，数量必须相等。每个框为页面千分位整数 [top,left,bottom,right]。分析图仅用于本次推理。
+   * @tags chat
+   * @name InspectCreate
+   * @summary 推荐图片操作或定位试卷题目
+   * @request POST:/vision/inspect
+   * @secure
+   */
+  export namespace InspectCreate {
+    export type RequestParams = {};
+    export type RequestQuery = {};
+    export type RequestBody = {
+      /** 界面语言 */
+      locale?: string;
+      /** 分析模式 */
+      mode: "suggestions" | "questions";
+      /** 本次拍摄的稳定页面标识 */
+      pageIds: string[];
+      /**
+       * JPEG、PNG 或 WebP；多页重复该字段
+       * @format binary
+       */
+      photos: File;
+    };
+    export type RequestHeaders = {};
+    export type ResponseBody = VisionInspectResponseDoc;
   }
 }

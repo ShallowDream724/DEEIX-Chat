@@ -1,10 +1,11 @@
 "use client";
 import * as React from "react";
 import { refreshSpeechCapabilities, useSpeechCapabilities } from "@/shared/hooks/use-speech-capabilities";
-import { createSpeechOpusEncoder, pcm16Frame, prepareSpeechCaptureContext, speechWav, startSpeechCapture, supportsBrowserRecognitionTrack, supportsSpeechOpus, watchMicrophonePermission, type SpeechCapture } from "@/features/chat/lib/speech-capture";
+import { MAX_PENDING_SPEECH_SAMPLES, prepareSpeechCaptureContext, startSpeechCapture, supportsBrowserRecognitionTrack, supportsSpeechOpus, watchMicrophonePermission, type SpeechCapture } from "@/features/chat/lib/speech-capture";
+import { createSpeechCloudInput } from "@/features/chat/lib/speech-cloud-input";
 import { SpeechDraftSegment } from "@/features/chat/lib/speech-draft";
 import { beginRecordingActivity } from "@/shared/lib/media-activity";
-import { cancelSpeechSession, createSpeechSession, speechResourceURL, transcribeSpeech, type SpeechSession } from "@/shared/api/speech";
+import type { SpeechASRCapability } from "@/shared/api/speech";
 import { useOptionalAuthSession } from "@/shared/auth/auth-session-context";
 
 type Recognition = {
@@ -17,32 +18,32 @@ type Recognition = {
 };
 type RecognitionWindow = Window & { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
 export type SpeechInputStatus = "idle" | "starting" | "listening" | "transcribing";
-export type SpeechInputErrorCode = "audioUnavailable" | "durationLimit" | "interrupted" | "languageUnsupported" | "network" | "noSpeech" | "permissionDenied" | "processingFailed" | "serviceUnavailable" | "startFailed" | "unavailable";
+export type SpeechInputErrorCode = "audioUnavailable" | "configurationChanged" | "durationLimit" | "interrupted" | "languageUnsupported" | "network" | "noSpeech" | "permissionDenied" | "processingFailed" | "serviceUnavailable" | "startFailed" | "unavailable";
 type Session = {
   id: string; scope: string; controller: AbortController; segment: SpeechDraftSegment;
-  userID: string; accessToken: string; providerID: string;
-  cancelled: boolean; stopping: boolean; failed: boolean; sequence: number; samples: number;
-  maxDuration: number; frames: Int16Array<ArrayBuffer>[]; capture?: SpeechCapture;
-  captureContext?: AudioContext;
-  activity?: ReturnType<typeof beginRecordingActivity>; socket?: WebSocket;
-  encoder?: Awaited<ReturnType<typeof createSpeechOpusEncoder>>; recognition?: Recognition;
+  userID: string; providerID: string;
+  cancelled: boolean; stopping: boolean; failed: boolean; samples: number; maxSamples: number;
+  capture?: SpeechCapture; captureTask?: Promise<void>; captureContext?: AudioContext; ready?: Promise<void>;
+  cloud?: ReturnType<typeof createSpeechCloudInput>; recognition?: Recognition;
+  activity?: ReturnType<typeof beginRecordingActivity>;
   finalize?: Promise<boolean>; completed: Promise<boolean>; resolveCompleted: (success: boolean) => void;
   draft: string; userEdited: boolean; persistDraft?: (draft: string) => void; disposers: (() => void)[];
-  remoteSession?: SpeechSession; remoteFinished?: boolean;
 };
 const browserError: Record<string, SpeechInputErrorCode> = { "audio-capture": "audioUnavailable", "language-not-supported": "languageUnsupported", network: "network", "not-allowed": "permissionDenied", "service-not-allowed": "serviceUnavailable" };
-function serviceError(code?: string): SpeechInputErrorCode { return code === "speech.duration_limit" ? "durationLimit" : code === "speech.unavailable" ? "serviceUnavailable" : "processingFailed"; }
+const STARTUP_TIMEOUT_MS = 15000;
+function recordingSamples(duration: number | undefined, capability?: SpeechASRCapability, bytes = capability?.max_bytes) {
+  const durationSamples = Math.min(duration || 120000, capability?.max_duration_ms || Infinity) * 16;
+  const wavSamples = bytes && !capability?.streaming ? (bytes - 44) / 2 : Infinity;
+  return Math.max(1, Math.floor(Math.min(durationSamples, wavSamples)));
+}
 function release(session: Session) {
   session.activity?.stop();
-  for (const dispose of session.disposers.splice(0)) dispose();
   session.controller.abort();
-  if (session.remoteSession && !session.remoteFinished) { session.remoteFinished = true; void cancelSpeechSession(session.accessToken, session.remoteSession.id).catch(() => {}); }
+  for (const dispose of session.disposers.splice(0)) dispose();
   try { session.capture?.cancel(); } catch {}
-  try { session.socket?.close(); } catch {}
   if (session.captureContext?.state !== "closed") void session.captureContext?.close().catch(() => {});
-  try { session.encoder?.close(); } catch {}
+  session.cloud?.close(session.cancelled);
   if (session.recognition) { session.recognition.onstart = null; session.recognition.onend = null; session.recognition.onresult = null; session.recognition.onerror = null; try { session.recognition.abort?.(); } catch {} }
-  session.frames = [];
 }
 
 export function useChatSpeechInput(params: {
@@ -55,7 +56,7 @@ export function useChatSpeechInput(params: {
   const latest = React.useRef(params); latest.current = params;
   const auth = useOptionalAuthSession();
   const token = auth?.accessToken ?? "";
-  const userID = auth?.user?.publicID ?? "";
+  const userID = String(auth?.user?.publicID ?? auth?.user?.id ?? token);
   const userIDRef = React.useRef(userID); userIDRef.current = userID;
   const capabilities = useSpeechCapabilities();
   const providerID = capabilities.selected_input_provider ?? "";
@@ -67,7 +68,7 @@ export function useChatSpeechInput(params: {
   const [elapsedMS, setElapsedMS] = React.useState(0);
   const [maxDurationMS, setMaxDurationMS] = React.useState(120000);
   const sessionRef = React.useRef<Session | null>(null);
-  const sendPendingRef = React.useRef(false);
+  const sendPendingRef = React.useRef<symbol | null>(null);
   const current = (session: Session) => sessionRef.current === session && !session.cancelled && latest.current.scopeKey === session.scope && userIDRef.current === session.userID;
   const update = (session: Session, text: string) => {
     if (!current(session)) return;
@@ -99,6 +100,7 @@ export function useChatSpeechInput(params: {
     latest.current.onError(error); complete(session, false);
   };
   const cancel = React.useCallback((restore = true) => {
+    sendPendingRef.current = null;
     const session = sessionRef.current;
     if (!session) return latest.current.draft;
     const visible = latest.current.scopeKey === session.scope && userIDRef.current === session.userID;
@@ -109,8 +111,7 @@ export function useChatSpeechInput(params: {
     session.cancelled = true;
     sessionRef.current = null;
     session.activity?.stop();
-    try { session.socket?.send(JSON.stringify({ type: "cancel" })); } catch {}
-    session.resolveCompleted(false); release(session); sendPendingRef.current = false; setStatus("idle");
+    session.resolveCompleted(false); release(session); setStatus("idle");
     if (visible && restore) { latest.current = { ...latest.current, draft: session.draft }; latest.current.onDraftChange(session.draft); }
     session.persistDraft?.(session.draft);
     return session.draft;
@@ -123,39 +124,28 @@ export function useChatSpeechInput(params: {
     if (session.finalize) return session.finalize;
     session.persistDraft?.(latest.current.draft);
     session.stopping = true; setStatus("transcribing");
-    session.finalize = (async () => {
+    const finalize = async () => {
       try {
         if (session.recognition) { session.recognition.stop(); await session.capture?.stop(); session.activity?.stop(); }
         else {
+          if (!session.cloud || (!session.capture && session.samples === 0)) { fail(session, "noSpeech"); return false; }
+          await session.captureTask;
           await session.capture?.stop(); session.activity?.stop();
           if (!current(session)) return session.completed;
-          if (session.socket) { await session.encoder?.flush(); session.socket.send(JSON.stringify({ type: "finish" })); }
-          else {
-            if (session.samples === 0) { fail(session, "noSpeech"); return false; }
-            const timeout = setTimeout(() => { if (current(session)) fail(session, "network"); }, 60000);
-            let result: Awaited<ReturnType<typeof transcribeSpeech>>;
-            try {
-              const audio = speechWav(session.frames, session.samples);
-              // Blob owns its bytes; the PCM chunks are no longer needed while the upload awaits a result.
-              session.frames.length = 0;
-              result = await transcribeSpeech(session.accessToken, session.providerID, session.scope, session.id, audio, session.controller.signal, session.remoteSession);
-            }
-            finally { clearTimeout(timeout); }
-            session.frames = [];
-            if (!current(session)) return false;
-            session.remoteFinished = true;
-            if (!result.text.trim()) { fail(session, "noSpeech"); return false; }
-            update(session, result.text); complete(session, true);
-          }
+          if (session.samples === 0) { fail(session, "noSpeech"); return false; }
+          await session.ready;
+          if (!current(session)) return session.completed;
+          await session.cloud.finish(session.samples);
         }
         let timer: ReturnType<typeof setTimeout> | undefined;
         try { return await Promise.race([session.completed, new Promise<boolean>((resolve) => { timer = setTimeout(() => { fail(session, "network"); resolve(false); }, 20000); })]); }
         finally { clearTimeout(timer); }
-      } catch (error) {
-        const code = error && typeof error === "object" && "errorCode" in error && typeof error.errorCode === "string" ? error.errorCode : undefined;
-        if (current(session)) fail(session, code?.startsWith("speech.") ? serviceError(code) : "network"); return session.completed;
+      } catch {
+        fail(session, "network");
+        return session.completed;
       }
-    })();
+    };
+    session.finalize = Promise.race([session.completed, finalize()]);
     return session.finalize;
   };
   const stopRef = React.useRef(stop); stopRef.current = stop;
@@ -181,48 +171,97 @@ export function useChatSpeechInput(params: {
   }, [cancel]);
 
   const supported = providerID === "browser" ? browserSupported : Boolean(capability && captureSupported && (!capability.streaming || opusSupported));
+
+  const applyLimit = (session: Session, maxSamples: number) => {
+    session.maxSamples = maxSamples;
+    setMaxDurationMS(maxSamples / 16);
+    session.capture?.setMaxSamples(maxSamples);
+    session.cloud?.trim(maxSamples);
+    session.samples = Math.min(session.samples, maxSamples);
+    if (session.samples >= maxSamples && !session.stopping) {
+      setElapsedMS(maxSamples / 16);
+      void stopRef.current();
+    }
+  };
+
+  const beginCapture = (session: Session, browserTrack = false) => {
+    const initialLimit = session.maxSamples;
+    session.captureTask = startSpeechCapture({
+      context: session.captureContext, signal: session.controller.signal, maxSamples: initialLimit, keepTrackUntilCancel: browserTrack,
+      onFrame: (data, bands) => {
+        if (!current(session) || session.samples >= session.maxSamples) return;
+        const frame = data.length > session.maxSamples - session.samples ? data.subarray(0, session.maxSamples - session.samples) : data;
+        session.samples += frame.length;
+        let squared = 0; for (const value of frame) squared += value * value;
+        session.activity?.publishLevel(Math.min(1, Math.sqrt(squared / frame.length) * 4), bands);
+        if (session.samples % 3200 < frame.length) setElapsedMS(session.samples / 16);
+        session.cloud?.push(frame);
+      },
+      onLimit: () => { if (current(session)) { setElapsedMS(session.maxSamples / 16); void stopRef.current(); } },
+      onError: (error) => fail(session, error),
+    }).then((capture) => {
+      if (!current(session)) { capture.cancel(); return; }
+      session.capture = capture;
+      if (initialLimit !== session.maxSamples) capture.setMaxSamples(session.maxSamples);
+      if (!browserTrack && !session.stopping) setStatus("listening");
+    }, (error: unknown) => {
+      const name = error instanceof DOMException ? error.name : "";
+      fail(session, name === "NotAllowedError" || name === "SecurityError" ? "permissionDenied" : name === "NotFoundError" || name === "NotReadableError" ? "audioUnavailable" : "startFailed");
+    });
+    return session.captureTask;
+  };
+
+  const beginCloudCapture = (session: Session) => {
+    session.cloud = createSpeechCloudInput({
+      accessToken: token, providerID: session.providerID, draftID: session.scope, requestID: session.id, signal: session.controller.signal,
+      active: () => current(session),
+      onLimit: (remote, capability) => {
+        const remoteLimit = recordingSamples(remote.max_duration_ms || Infinity, capability, remote.max_bytes);
+        applyLimit(session, Math.min(session.maxSamples, remoteLimit));
+      },
+      onPartial: (text) => update(session, text),
+      onFinal: (text) => {
+        if (!text.trim()) { fail(session, "noSpeech"); return; }
+        update(session, text);
+        complete(session, true);
+      },
+      onError: (error) => fail(session, error),
+    });
+    return beginCapture(session);
+  };
+
   const start = async (insertionIndex = latest.current.draft.length) => {
     if (sessionRef.current || sendPendingRef.current) return;
     if (!browserSupported && !captureSupported) { latest.current.onError("unavailable"); return; }
     let resolveCompleted: (success: boolean) => void = () => {};
     const completed = new Promise<boolean>((resolve) => { resolveCompleted = resolve; });
-    const duration = Math.min(capabilities.max_recording_duration_ms || 120000, capability?.max_duration_ms || Infinity);
-    const maxSamples = Math.max(1, Math.floor(Math.min(duration * 16, capability?.max_bytes && !capability.streaming ? (capability.max_bytes - 44) / 2 : Infinity)));
-    const session: Session = { id: crypto.randomUUID(), scope: latest.current.scopeKey, userID, accessToken: token, providerID, controller: new AbortController(), segment: new SpeechDraftSegment(latest.current.draft, insertionIndex), draft: latest.current.draft, userEdited: false, persistDraft: latest.current.onDraftPersist, disposers: [], cancelled: false, stopping: false, failed: false, sequence: -1, samples: 0, maxDuration: maxSamples / 16, frames: [], completed, resolveCompleted };
-    sessionRef.current = session; setElapsedMS(0); setMaxDurationMS(session.maxDuration); setStatus("starting");
+    const maxSamples = recordingSamples(capabilities.max_recording_duration_ms, capability);
+    const session: Session = { id: crypto.randomUUID(), scope: latest.current.scopeKey, userID, providerID, controller: new AbortController(), segment: new SpeechDraftSegment(latest.current.draft, insertionIndex), draft: latest.current.draft, userEdited: false, persistDraft: latest.current.onDraftPersist, disposers: [], cancelled: false, stopping: false, failed: false, samples: 0, maxSamples, completed, resolveCompleted };
+    sessionRef.current = session; setElapsedMS(0); setMaxDurationMS(maxSamples / 16); setStatus("starting");
     session.activity = beginRecordingActivity(session.id);
-    try {
-      // Unlock the audio clock in the click gesture before the fresh configuration request.
+    const initialize = async () => {
+      // Capture known cloud input in the gesture while rechecking the selected destination.
       if (captureSupported) session.captureContext = prepareSpeechCaptureContext();
-      const fresh = await refreshSpeechCapabilities(token, userID || token);
-      if (!current(session)) return;
-      const providerID = fresh.selected_input_provider ?? "";
-      const capability = fresh.asr.find((item) => item.id === providerID);
-      if (!providerID || (providerID === "browser" ? !browserSupported : !capability || !captureSupported || (capability.streaming && !opusSupported))) { fail(session, "unavailable"); return; }
-      session.providerID = providerID;
-      session.maxDuration = Math.min(fresh.max_recording_duration_ms || 120000, capability?.max_duration_ms || Infinity,
-        capability?.max_bytes && !capability.streaming ? Math.max(1, capability.max_bytes - 44) / 32 : Infinity);
-      setMaxDurationMS(session.maxDuration);
-      const capture = () => startSpeechCapture({
-        context: session.captureContext, signal: session.controller.signal, maxSamples: Math.floor(session.maxDuration * 16), keepTrackUntilCancel: providerID === "browser",
-        onFrame: (frame, bands) => {
-          if (!current(session)) return;
-          session.samples += frame.length;
-          let squared = 0; for (const value of frame) squared += value * value;
-          session.activity?.publishLevel(Math.min(1, Math.sqrt(squared / frame.length) * 4), bands);
-          if (session.samples % 3200 < frame.length) setElapsedMS(session.samples / 16);
-          if (providerID === "browser") return;
-          if (session.encoder) { try { session.encoder.encode(frame); } catch { fail(session, "audioUnavailable"); } }
-          else session.frames.push(pcm16Frame(frame));
-        },
-        onLimit: () => { setElapsedMS(session.maxDuration); void stopRef.current(); }, onError: (error) => fail(session, error),
-      });
-      if (providerID === "browser") {
+      if (providerID !== "browser" && capability && supported) {
+        session.maxSamples = MAX_PENDING_SPEECH_SAMPLES;
+        void beginCloudCapture(session);
+      }
+      const timeout = setTimeout(() => fail(session, "network"), STARTUP_TIMEOUT_MS);
+      session.disposers.push(() => clearTimeout(timeout));
+      const fresh = await refreshSpeechCapabilities(token, auth?.user?.publicID || token).catch(() => { fail(session, "network"); return undefined; }).finally(() => clearTimeout(timeout));
+      if (!fresh || !current(session)) return;
+      const freshProviderID = fresh.selected_input_provider ?? "";
+      const freshCapability = fresh.asr.find((item) => item.id === freshProviderID);
+      if (session.captureTask && freshProviderID !== session.providerID) { fail(session, "configurationChanged"); return; }
+      if (!freshProviderID || (freshProviderID === "browser" ? !browserSupported : !freshCapability || !captureSupported || (freshCapability.streaming && !opusSupported))) { fail(session, "unavailable"); return; }
+      session.providerID = freshProviderID;
+      applyLimit(session, recordingSamples(fresh.max_recording_duration_ms, freshCapability));
+      if (freshProviderID === "browser") {
         let browserTrack: MediaStreamTrack | undefined;
         if (captureSupported && supportsBrowserRecognitionTrack()) {
-          session.capture = await capture();
-          if (!current(session)) { session.capture.cancel(); return; }
-          browserTrack = session.capture.track;
+          await beginCapture(session, true);
+          if (!current(session)) return;
+          browserTrack = session.capture?.track;
         } else {
           if (session.captureContext?.state !== "closed") void session.captureContext?.close().catch(() => {});
           session.captureContext = undefined;
@@ -271,65 +310,33 @@ export function useChatSpeechInput(params: {
         startRecognition();
         const timer = setInterval(() => {
           if (!current(session)) { clearInterval(timer); return; }
-          const elapsed = browserTrack ? session.samples / 16 : started === null ? 0 : Math.min(session.maxDuration, performance.now() - started); setElapsedMS(elapsed);
-          if (elapsed >= session.maxDuration) { clearInterval(timer); void stopRef.current(); }
+          const duration = session.maxSamples / 16;
+          const elapsed = browserTrack ? session.samples / 16 : started === null ? 0 : Math.min(duration, performance.now() - started); setElapsedMS(elapsed);
+          if (elapsed >= duration) { clearInterval(timer); void stopRef.current(); }
         }, 200);
         session.disposers.push(() => clearInterval(timer));
-      } else {
-        const remote = await createSpeechSession(token, providerID, session.scope, session.controller.signal, capability?.streaming ? "opus" : "wav");
-        if (!current(session)) { void cancelSpeechSession(token, remote.id).catch(() => {}); return; }
-        session.remoteSession = remote;
-        session.maxDuration = Math.min(session.maxDuration, remote.max_duration_ms || Infinity);
-        if (!capability?.streaming && remote.max_bytes) session.maxDuration = Math.min(session.maxDuration, Math.max(1, remote.max_bytes - 44) / 32);
-        setMaxDurationMS(session.maxDuration);
-        if (capability?.streaming) {
-          if (!remote.ws_url) { fail(session, "serviceUnavailable"); return; }
-          const url = new URL(speechResourceURL(remote.ws_url)); url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-          const socket = new WebSocket(url); session.socket = socket;
-          await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error("handshake timeout")), 15000);
-            const abort = () => { clearTimeout(timer); reject(new DOMException("Aborted", "AbortError")); };
-            session.controller.signal.addEventListener("abort", abort, { once: true });
-            socket.onmessage = ({ data }) => {
-              if (!current(session) || typeof data !== "string") return;
-              let event: { type: string; session_id: string; sequence: number; text?: string; code?: string };
-              try { event = JSON.parse(data); } catch { fail(session, "network"); return; }
-              if (event.session_id && event.session_id !== remote.id) return;
-              if (event.type === "ready") { clearTimeout(timer); session.controller.signal.removeEventListener("abort", abort); resolve(); }
-              if (event.type === "error") { clearTimeout(timer); reject(new Error("ASR failed")); fail(session, serviceError(event.code)); }
-              if ((event.type === "transcript" || event.type === "final") && event.sequence > session.sequence) { session.sequence = event.sequence; update(session, event.text ?? ""); }
-              if (event.type === "final" && event.sequence >= session.sequence) { session.remoteFinished = true; if (event.text?.trim()) complete(session, true); else fail(session, "noSpeech"); }
-            };
-            socket.onerror = () => { clearTimeout(timer); reject(new Error("websocket error")); fail(session, "network"); };
-            socket.onclose = () => { if (current(session)) { clearTimeout(timer); reject(new Error("websocket closed")); fail(session, "interrupted"); } };
-          });
-          let sentBytes = 0;
-          session.encoder = await createSpeechOpusEncoder((packet) => {
-            if (!current(session)) return;
-            if (socket.bufferedAmount > 256 * 1024) { fail(session, "network"); return; }
-            sentBytes += packet.byteLength;
-            if (sentBytes > Math.min(remote.max_bytes || Infinity, capability.max_bytes || Infinity)) { fail(session, "audioUnavailable"); return; }
-            socket.send(packet.slice().buffer);
-          }, () => fail(session, "audioUnavailable"));
-          if (!current(session)) { session.encoder.close(); return; }
-        }
+      } else if (freshCapability) {
+        await (session.captureTask ?? beginCloudCapture(session));
         if (!current(session)) return;
-        session.capture = await capture();
-        if (!current(session) || session.stopping) { session.capture.cancel(); return; }
-        setStatus("listening");
+        await session.cloud?.open(freshCapability, Math.max(1, STARTUP_TIMEOUT_MS - session.samples / 16));
       }
-    } catch (error) { if (current(session)) fail(session, error instanceof DOMException && error.name === "NotAllowedError" ? "permissionDenied" : "startFailed"); }
+    };
+    session.ready = initialize().catch((error: unknown) => fail(session, error instanceof DOMException && error.name === "NotAllowedError" ? "permissionDenied" : "startFailed"));
+    await Promise.race([session.ready, session.completed]);
   };
   const finishAndSend = async (send: (finalDraft: string) => void | Promise<void>) => {
     if (sendPendingRef.current) return;
-    sendPendingRef.current = true;
+    const pending = Symbol();
+    sendPendingRef.current = pending;
     const scope = latest.current.scopeKey;
+    const user = userIDRef.current;
+    const ownsDraft = () => sendPendingRef.current === pending && scope === latest.current.scopeKey && user === userIDRef.current;
     try {
       const success = await stopRef.current();
-      if (!success || scope !== latest.current.scopeKey) return;
+      if (!success || !ownsDraft()) return;
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-      if (scope === latest.current.scopeKey) await send(latest.current.draft);
-    } finally { sendPendingRef.current = false; }
+      if (ownsDraft()) await send(latest.current.draft);
+    } finally { if (sendPendingRef.current === pending) sendPendingRef.current = null; }
   };
   const interruptForEditing = (draft = latest.current.draft) => {
     latest.current = { ...latest.current, draft };

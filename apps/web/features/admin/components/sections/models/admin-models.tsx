@@ -306,6 +306,7 @@ export function AdminModelsPage() {
         </div>
 
         <TableToolbar
+          className="flex-wrap [&>div]:max-w-full [&>div]:flex-wrap [&>div:first-child]:min-w-0 md:[&>div:first-child]:basis-max"
           query={models.query}
           onQueryChange={models.setQuery}
           queryPlaceholder={t("table.searchPlaceholder")}

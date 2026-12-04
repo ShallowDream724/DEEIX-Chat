@@ -33,7 +33,7 @@ export function transcribeSpeech(accessToken: string, provider: string, draftID:
   return authedRequest<SpeechTranscript>("/api/v1/speech/asr/transcriptions", { accessToken, method: "POST", body, signal });
 }
 export function createSpeechSession(accessToken: string, provider: string, draftID: string, signal: AbortSignal, format: "opus" | "wav" = "opus") {
-  return authedRequest<SpeechSession>("/api/v1/speech/asr/sessions", { accessToken, method: "POST", body: { provider, draft_id: draftID, format, sample_rate: 16000 }, signal });
+  return authedRequest<SpeechSession>("/api/v1/speech/asr/sessions", { accessToken, method: "POST", body: { provider, draft_id: draftID, format, sample_rate: 16000, ready_after_provider: format === "opus" || undefined }, signal });
 }
 export function cancelSpeechSession(accessToken: string, id: string) {
   return authedRequest<unknown>(`/api/v1/speech/asr/sessions/${encodeURIComponent(id)}`, { accessToken, method: "DELETE", keepalive: true }, false);

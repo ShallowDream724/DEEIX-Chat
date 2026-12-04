@@ -20,6 +20,7 @@
   "actions": {
     "importPricing": "导入模型定价",
     "exportPricing": "导出模型定价",
+    "pricingFileActions": "定价文件操作",
     "editPlan": "编辑周期套餐",
     "editPricing": "编辑模型基础价格",
     "editRedemptionCode": "编辑兑换码"

@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { LazyFilePreviewDialog, type FileContentLoader } from "@/entities/file";
 import { ChatMentionMenuPortal } from "@/features/chat/components/shared/chat-mention-menu";
 import { ChatComposerAttachment } from "@/features/chat/components/sections/chat-composer-attachment";
+import { MessageEditConflict } from "@/features/chat/components/message/message-edit-conflict";
 import { useChatMentionMenu } from "@/features/chat/hooks/use-chat-mention-menu";
 import { useChatMessageEditDraft } from "@/features/chat/hooks/use-chat-message-edit-draft";
 import type { ChatAreaMessage, EditUserMessage } from "@/features/chat/types/messages";
@@ -83,11 +84,12 @@ export function MessageUserEditor({ item, onSave, onClose, modelOptions, selecte
             onKeyDown={(event) => { if (mention.handleKeyDown(event) || isImeComposingKeyEvent(event, composing.current) || !isSendShortcutEvent(sendShortcut, event)) return; event.preventDefault(); if (canRegenerate) void draft.save("regenerate"); }} />
         </div>
         <input ref={fileInput} type="file" className="hidden" multiple onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void upload(files); }} />
+        {draft.currentContent !== undefined && <MessageEditConflict content={draft.currentContent} />}
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <Button size="sm" variant="ghost" className="h-8 px-2 text-xs text-muted-foreground" disabled={disabled} onClick={() => { replaceID.current = null; if (fileInput.current) { fileInput.current.multiple = true; fileInput.current.click(); } }}><Paperclip className="size-3.5" />{tComposer("uploadFile")}</Button>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-            <Button size="sm" variant="ghost" disabled={draft.saving} className="text-xs" onClick={onClose}>{tCommon("cancel")}</Button>
-            <Button size="sm" variant="outline" disabled={!canSave} className="text-xs shadow-none" onClick={() => void draft.save("save")} title={t(draft.attachmentsChanged ? "editSaveRevisionHint" : "editSaveOnlyHint")}>{t("editSaveOnly")}</Button>
+            <Button size="sm" variant="ghost" disabled={draft.saving} className="text-xs" onClick={onClose}>{draft.currentContent === undefined ? tCommon("cancel") : t("editConflictKeep")}</Button>
+            <Button size="sm" variant="outline" disabled={!canSave} className="text-xs shadow-none" onClick={() => void draft.save("save")} title={t(draft.attachmentsChanged ? "editSaveRevisionHint" : "editSaveOnlyHint")}>{t(draft.currentContent === undefined ? "editSaveOnly" : "editConflictSave")}</Button>
             <Button size="sm" disabled={!canRegenerate} className="text-xs shadow-none" onClick={() => void draft.save("regenerate")} title={t("editRegenerateHint")}>{draft.saving ? <LoaderCircle className="size-3 animate-spin" /> : null}{t("editRegenerate")}</Button>
           </div>
         </div>

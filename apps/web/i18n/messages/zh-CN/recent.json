@@ -142,6 +142,7 @@
     "renameTitle": "重新命名",
     "renameDescription": "请输入新的会话名称",
     "renamePlaceholder": "请输入新的会话名称",
+    "renameFailed": "未能保存标题，请重试。",
     "autoRename": "自动命名",
     "autoRenameFailed": "自动命名失败",
     "deleteTitle": "删除会话",

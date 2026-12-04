@@ -15,10 +15,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
-import { useChatToolCallDetail } from "@/features/chat/hooks/use-chat-tool-call-detail";
 import { CopyActionButton } from "@/shared/components/copy-action";
 import { JsonCodeEditor } from "@/shared/components/json-code-editor";
 import { formatBytes } from "@/entities/file";
+import type { ConversationToolCallDetailDTO } from "@/shared/api/conversation-types";
 
 type ToolResultSection = {
   key: "input" | "output" | "error";
@@ -64,20 +64,23 @@ function resultViewerHeight(value: string, multiple: boolean): number {
 }
 
 export function MessageToolResultDialog({
-  runID,
-  toolCallID,
   toolName,
+  detail,
+  loading,
+  loadFailed,
+  retry,
 }: {
-  runID: string;
-  toolCallID: string;
   toolName: string;
+  detail: ConversationToolCallDetailDTO | null;
+  loading: boolean;
+  loadFailed: boolean;
+  retry: () => void;
 }) {
   const t = useTranslations("chat.processTrace.tool.detail");
   const [open, setOpen] = React.useState(false);
-  const { detail, loading, loadFailed, reset } = useChatToolCallDetail({ open, runID, toolCallID });
 
   const sections = React.useMemo<ToolResultSection[]>(() => {
-    if (!detail) {
+    if (!open || !detail) {
       return [];
     }
     const output = detail.outputJSON;
@@ -115,7 +118,7 @@ export function MessageToolResultDialog({
         omittedSize: detail.errorSizeBytes,
       },
     ].filter((section) => section.value || section.omitted);
-  }, [detail, t]);
+  }, [detail, open, t]);
   const copyValue = React.useMemo(() => {
     const available = sections.filter((section) => section.value);
     if (available.length === 1) {
@@ -142,7 +145,6 @@ export function MessageToolResultDialog({
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent
           className="w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0 sm:max-w-[720px]"
-          onCloseAutoFocus={reset}
         >
           <DialogHeightTransition contentClassName="max-h-[min(86svh,760px)]">
             <DialogHeader className="shrink-0 px-5 pb-3 pt-5">
@@ -159,9 +161,10 @@ export function MessageToolResultDialog({
                   <Spinner label={t("loadingFullResult")} className="size-4 text-muted-foreground" />
                 </div>
               ) : loadFailed ? (
-                <p className="rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-xs leading-5 text-muted-foreground">
-                  {t("fullResultLoadFailed")}
-                </p>
+                <div className="rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-xs leading-5 text-muted-foreground">
+                  <p>{t("fullResultLoadFailed")}</p>
+                  <Button variant="ghost" size="sm" className="mt-1 h-6 px-1.5" onClick={retry}>{t("retry")}</Button>
+                </div>
               ) : sections.length > 0 ? (
                 <div className="space-y-3">
                   {sections.map((section) => (

@@ -90,6 +90,7 @@ function CompactDivider({ summaryPreview }: { summaryPreview: string }) {
 
 type ChatAreaProps = {
   title: string;
+  storedTitle?: string;
   starred: boolean;
   canOperateConversation: boolean;
   messages: ChatAreaMessage[];
@@ -122,7 +123,7 @@ type ChatAreaProps = {
   onOpenUIBlock?: (message: ChatAreaMessage, blockKey: string) => void;
   onCycleMessageBranch: (parentPublicID: string | null, direction: "previous" | "next") => void;
   onToggleStar?: () => void | Promise<void>;
-  onRename?: (title: string) => void | Promise<void>;
+  onRename?: (title: string, expectedTitle: string) => Promise<boolean>;
   onAutoRename?: () => void | Promise<void>;
   labels?: string[];
   onUpdateLabels?: (labels: string[]) => void | Promise<void>;
@@ -517,6 +518,7 @@ const ChatMessageRow = React.memo(function ChatMessageRow({
 
 export function ChatArea({
   title,
+  storedTitle,
   starred,
   canOperateConversation,
   messages,
@@ -635,6 +637,7 @@ export function ChatArea({
         <div className="flex w-full items-center justify-between gap-3">
           <ChatLabel
             title={title}
+            storedTitle={storedTitle}
             starred={starred}
             onToggleStar={canOperateConversation ? onToggleStar : undefined}
             onRename={canOperateConversation ? onRename : undefined}

@@ -18,6 +18,7 @@ export function TaskModelField({
   dirty,
   disabled,
   modelOptions,
+  contentClassName,
   onChange,
 }: {
   id: string;
@@ -28,6 +29,7 @@ export function TaskModelField({
   dirty: boolean;
   disabled: boolean;
   modelOptions: ModelOption[];
+  contentClassName?: string;
   onChange: (value: string) => void;
 }) {
   const t = useTranslations("common.states");
@@ -52,6 +54,7 @@ export function TaskModelField({
               fallbackValue={fallbackValue}
               disabled={disabled}
               options={modelOptions}
+              contentClassName={contentClassName}
               onChange={onChange}
             />
           </div>

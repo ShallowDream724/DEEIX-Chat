@@ -5627,6 +5627,10 @@ definitions:
           ErrorRequestID 是失败助手消息（status 为 error / interrupted）对应生成请求的 requestId，
           即用户可见的“错误 ID”，管理员凭它检索访问日志；其他消息为空串。
         type: string
+      firstTokenLatencyMS:
+        description: FirstTokenLatencyMS comes from this assistant message's run;
+          zero means no timing was recorded.
+        type: integer
       id:
         type: integer
       inputTokens:
@@ -6629,8 +6633,16 @@ definitions:
         type: string
       id:
         type: integer
+      inputModalities:
+        items:
+          type: string
+        type: array
       kindsJSON:
         type: string
+      outputModalities:
+        items:
+          type: string
+        type: array
       platformModelName:
         type: string
       protocolsJSON:
@@ -6669,7 +6681,9 @@ definitions:
     - displayGroupName
     - icon
     - id
+    - inputModalities
     - kindsJSON
+    - outputModalities
     - platformModelName
     - protocolsJSON
     - sortOrder
@@ -6906,6 +6920,20 @@ definitions:
       eligible:
         type: boolean
       fileID:
+        type: string
+      nativeFileType:
+        enum:
+        - pdf
+        - document
+        - audio
+        - video
+        type: string
+      nativeSupport:
+        description: NativeSupport describes the fraction of candidate routes that
+          accept the file type, independent of limits.
+        enum:
+        - none
+        - partial
         type: string
       reason:
         enum:
@@ -9048,6 +9076,9 @@ definitions:
     type: object
   RenameConversationRequest:
     properties:
+      expectedTitle:
+        maxLength: 255
+        type: string
       title:
         maxLength: 255
         type: string
@@ -10766,6 +10797,8 @@ definitions:
   UpdateMessageRequest:
     properties:
       content:
+        type: string
+      expectedContent:
         type: string
     required:
     - content
@@ -12534,6 +12567,114 @@ definitions:
     required:
     - data
     - errorMsg
+    type: object
+  VisionCapabilities:
+    properties:
+      enabled:
+        type: boolean
+      maxPageBytes:
+        type: integer
+      maxPages:
+        type: integer
+      maxTotalBytes:
+        type: integer
+      questionBankEnabled:
+        description: 移动端云盘题库开关，独立于相机图像分析及模型配置。
+        type: boolean
+      questionsEnabled:
+        type: boolean
+      suggestionsEnabled:
+        type: boolean
+    required:
+    - enabled
+    - maxPageBytes
+    - maxPages
+    - maxTotalBytes
+    - questionBankEnabled
+    - questionsEnabled
+    - suggestionsEnabled
+    type: object
+  VisionCapabilitiesResponseDoc:
+    properties:
+      data:
+        $ref: '#/definitions/VisionCapabilities'
+      errorMsg:
+        type: string
+    required:
+    - data
+    - errorMsg
+    type: object
+  VisionInspectResponseDoc:
+    properties:
+      data:
+        $ref: '#/definitions/VisionInspection'
+      errorMsg:
+        type: string
+    required:
+    - data
+    - errorMsg
+    type: object
+  VisionInspection:
+    properties:
+      questions:
+        items:
+          $ref: '#/definitions/VisionQuestion'
+        type: array
+      suggestions:
+        items:
+          $ref: '#/definitions/VisionSuggestion'
+        type: array
+    required:
+    - questions
+    - suggestions
+    type: object
+  VisionQuestion:
+    properties:
+      continuesPrevious:
+        type: boolean
+      id:
+        type: string
+      label:
+        type: string
+      printedLabel:
+        type: string
+      regions:
+        items:
+          $ref: '#/definitions/VisionRegion'
+        type: array
+    required:
+    - continuesPrevious
+    - id
+    - label
+    - printedLabel
+    - regions
+    type: object
+  VisionRegion:
+    properties:
+      box:
+        description: Box is top, left, bottom, right in integer thousandths of its
+          own page.
+        items:
+          type: integer
+        type: array
+      kind:
+        type: string
+      pageId:
+        type: string
+    required:
+    - box
+    - kind
+    - pageId
+    type: object
+  VisionSuggestion:
+    properties:
+      label:
+        type: string
+      prompt:
+        type: string
+    required:
+    - label
+    - prompt
     type: object
   Voice:
     properties:
@@ -19356,6 +19497,61 @@ paths:
       summary: 易支付异步通知
       tags:
       - billing
+  /billing/payments/mobile-checkout/{attempt}:
+    get:
+      parameters:
+      - description: 客户端付款尝试标识
+        in: path
+        name: attempt
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/CheckoutResponseDoc'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/BillingErrorDoc'
+      security:
+      - BearerAuth: []
+      summary: 查询移动端支付单状态
+      tags:
+      - billing
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 客户端付款尝试标识
+        in: path
+        name: attempt
+        required: true
+        type: string
+      - description: 支付参数
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/CreateCheckoutRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/CheckoutResponseDoc'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/BillingErrorDoc'
+      security:
+      - BearerAuth: []
+      summary: 创建或恢复移动端支付收银台
+      tags:
+      - billing
   /billing/payments/stripe/webhook:
     post:
       consumes:
@@ -21101,6 +21297,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/ConversationErrorDoc'
+        "409":
+          description: 标题已变化，details.currentTitle 为当前标题
+          schema:
+            $ref: '#/definitions/ConversationErrorDoc'
         "500":
           description: Internal Server Error
           schema:
@@ -21134,6 +21334,10 @@ paths:
             $ref: '#/definitions/ConversationErrorDoc'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/ConversationErrorDoc'
+        "409":
+          description: 标题已变化，details.currentTitle 为当前标题
           schema:
             $ref: '#/definitions/ConversationErrorDoc'
         "500":
@@ -23290,6 +23494,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/ConversationErrorDoc'
+        "409":
+          description: 消息正文已变化，details.currentContent 为当前正文
+          schema:
+            $ref: '#/definitions/ConversationErrorDoc'
         "500":
           description: Internal Server Error
           schema:
@@ -24533,6 +24741,91 @@ paths:
       summary: 获取用户头像
       tags:
       - user
+  /vision/capabilities:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/VisionCapabilitiesResponseDoc'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/ConversationErrorDoc'
+      security:
+      - BearerAuth: []
+      summary: 获取相机图像分析能力、临时分析图大小上限和移动端云盘题库开关
+      tags:
+      - chat
+  /vision/inspect:
+    post:
+      consumes:
+      - multipart/form-data
+      description: pageIds 和 photos 按拍摄顺序分别重复提交，数量必须相等。每个框为页面千分位整数 [top,left,bottom,right]。分析图仅用于本次推理。
+      parameters:
+      - description: 分析模式
+        enum:
+        - suggestions
+        - questions
+        in: formData
+        name: mode
+        required: true
+        type: string
+      - description: 界面语言
+        in: formData
+        name: locale
+        type: string
+      - collectionFormat: multi
+        description: 本次拍摄的稳定页面标识
+        in: formData
+        items:
+          type: string
+        name: pageIds
+        required: true
+        type: array
+      - description: JPEG、PNG 或 WebP；多页重复该字段
+        in: formData
+        name: photos
+        required: true
+        type: file
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/VisionInspectResponseDoc'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/ConversationErrorDoc'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/ConversationErrorDoc'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/ConversationErrorDoc'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/ConversationErrorDoc'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/ConversationErrorDoc'
+        "502":
+          description: Bad Gateway
+          schema:
+            $ref: '#/definitions/ConversationErrorDoc'
+      security:
+      - BearerAuth: []
+      summary: 推荐图片操作或定位试卷题目
+      tags:
+      - chat
 securityDefinitions:
   BearerAuth:
     in: header

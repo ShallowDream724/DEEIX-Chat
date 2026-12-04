@@ -27,7 +27,7 @@ func TestPreparePaymentCheckoutRejectsUnsafeEPayEndpoint(t *testing.T) {
 		EPayPID:        "merchant-1",
 		EPayKey:        "secret",
 		EPayTypes:      defaultEPayTypes(),
-	}, CreateCheckoutRequest{EPayType: "alipay"})
+	}, CreateCheckoutRequest{EPayType: "alipay"}, "")
 	if !errors.Is(err, domainbilling.ErrEPayGatewayInvalid) {
 		t.Fatalf("preparePaymentCheckout() error = %v, want ErrEPayGatewayInvalid", err)
 	}
@@ -52,7 +52,7 @@ func TestPreparePaymentCheckoutAcceptsClassicEPayEndpoint(t *testing.T) {
 	}, CreateCheckoutRequest{
 		EPayType:   "alipay",
 		SuccessURL: "https://chat.example.com/settings/subscription?payment=success",
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("preparePaymentCheckout() error = %v", err)
 	}

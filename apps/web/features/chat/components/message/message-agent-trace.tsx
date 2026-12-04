@@ -77,7 +77,7 @@ function buildTraceDisplayEvents(events: ChatTraceEvent[]): TraceDisplayEvent[] 
 }
 
 function traceBlockDisplayText(block: Pick<ChatTraceBlock, "contentMarkdown" | "summary">): string {
-  return block.contentMarkdown?.trim() || block.summary?.trim() || "";
+  return block.contentMarkdown?.trim() || "";
 }
 
 type OrderedThinkBlock = ChatTraceBlock & {

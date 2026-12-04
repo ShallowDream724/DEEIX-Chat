@@ -1,6 +1,6 @@
 import { createMediaSpectrum } from "@/shared/lib/media-spectrum";
 
-export type SpeechCapture = { track: MediaStreamTrack; stop: () => Promise<void>; cancel: () => void };
+export type SpeechCapture = { track: MediaStreamTrack; setMaxSamples: (maxSamples: number) => void; stop: () => Promise<void>; cancel: () => void };
 /** The optional start(track) overload has no safe probe; restrict it to the documented desktop Chrome implementation. */
 export function supportsBrowserRecognitionTrack() {
   if (typeof navigator === "undefined") return false;
@@ -43,8 +43,15 @@ export async function startSpeechCapture(options: {
   keepTrackUntilCancel?: boolean;
 }): Promise<SpeechCapture> {
   if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
-  let context: AudioContext | undefined = options.context;
+  const context = options.context ?? new AudioContext();
+  const microphone = navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  const worklet = context.audioWorklet.addModule("/speech-capture-worklet.js");
+  // Permission may keep the microphone promise pending after the module load has failed.
+  void worklet.catch(() => {});
+  const stream = await microphone.catch((error: unknown) => {
+    if (context.state !== "closed") void context.close().catch(() => {});
+    throw error;
+  });
   let node: AudioWorkletNode | undefined;
   let source: MediaStreamAudioSourceNode | undefined;
   let analyser: AnalyserNode | undefined;
@@ -69,7 +76,7 @@ export async function startSpeechCapture(options: {
     try { source?.disconnect(); } catch {}
     try { node?.disconnect(); } catch {}
     try { analyser?.disconnect(); } catch {}
-    if (context?.state !== "closed") void context?.close().catch(() => {});
+    if (context.state !== "closed") void context.close().catch(() => {});
   };
   const interrupted = (error: SpeechCaptureError) => {
     if (released || stopping) return;
@@ -85,8 +92,7 @@ export async function startSpeechCapture(options: {
     const abort = () => { stopping = true; release(); resolveStopped?.(); };
     options.signal?.addEventListener("abort", abort, { once: true });
     disposers.push(() => options.signal?.removeEventListener("abort", abort));
-    context ??= new AudioContext();
-    await context.audioWorklet.addModule("/speech-capture-worklet.js");
+    await worklet;
     if (released || options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
     source = context.createMediaStreamSource(stream);
     analyser = context.createAnalyser();
@@ -116,9 +122,9 @@ export async function startSpeechCapture(options: {
     await context.resume();
     if (released || options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
     armed = true;
-    const stateChanged = () => { if (armed && context?.state !== "running") interrupted("interrupted"); };
+    const stateChanged = () => { if (armed && context.state !== "running") interrupted("interrupted"); };
     context.addEventListener("statechange", stateChanged);
-    disposers.push(() => context?.removeEventListener("statechange", stateChanged));
+    disposers.push(() => context.removeEventListener("statechange", stateChanged));
     for (const track of stream.getAudioTracks()) {
       const ended = () => interrupted("interrupted");
       const muted = () => interrupted("interrupted");
@@ -140,6 +146,7 @@ export async function startSpeechCapture(options: {
     stateChanged();
     return {
       track,
+      setMaxSamples: (maxSamples) => { if (!released) node?.port.postMessage({ type: "limit", maxSamples }); },
       stop: async () => {
         stopping = true;
         if (!released) node?.port.postMessage("stop");
@@ -213,28 +220,37 @@ function createNativeSpeechOpusEncoder(onPacket: (data: Uint8Array) => void, onE
   };
 }
 
-export async function createSpeechOpusEncoder(onPacket: (data: Uint8Array) => void, onError: (error: Error) => void) {
+export async function createSpeechOpusEncoder(onPacket: (data: Uint8Array) => void, onError: (error: Error) => void, signal?: AbortSignal) {
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   // Type assertion: TypeScript's DOM library omits the optional AudioEncoder and AudioData APIs.
   const codecs = globalThis as unknown as AudioCodecs;
   if (codecs.AudioEncoder && codecs.AudioData) {
     try {
       const support = await codecs.AudioEncoder.isConfigSupported?.({ codec: "opus", sampleRate: 16000, numberOfChannels: 1, bitrate: 24000, opus: { frameDuration: 20000 } });
-      if (!support || support.supported) return createNativeSpeechOpusEncoder(onPacket, onError);
+      if (!signal?.aborted && (!support || support.supported)) return createNativeSpeechOpusEncoder(onPacket, onError);
     } catch { /* Use the same PCM source with the portable encoder. */ }
   }
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   const worker = new Worker(new URL("./speech-opus-worker.ts", import.meta.url), { type: "module" });
   let queued = 0;
   let flushResolve: (() => void) | undefined;
   let flushReject: ((error: Error) => void) | undefined;
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => { worker.terminate(); reject(new Error("Opus initialization timeout")); }, 10000);
+    const abort = () => { worker.terminate(); settle(signal?.reason ?? new DOMException("Aborted", "AbortError")); };
+    const timer = setTimeout(() => { worker.terminate(); settle(new Error("Opus initialization timeout")); }, 10000);
+    const settle = (error?: Error) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      if (error) reject(error); else resolve();
+    };
+    signal?.addEventListener("abort", abort, { once: true });
     worker.onmessage = ({ data }: MessageEvent<{ type: string; packet: Uint8Array }>) => {
-      if (data.type === "ready") { clearTimeout(timer); resolve(); }
+      if (data.type === "ready") settle();
       if (data.type === "packet") { queued--; onPacket(data.packet); }
       if (data.type === "flushed") { flushResolve?.(); flushResolve = undefined; }
-      if (data.type === "error") { clearTimeout(timer); worker.terminate(); const error = new Error("Opus encoder failed"); reject(error); flushReject?.(error); onError(error); }
+      if (data.type === "error") { worker.terminate(); const error = new Error("Opus encoder failed"); settle(error); flushReject?.(error); onError(error); }
     };
-    worker.onerror = () => { clearTimeout(timer); worker.terminate(); const error = new Error("Opus worker failed"); reject(error); flushReject?.(error); onError(error); };
+    worker.onerror = () => { worker.terminate(); const error = new Error("Opus worker failed"); settle(error); flushReject?.(error); onError(error); };
   });
   return {
     encode(frame: Float32Array) {
@@ -244,5 +260,52 @@ export async function createSpeechOpusEncoder(onPacket: (data: Uint8Array) => vo
     },
     flush: () => new Promise<void>((resolve, reject) => { flushResolve = resolve; flushReject = reject; worker.postMessage({ type: "flush" }); }),
     close: () => { worker.postMessage({ type: "close" }); worker.terminate(); flushResolve?.(); },
+  };
+}
+
+export const MAX_PENDING_SPEECH_SAMPLES = 20 * 16000;
+
+export function createSpeechOpusQueue(encoder: Pick<Awaited<ReturnType<typeof createSpeechOpusEncoder>>, "encode">, onError: () => void) {
+  const frames: Float32Array[] = [];
+  let samples = 0;
+  let nextFrameAt = performance.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let resolveDrained: (() => void) | undefined;
+  let closed = false;
+  const pump = () => {
+    if (closed || timer !== undefined) return;
+    const frame = frames.shift();
+    if (!frame) return;
+    const now = performance.now();
+    samples -= frame.length;
+    try { encoder.encode(frame); }
+    catch { onError(); return; }
+    if (closed) return;
+    if (frames.length) {
+      // Preserve real-time delivery under downstream queue limits without accumulating timer jitter.
+      nextFrameAt = Math.max(now + 15, nextFrameAt + 20);
+      timer = setTimeout(() => { timer = undefined; pump(); }, Math.ceil(nextFrameAt - now));
+    } else {
+      nextFrameAt = now;
+      resolveDrained?.();
+      resolveDrained = undefined;
+    }
+  };
+  return {
+    push(next: readonly Float32Array[]) {
+      for (const frame of next) {
+        samples += frame.length;
+        if (samples > MAX_PENDING_SPEECH_SAMPLES) { onError(); return; }
+        frames.push(frame);
+      }
+      pump();
+    },
+    drain: () => frames.length === 0 ? Promise.resolve() : new Promise<void>((resolve) => { resolveDrained = resolve; }),
+    close() {
+      closed = true;
+      clearTimeout(timer);
+      frames.length = 0;
+      resolveDrained?.();
+    },
   };
 }

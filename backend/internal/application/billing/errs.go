@@ -67,6 +67,8 @@ var (
 	ErrPaymentOrderNotFound = apperr.New("payment.order_not_found", "payment order not found")
 	// ErrPaymentOrderStateInvalid 表示支付订单当前状态不允许完成。
 	ErrPaymentOrderStateInvalid = apperr.New("payment.order_state_invalid", "payment order state is invalid")
+	// ErrCheckoutAttemptConflict means a checkout attempt is already reserved.
+	ErrCheckoutAttemptConflict = apperr.New("payment.checkout_attempt_conflict", "payment attempt already exists")
 	// ErrInvalidBillingAccountBalance 表示管理员提交的余额无效。
 	ErrInvalidBillingAccountBalance = apperr.New("billing.invalid_account_balance", "invalid billing account balance")
 	// ErrInvalidNativeToolPricing 表示原生工具计费覆盖配置无效。

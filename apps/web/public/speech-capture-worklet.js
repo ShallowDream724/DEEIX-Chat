@@ -13,6 +13,10 @@ class SpeechCaptureProcessor extends AudioWorkletProcessor {
     this.port.onmessage = ({ data }) => {
       if (data === "stop") this.finish();
       if (data === "ack") this.pendingFrames--;
+      if (data?.type === "limit") {
+        this.limit = data.maxSamples;
+        if (this.count >= this.limit) this.finish();
+      }
     };
   }
   emit() {

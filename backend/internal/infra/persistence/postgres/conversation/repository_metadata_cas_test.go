@@ -18,7 +18,7 @@ func TestUpdateConversationMetadataTitleCASProtectsManualRename(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectedTitle := item.Title
-	if _, err := repo.UpdateConversationTitleByPublicID(ctx, item.UserID, item.PublicID, "Manual title"); err != nil {
+	if _, err := repo.UpdateConversationTitleByPublicID(ctx, item.UserID, item.PublicID, "Manual title", nil); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := repo.UpdateConversationMetadata(ctx, item.ID, repository.ConversationMetadataPatch{Title: "Generated", ReplaceableTitles: []string{"Fallback"}, ExpectedTitle: &expectedTitle})
@@ -29,7 +29,7 @@ func TestUpdateConversationMetadataTitleCASProtectsManualRename(t *testing.T) {
 		t.Fatalf("manual rename overwritten: %q", updated.Title)
 	}
 	// Matching title CAS still applies after an unrelated timestamp advance.
-	if _, err := repo.UpdateConversationTitleByPublicID(ctx, item.UserID, item.PublicID, expectedTitle); err != nil {
+	if _, err := repo.UpdateConversationTitleByPublicID(ctx, item.UserID, item.PublicID, expectedTitle, nil); err != nil {
 		t.Fatal(err)
 	}
 	updated, err = repo.UpdateConversationMetadata(ctx, item.ID, repository.ConversationMetadataPatch{Title: "Generated", ReplaceableTitles: []string{"Fallback"}, ExpectedTitle: &expectedTitle})
@@ -89,7 +89,7 @@ func TestUpdateConversationMetadataTitleCASBlocksDifferentEligibleTitle(t *testi
 	expectedTitle := item.Title
 	// Both strings satisfy the legacy replaceable-title predicate; only the SQL
 	// title equality guard can protect the intervening manual rename here.
-	if _, err := repo.UpdateConversationTitleByPublicID(ctx, item.UserID, item.PublicID, "新对话"); err != nil {
+	if _, err := repo.UpdateConversationTitleByPublicID(ctx, item.UserID, item.PublicID, "新对话", nil); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := repo.UpdateConversationMetadata(ctx, item.ID, repository.ConversationMetadataPatch{Title: "Generated", ExpectedTitle: &expectedTitle})

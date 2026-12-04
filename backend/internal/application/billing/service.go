@@ -354,6 +354,7 @@ type PaymentOrderInput struct {
 	Provider             string
 	USDToCNYRate         float64
 	PreferredPayCurrency string
+	CheckoutAttempt      *CheckoutAttempt
 }
 
 // TopUpPaymentOrderInput 定义创建按量充值支付单入参。
@@ -364,6 +365,13 @@ type TopUpPaymentOrderInput struct {
 	Provider             string
 	USDToCNYRate         float64
 	PreferredPayCurrency string
+	CheckoutAttempt      *CheckoutAttempt
+}
+
+// CheckoutAttempt binds retries to the same persisted quote.
+type CheckoutAttempt struct {
+	OrderNo     string
+	RequestHash string
 }
 
 type paymentQuote struct {
@@ -880,19 +888,18 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, input PaymentOrderInpu
 		return nil, nil, nil, ErrInvalidPaymentOrder
 	}
 
-	orderNo, err := generateOrderNo()
+	orderNo, expiredAt, err := paymentOrderIdentity(input.CheckoutAttempt, provider)
 	if err != nil {
 		if errors.Is(err, repository.ErrInvalidInput) {
 			return nil, nil, nil, ErrInvalidPaymentOrder
 		}
 		return nil, nil, nil, err
 	}
-	now := time.Now()
-	expiredAt := now.Add(30 * time.Minute)
 	snapshot := map[string]any{
 		"plan_id":           plan.ID,
 		"plan_code":         plan.Code,
 		"plan_name":         plan.Name,
+		"plan_description":  plan.Description,
 		"price_id":          price.ID,
 		"price_code":        price.Code,
 		"billing_interval":  price.BillingInterval,
@@ -903,6 +910,9 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, input PaymentOrderInpu
 		"pay_amount_cents":  quote.PayAmountCents,
 		"fx_rate":           formatFXRate(quote.FXRate),
 		"provider":          provider,
+	}
+	if input.CheckoutAttempt != nil {
+		snapshot["checkout_request_hash"] = input.CheckoutAttempt.RequestHash
 	}
 	snapshotJSON := "{}"
 	if raw, marshalErr := json.Marshal(snapshot); marshalErr == nil {
@@ -923,9 +933,12 @@ func (s *Service) CreatePaymentOrder(ctx context.Context, input PaymentOrderInpu
 		FXRate:          formatFXRate(quote.FXRate),
 		BillingInterval: price.BillingInterval,
 		Cycles:          cycles,
-		ExpiredAt:       &expiredAt,
+		ExpiredAt:       expiredAt,
 		SnapshotJSON:    snapshotJSON,
 	})
+	if input.CheckoutAttempt != nil && errors.Is(err, repository.ErrDuplicate) {
+		return nil, nil, nil, ErrCheckoutAttemptConflict
+	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -972,12 +985,10 @@ func (s *Service) CreateTopUpPaymentOrder(ctx context.Context, input TopUpPaymen
 		return nil, ErrInvalidPaymentOrder
 	}
 
-	orderNo, err := generateOrderNo()
+	orderNo, expiredAt, err := paymentOrderIdentity(input.CheckoutAttempt, provider)
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
-	expiredAt := now.Add(30 * time.Minute)
 	snapshot := map[string]any{
 		"order_type":         domainbilling.PaymentOrderTypeTopUp,
 		"base_currency":      quote.BaseCurrency,
@@ -989,6 +1000,9 @@ func (s *Service) CreateTopUpPaymentOrder(ctx context.Context, input TopUpPaymen
 		"amount_minor_units": input.AmountMinorUnits,
 		"credit_nanousd":     creditNanousd,
 		"provider":           provider,
+	}
+	if input.CheckoutAttempt != nil {
+		snapshot["checkout_request_hash"] = input.CheckoutAttempt.RequestHash
 	}
 	snapshotJSON := "{}"
 	if raw, marshalErr := json.Marshal(snapshot); marshalErr == nil {
@@ -1008,9 +1022,12 @@ func (s *Service) CreateTopUpPaymentOrder(ctx context.Context, input TopUpPaymen
 		CreditNanousd:   creditNanousd,
 		BillingInterval: domainbilling.IntervalLifetime,
 		Cycles:          1,
-		ExpiredAt:       &expiredAt,
+		ExpiredAt:       expiredAt,
 		SnapshotJSON:    snapshotJSON,
 	})
+	if input.CheckoutAttempt != nil && errors.Is(err, repository.ErrDuplicate) {
+		return nil, ErrCheckoutAttemptConflict
+	}
 	if errors.Is(err, repository.ErrInvalidInput) {
 		return nil, ErrInvalidPaymentOrder
 	}
@@ -1032,6 +1049,14 @@ func (s *Service) GetPaymentOrder(ctx context.Context, orderNo string) (*domainb
 		return nil, ErrInvalidPaymentOrder
 	}
 	return order, err
+}
+
+// ClosePaymentOrder records a gateway-confirmed expiry or unsuccessful payment.
+func (s *Service) ClosePaymentOrder(ctx context.Context, orderNo, status string) error {
+	if status != domainbilling.PaymentStatusExpired && status != domainbilling.PaymentStatusFailed {
+		return ErrPaymentOrderStateInvalid
+	}
+	return s.repo.ClosePendingPaymentOrder(ctx, orderNo, status)
 }
 
 // CompletePaymentOrder 支付成功后开通订阅。
@@ -3913,10 +3938,20 @@ func normalizeUsageCountMap(items map[string]int64) map[string]int64 {
 	return result
 }
 
-func generateOrderNo() (string, error) {
+func paymentOrderIdentity(attempt *CheckoutAttempt, provider string) (string, *time.Time, error) {
+	if attempt != nil {
+		// EPay submit.php does not receive an expiry. Its signed notification may arrive later.
+		if provider == domainbilling.PaymentProviderEPay {
+			return attempt.OrderNo, nil, nil
+		}
+		expiry := time.Now().UTC().Truncate(time.Second).Add(45 * time.Minute)
+		return attempt.OrderNo, &expiry, nil
+	}
 	var random [8]byte
 	if _, err := rand.Read(random[:]); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return fmt.Sprintf("pay_%s_%s", time.Now().UTC().Format("20060102150405"), hex.EncodeToString(random[:])), nil
+	now := time.Now().UTC()
+	expiry := now.Add(30 * time.Minute)
+	return fmt.Sprintf("pay_%s_%s", now.Format("20060102150405"), hex.EncodeToString(random[:])), &expiry, nil
 }

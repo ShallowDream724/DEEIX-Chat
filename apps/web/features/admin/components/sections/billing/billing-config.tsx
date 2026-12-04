@@ -261,8 +261,9 @@ export function BillingConfigSection({
                   <SettingsFieldRow
                     title={t("payment.enableStripe")}
                     description={t("payment.enableStripeDescription")}
+                    inlineControl
                   >
-                    <Switch size="sm" checked={stripeEnabled} disabled={loading || saving} onCheckedChange={(checked) => setPaymentProviderEnabled("stripe", checked)} />
+                    <Switch size="sm" aria-label={t("payment.enableStripe")} checked={stripeEnabled} disabled={loading || saving} onCheckedChange={(checked) => setPaymentProviderEnabled("stripe", checked)} />
                   </SettingsFieldRow>
                   <CollapsibleMotionContent open={stripeEnabled} contentClassName="space-y-4">
                     <SettingsFieldRow
@@ -308,8 +309,9 @@ export function BillingConfigSection({
                   <SettingsFieldRow
                     title={t("payment.enableEPay")}
                     description={t("payment.enableEPayDescription")}
+                    inlineControl
                   >
-                    <Switch size="sm" checked={epayEnabled} disabled={loading || saving} onCheckedChange={(checked) => setPaymentProviderEnabled("epay", checked)} />
+                    <Switch size="sm" aria-label={t("payment.enableEPay")} checked={epayEnabled} disabled={loading || saving} onCheckedChange={(checked) => setPaymentProviderEnabled("epay", checked)} />
                   </SettingsFieldRow>
                   <CollapsibleMotionContent open={epayEnabled} contentClassName="space-y-4">
                     <SettingsFieldRow

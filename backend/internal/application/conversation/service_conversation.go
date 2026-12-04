@@ -410,6 +410,7 @@ func (s *Service) UpdateMessageContent(
 	userID uint,
 	messagePublicID string,
 	content string,
+	expectedContent *string,
 ) (*model.Message, error) {
 	normalizedPublicID := strings.TrimSpace(messagePublicID)
 	if normalizedPublicID == "" {
@@ -434,10 +435,16 @@ func (s *Service) UpdateMessageContent(
 		return nil, ErrMessageEditStateInvalid
 	}
 
-	updated, err := s.repo.UpdateMessageContent(ctx, userID, normalizedPublicID, normalizedContent, time.Now())
+	updated, err := s.repo.UpdateMessageContent(ctx, userID, normalizedPublicID, normalizedContent, expectedContent, time.Now())
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			return nil, ErrMessageNotFound
+		}
+		if errors.Is(err, repository.ErrConflict) && updated != nil {
+			if updated.Status == "pending" {
+				return nil, ErrMessageEditStateInvalid
+			}
+			return updated, ErrMessageContentConflict
 		}
 		return nil, err
 	}
@@ -456,15 +463,18 @@ func (s *Service) UpdateMessageContent(
 }
 
 // RenameConversation 重命名会话。
-func (s *Service) RenameConversation(ctx context.Context, userID uint, publicID string, title string) (*model.Conversation, error) {
+func (s *Service) RenameConversation(ctx context.Context, userID uint, publicID string, title string, expectedTitle *string) (*model.Conversation, error) {
 	normalizedTitle := strings.TrimSpace(title)
 	if normalizedTitle == "" {
 		return nil, ErrInvalidConversationTitle
 	}
-	item, err := s.repo.UpdateConversationTitleByPublicID(ctx, userID, publicID, normalizedTitle)
+	item, err := s.repo.UpdateConversationTitleByPublicID(ctx, userID, publicID, normalizedTitle, expectedTitle)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			return nil, ErrConversationNotFound
+		}
+		if errors.Is(err, repository.ErrConflict) && item != nil {
+			return item, ErrConversationTitleConflict
 		}
 		return nil, err
 	}

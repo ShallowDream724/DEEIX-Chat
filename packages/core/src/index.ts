@@ -5,6 +5,11 @@
 //   - No `window`, `document`, `localStorage`, `fetch` globals. Hosts inject I/O.
 //   - Everything here must run in plain Node.
 
+export {
+  DISPLAY_NAME_MAX_LENGTH, DISPLAY_NAME_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH,
+  USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, isDisplayNameLengthValid, isPasswordPolicyValid,
+  isUsernameLengthValid, isUsernamePolicyValid, normalizeUsernameInput,
+} from "./auth/account-policy.ts";
 export { SESSION_TERMINATING_ERROR_CODES, classifyAuthError } from "./auth/errors.ts";
 export type { AuthErrorKind, AuthErrorShape } from "./auth/errors.ts";
 export { createAuthClient } from "./auth/refresh.ts";
@@ -24,6 +29,25 @@ export {
   resolveCapabilities,
 } from "./capabilities/capabilities.ts";
 export type { CapabilityFlags, Feature } from "./capabilities/capabilities.ts";
+export {
+  ADMIN_SECTIONS,
+  DEFAULT_ADMIN_SECTION,
+  DEFAULT_SETTINGS_SECTION,
+  SETTINGS_SECTIONS,
+  resolveAdminSectionFromPath,
+  resolveSettingsSectionFromPath,
+} from "./capabilities/workspace-sections.ts";
+export type { AdminSection, SettingsSection } from "./capabilities/workspace-sections.ts";
+export { ChatStreamJSON } from "./chat/stream-json.ts";
+export { normalizeUserLineBreaks } from "./chat/user-markdown.ts";
+export { CHAT_CONTENT_WIDTH_OPTIONS, DEFAULT_CHAT_CONTENT_WIDTH, isChatContentWidth, parseChatContentWidth, resolveChatContentWidthPixels } from "./chat/content-width.ts";
+export type { ChatContentWidth } from "./chat/content-width.ts";
+export { isMediaSubmitTask, resolveChatSubmitDecision } from "./chat/task.ts";
+export type { ChatSubmitBlockReason, ChatSubmitDecision, ChatSubmitTask } from "./chat/task.ts";
+export { compactModelLabels } from "./models/compact-label.ts";
+export type { CompactModelInput } from "./models/compact-label.ts";
+export { parseKindsJSON, stringifyKinds } from "./models/kinds.ts";
+export type { LLMKind } from "./models/kinds.ts";
 export { normalizeApiBaseUrl, resolveApiBaseUrl } from "./server/url.ts";
 export type { ResolveApiBaseUrlInput } from "./server/url.ts";
 export {
@@ -34,6 +58,12 @@ export {
   parseProviderImportLink,
 } from "./providers/import-link.ts";
 export type { ProviderImportLink, ProviderImportLinkInput, ProviderImportLinkResult, ProviderImportProtocol } from "./providers/import-link.ts";
+export { findModelProviderPreset, resolveModelProviderIcon } from "./providers/model-provider-presets.ts";
+export type { ModelProviderPreset } from "./providers/model-provider-presets.ts";
+export {
+  describeModelProtocols, modelProtocolChoiceGroups, modelProtocolChoiceValue, modelProtocolLabel, modelSelectionPayload,
+} from "./providers/model-protocol-choices.ts";
+export type { ModelProtocolChoice, ModelProtocolKind } from "./providers/model-protocol-choices.ts";
 // Interactive blocks (deeix-ui). Only what hosts use is exported; the engine's
 // internals are imported from their modules by the tests.
 export { BLOCK_LIMITS, compileBlock, mergeState, parseBlockSource, readAction, resolveBlock, stateDiff } from "./ui-block/block.ts";

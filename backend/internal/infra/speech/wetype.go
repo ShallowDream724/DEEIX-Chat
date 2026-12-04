@@ -36,7 +36,7 @@ func NewWeType(cfg IMEConfig) *WeType {
 	return &WeType{cfg: cfg}
 }
 func (w *WeType) ASRCapability() *domain.Capability {
-	return &domain.Capability{ID: "wetype", Name: "微信输入法", Streaming: true, Formats: []string{"opus"}, SampleRate: 16000}
+	return &domain.Capability{ID: "wetype", Name: "微信输入法", Streaming: true, SupportsProviderReady: true, Formats: []string{"opus"}, SampleRate: 16000}
 }
 func (w *WeType) TTSCapability() *domain.Capability { return nil }
 func (w *WeType) Transcribe(context.Context, domain.Audio) (domain.Transcript, error) {
@@ -310,6 +310,11 @@ func (w *WeType) Stream(ctx context.Context, in domain.StreamRequest, frames <-c
 		return domain.Transcript{}, e
 	}
 	defer closeWS()
+	if in.OnReady != nil {
+		if e = in.OnReady(); e != nil {
+			return domain.Transcript{}, e
+		}
+	}
 	id := strings.ReplaceAll(in.SessionID, "-", "")
 	var seq, total uint64
 	var text, finalPolished string

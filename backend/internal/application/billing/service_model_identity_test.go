@@ -345,6 +345,9 @@ func (r *billingRepositoryStub) UpdatePaymentOrderCheckout(context.Context, stri
 func (r *billingRepositoryStub) GetPaymentOrderByOrderNo(context.Context, string) (*domainbilling.PaymentOrder, error) {
 	panic("not used")
 }
+func (r *billingRepositoryStub) ClosePendingPaymentOrder(context.Context, string, string) error {
+	panic("not used")
+}
 func (r *billingRepositoryStub) MarkPaymentOrderPaidAndGrantSubscription(context.Context, string, string, time.Time, *domainbilling.Subscription) (*domainbilling.PaymentOrder, bool, error) {
 	panic("not used")
 }

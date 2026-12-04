@@ -56,7 +56,8 @@ type BatchSetConversationProjectRequest struct {
 
 // RenameConversationRequest 重命名会话请求。
 type RenameConversationRequest struct {
-	Title string `json:"title" binding:"required,max=255"`
+	Title         string  `json:"title" binding:"required,max=255"`
+	ExpectedTitle *string `json:"expectedTitle,omitempty" binding:"omitempty,max=255"`
 }
 
 // UpdateConversationLabelsRequest 更新会话标签请求。
@@ -241,5 +242,6 @@ type SetMessageUIStateRequest struct {
 
 // UpdateMessageRequest 更新消息内容请求。
 type UpdateMessageRequest struct {
-	Content string `json:"content" binding:"required"`
+	Content         string  `json:"content" binding:"required"`
+	ExpectedContent *string `json:"expectedContent,omitempty"`
 }

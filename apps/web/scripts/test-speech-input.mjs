@@ -14,6 +14,7 @@ async function load(path, names, globals = {}) {
 }
 const { SpeechDraftSegment } = await load("../features/chat/lib/speech-draft.ts", ["SpeechDraftSegment"]);
 const { createMediaSpectrum } = await load("../shared/lib/media-spectrum.ts", ["createMediaSpectrum"]);
+const speechCapture = await load("../features/chat/lib/speech-capture.ts", ["createSpeechOpusQueue", "MAX_PENDING_SPEECH_SAMPLES", "pcm16Frame"]);
 const { ApiError, ApiNetworkError } = await load("../shared/api/http-client.ts", ["ApiError", "ApiNetworkError"]);
 const { isImeComposingKeyEvent } = await load("../shared/lib/platform-shortcuts.ts", ["isImeComposingKeyEvent"]);
 const { speechInputKeyAction } = await load("../features/chat/lib/speech-keyboard.ts", ["speechInputKeyAction"], { isImeComposingKeyEvent });
@@ -109,6 +110,16 @@ test("voice directory requests use the selected provider, encoded optional searc
   const url = new URL(requests[1][0], "https://example.test");
   assert.equal(url.searchParams.get("q"), "中文 & English");
   assert.equal(requests[1][1].signal, controller.signal);
+});
+
+test("streaming ASR requests wait for provider readiness while WAV sessions keep their original request shape", async () => {
+  const bodies = [];
+  const { createSpeechSession } = await load("../shared/api/speech.ts", ["createSpeechSession"], { authedRequest: async (_path, { body }) => { bodies.push(JSON.parse(JSON.stringify(body))); return {}; } });
+  const signal = new AbortController().signal;
+  await createSpeechSession("token", "wetype", "draft", signal, "opus");
+  await createSpeechSession("token", "deepseek", "draft", signal, "wav");
+  assert.equal(bodies[0].ready_after_provider, true);
+  assert.equal("ready_after_provider" in bodies[1], false);
 });
 
 test("speech projection keeps prose and link labels while omitting URLs, destinations, images and reference definitions", () => {
@@ -372,6 +383,13 @@ test("capture resamples 48k to exact 16k sample limit and flushes the last parti
   second.process([[new Float32Array(128).fill(0.1)]]);
   second.port.onmessage({ data: "stop" });
   assert.equal(frames.slice(before).reduce((sum, frame) => sum + frame.length, 0), 42);
+
+  const updated = new Processor({ processorOptions: { maxSamples: 20 } });
+  const beforeUpdate = frames.length;
+  updated.port.onmessage({ data: { type: "limit", maxSamples: 60 } });
+  updated.process([[new Float32Array(128).fill(0.1)]]);
+  updated.process([[new Float32Array(128).fill(0.1)]]);
+  assert.equal(frames.slice(beforeUpdate).reduce((sum, frame) => sum + frame.length, 0), 60);
 });
 
 test("portable WASM encoder produces a mono 20ms raw Opus packet", async () => {
@@ -400,11 +418,13 @@ function hookRuntime() {
   React.useLayoutEffect = React.useEffect;
   return { React, render(callback) { cursor = 0; const result = callback(); while (effects.length) effects.shift()(); return result; }, cleanup() { for (const slot of slots) slot?.cleanup?.(); } };
 }
-async function setup(provider = "browser", duration = 120000, sharedTrack = false) {
+async function setup(provider = "browser", duration = 120000, sharedTrack = false, options = {}) {
   const runtime = hookRuntime();
   const recognitions = [];
   let draft = "Prior draft";
   let scope = "chat:one";
+  let userID = "account-one";
+  let token = "token";
   const errors = [];
   const persisted = []; const committed = [];
   let stopped = 0;
@@ -417,33 +437,208 @@ async function setup(provider = "browser", duration = 120000, sharedTrack = fals
   }
   let selectedProvider = provider;
   const capabilities = () => ({ selected_input_provider: selectedProvider, max_recording_duration_ms: duration, asr: [{ id: selectedProvider, streaming: ["wetype", "doubao-ime"].includes(selectedProvider), max_duration_ms: 120000, max_bytes: 8 * 1024 * 1024 }] });
-  const remote = { capture: null, uploads: [], wavFrames: null, resolve: null, reject: null, sockets: [], events: [], flushTail: false, finalDuringFlush: false };
+  const remote = { capture: null, capturesStopped: 0, capturesCancelled: 0, requestedProviders: [], cancelledSessions: [], uploads: [], wavFrames: null, wavSamples: [], encoded: [], resolve: null, reject: null, sockets: [], events: [], flushTail: false, finalDuringFlush: false };
   class Socket {
-    constructor() { this.bufferedAmount = 0; remote.sockets.push(this); queueMicrotask(() => this.event("ready", 0)); }
+    constructor() {
+      this.bufferedAmount = 0;
+      this.finished = new Promise((resolve) => { this.resolveFinished = resolve; });
+      remote.sockets.push(this);
+      if (!options.deferSocket) queueMicrotask(() => this.event("ready", 0));
+    }
     event(type, sequence, text = "", sessionID = "remote", code) { this.onmessage?.({ data: JSON.stringify({ type, sequence, text, session_id: sessionID, code }) }); }
-    send(data) { if (typeof data === "string") { this.sent = JSON.parse(data).type; remote.events.push(this.sent); } else remote.events.push("packet"); }
+    send(data) {
+      if (typeof data !== "string") { remote.events.push("packet"); return; }
+      this.sent = JSON.parse(data).type;
+      remote.events.push(this.sent);
+      if (this.sent === "finish") this.resolveFinished();
+    }
     close() {}
   }
-  const api = await load("../features/chat/hooks/use-chat-speech-input.ts", ["useChatSpeechInput"], {
-    React: runtime.React, SpeechDraftSegment,
-    useOptionalAuthSession: () => ({ accessToken: "token" }),
-    useSpeechCapabilities: capabilities, refreshSpeechCapabilities: async () => capabilities(), beginRecordingActivity: () => ({ stop() {}, publishLevel() {} }),
-    watchMicrophonePermission: async () => {}, cancelSpeechSession: async () => {},
-    startSpeechCapture: async (options) => { remote.capture = options; options.onFrame(new Float32Array(320)); return { track: { id: "single-track", kind: "audio", readyState: "live" }, stop: async () => options.onFrame(new Float32Array(80)), cancel() {} }; },
+  const globals = {
+    React: runtime.React, SpeechDraftSegment, ...speechCapture,
+    useOptionalAuthSession: () => ({ accessToken: token, user: { publicID: userID } }),
+    useSpeechCapabilities: capabilities, refreshSpeechCapabilities: async () => { await options.configGate; return options.fresh?.() ?? capabilities(); }, beginRecordingActivity: () => ({ stop() {}, publishLevel() {} }),
+    watchMicrophonePermission: async () => {}, cancelSpeechSession: async (_token, id) => { remote.cancelledSessions.push(id); },
+    startSpeechCapture: async (capture) => {
+      remote.capture = capture;
+      await options.microphoneGate;
+      if (!capture.signal.aborted) capture.onFrame(new Float32Array(320).fill(0.25));
+      return {
+        track: { id: "single-track", kind: "audio", readyState: "live" },
+        setMaxSamples(maxSamples) { remote.captureLimit = maxSamples; },
+        async stop() { remote.capturesStopped++; capture.onFrame(new Float32Array(80).fill(0.75)); },
+        cancel() { remote.capturesCancelled++; },
+      };
+    },
     supportsBrowserRecognitionTrack: () => sharedTrack,
     prepareSpeechCaptureContext: () => undefined,
-    pcm16Frame: (frame) => new Int16Array(frame.length), speechWav: (frames, samples) => { remote.wavFrames = frames; remote.uploads.push(samples); return new Blob(); },
+    speechWav: (frames, samples) => { remote.wavFrames = frames; remote.wavSamples = Array.from(frames).flatMap((frame) => Array.from(frame)); remote.uploads.push(samples); return new Blob(); },
     transcribeSpeech: () => new Promise((resolve, reject) => { remote.resolve = resolve; remote.reject = reject; }),
-    createSpeechSession: async () => ({ id: "remote", ws_url: "/speech/ws", max_duration_ms: 120000, max_bytes: 8 * 1024 * 1024 }),
+    createSpeechSession: async (_token, provider) => {
+      remote.requestedProviders.push(provider);
+      await options.sessionGate;
+      return { id: "remote", ws_url: "/speech/ws", max_duration_ms: 120000, max_bytes: 8 * 1024 * 1024, ...options.remoteLimit };
+    },
     speechResourceURL: () => "https://example.test/speech/ws", URL, WebSocket: Socket,
-    createSpeechOpusEncoder: async (packet) => ({ encode() { packet(new Uint8Array(10)); }, flush: async () => { remote.events.push("flush"); if (remote.flushTail) packet(new Uint8Array(10)); if (remote.finalDuringFlush) { remote.sockets[0].event("final", 3, "Final while flushing."); throw new Error("encoder closed after final"); } }, close() {} }),
+    createSpeechOpusEncoder: async (packet) => ({ encode(frame) { remote.encoded.push([frame[0], frame.length]); packet(new Uint8Array(10)); }, flush: async () => { remote.events.push("flush"); if (remote.flushTail) packet(new Uint8Array(10)); if (remote.finalDuringFlush) { remote.sockets[0].event("final", 3, "Final while flushing."); throw new Error("encoder closed after final"); } }, close() {} }),
     window: Object.assign(new EventTarget(), { isSecureContext: true, SpeechRecognition: Recognition, AudioWorkletNode: class {} }), navigator: { mediaDevices: {} }, supportsSpeechOpus: () => true,
-    requestAnimationFrame: (callback) => { queueMicrotask(callback); },
-  });
+    requestAnimationFrame: options.requestAnimationFrame ?? ((callback) => { queueMicrotask(callback); }),
+    setTimeout: (callback, delay) => setTimeout(callback, options.startupTimeout != null && delay > 10000 && delay <= 15000 ? options.startupTimeout : delay),
+  };
+  const cloud = await load("../features/chat/lib/speech-cloud-input.ts", ["createSpeechCloudInput"], globals);
+  const api = await load("../features/chat/hooks/use-chat-speech-input.ts", ["useChatSpeechInput"], { ...globals, ...cloud });
   const render = () => { const capturedScope = scope; return runtime.render(() => api.useChatSpeechInput({ draft, scopeKey: scope, language: "en", onDraftChange: (value) => { draft = value; }, onDraftPersist: (value) => persisted.push({ scope: capturedScope, draft: value }), onResultCommitted: (result) => committed.push(result), onError: (error) => errors.push(error), placeholder: "" })); };
   render();
-  return { render, recognitions, errors, persisted, committed, remote, set provider(value) { selectedProvider = value; }, get draft() { return draft; }, set draft(value) { draft = value; }, set scope(value) { scope = value; }, get stopped() { return stopped; }, cleanup: runtime.cleanup };
+  return { render, recognitions, errors, persisted, committed, remote, set provider(value) { selectedProvider = value; }, get draft() { return draft; }, set draft(value) { draft = value; }, set scope(value) { scope = value; }, set userID(value) { userID = value; }, set token(value) { token = value; }, get stopped() { return stopped; }, cleanup: runtime.cleanup };
 }
+
+function deferredInput() {
+  let resolve, reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => { resolve = resolvePromise; reject = rejectPromise; });
+  return { promise, resolve, reject };
+}
+
+test("streaming starts the microphone before configuration, and releases it before provider-ready on a quick stop", { timeout: 1000 }, async () => {
+  const config = deferredInput();
+  const state = await setup("wetype", 120000, false, { configGate: config.promise, deferSocket: true });
+  try {
+    const start = state.render().start();
+    assert.ok(state.remote.capture, "microphone requested during the start gesture");
+    await new Promise(setImmediate);
+    assert.equal(state.render().status, "listening");
+    assert.deepEqual(state.remote.requestedProviders, []);
+    state.remote.capture.onFrame(new Float32Array(320).fill(0.5));
+    const stop = state.render().stop();
+    await new Promise(setImmediate);
+    assert.equal(state.remote.capturesStopped, 1);
+    assert.deepEqual(state.remote.encoded, []);
+
+    config.resolve();
+    await new Promise(setImmediate);
+    const socket = state.remote.sockets[0];
+    assert.deepEqual(state.remote.events, []);
+    socket.event("ready", 0);
+    await start;
+    assert.deepEqual(state.remote.encoded, [[0.25, 320]], "only the first frame is encoded immediately");
+    await socket.finished;
+    assert.deepEqual(state.remote.encoded, [[0.25, 320], [0.5, 320], [0.75, 80]]);
+    assert.deepEqual(state.remote.events, ["packet", "packet", "packet", "flush", "finish"]);
+    socket.event("final", 1, "Kept the opening.");
+    assert.equal(await stop, true);
+    assert.equal(state.draft, "Prior draft\nKept the opening.");
+  } finally { state.cleanup(); }
+});
+
+test("release before microphone permission closes any late track and does not reserve a server session", async () => {
+  const permission = deferredInput();
+  const state = await setup("wetype", 120000, false, { microphoneGate: permission.promise });
+  try {
+    const start = state.render().start();
+    assert.equal(await state.render().stop(), false);
+    await start;
+    assert.equal(state.remote.capture.signal.aborted, true);
+    permission.resolve();
+    await new Promise(setImmediate);
+    assert.equal(state.remote.capturesCancelled, 1);
+    assert.deepEqual(state.remote.requestedProviders, []);
+    assert.deepEqual(state.errors, ["noSpeech"]);
+  } finally { state.cleanup(); }
+});
+
+test("permission denial during microphone setup reports the permission error and skips the server", async () => {
+  const permission = deferredInput();
+  const state = await setup("deepseek", 120000, false, { microphoneGate: permission.promise });
+  try {
+    const start = state.render().start();
+    permission.reject(new DOMException("Denied", "NotAllowedError"));
+    await start;
+    assert.equal(state.render().status, "idle");
+    assert.deepEqual(state.remote.requestedProviders, []);
+    assert.deepEqual(state.errors, ["permissionDenied"]);
+  } finally { state.cleanup(); }
+});
+
+test("a provider change during early capture discards the unopened audio and preserves the draft", async () => {
+  const config = deferredInput();
+  const state = await setup("wetype", 120000, false, { configGate: config.promise });
+  try {
+    const start = state.render().start();
+    await new Promise(setImmediate);
+    assert.equal(state.render().status, "listening");
+    state.provider = "doubao-ime";
+    config.resolve();
+    await start;
+    assert.equal(state.remote.capture.signal.aborted, true);
+    assert.deepEqual(state.remote.requestedProviders, []);
+    assert.equal(state.draft, "Prior draft");
+    assert.deepEqual(state.errors, ["configurationChanged"]);
+  } finally { state.cleanup(); }
+});
+
+test("DeepSeek clips the buffered first frames and stop tail to the actual WAV reservation before upload", async () => {
+  const session = deferredInput();
+  const state = await setup("deepseek", 120000, false, { sessionGate: session.promise, remoteLimit: { max_bytes: 44 + 350 * 2 } });
+  try {
+    const start = state.render().start();
+    await new Promise(setImmediate);
+    const stop = state.render().stop();
+    await new Promise(setImmediate);
+    assert.equal(state.remote.capturesStopped, 1);
+    assert.deepEqual(state.remote.uploads, []);
+    session.resolve();
+    await start;
+    await new Promise(setImmediate);
+    assert.deepEqual(state.remote.uploads, [350]);
+    assert.deepEqual(state.remote.wavSamples.slice(0, 320), Array(320).fill(8192));
+    assert.deepEqual(state.remote.wavSamples.slice(320), Array(30).fill(24575));
+    state.remote.resolve({ text: "WAV completed." });
+    assert.equal(await stop, true);
+  } finally { state.cleanup(); }
+});
+
+test("a relay handshake timeout releases the microphone and session without sending buffered audio", async () => {
+  const state = await setup("wetype", 120000, false, { deferSocket: true, startupTimeout: 25 });
+  try {
+    await state.render().start();
+    assert.equal(state.render().status, "idle");
+    assert.equal(state.remote.capture.signal.aborted, true);
+    assert.deepEqual(state.remote.cancelledSessions, ["remote"]);
+    state.remote.sockets[0].event("ready", 0);
+    assert.deepEqual(state.remote.encoded, []);
+    assert.deepEqual(state.errors, ["network"]);
+  } finally { state.cleanup(); }
+});
+
+test("relay delays cannot grow the preconnection audio buffer beyond its sample budget", async () => {
+  const state = await setup("wetype", 120000, false, { deferSocket: true });
+  try {
+    const start = state.render().start();
+    await new Promise(setImmediate);
+    state.remote.capture.onFrame(new Float32Array(speechCapture.MAX_PENDING_SPEECH_SAMPLES));
+    await start;
+    assert.equal(state.remote.capture.signal.aborted, true);
+    assert.deepEqual(state.remote.cancelledSessions, ["remote"]);
+    assert.deepEqual(state.errors, ["network"]);
+  } finally { state.cleanup(); }
+});
+
+test("cancelling while the relay reserves a session releases the late reservation", async () => {
+  const session = deferredInput();
+  const state = await setup("wetype", 120000, false, { sessionGate: session.promise });
+  try {
+    const start = state.render().start();
+    await new Promise(setImmediate);
+    assert.deepEqual(state.remote.requestedProviders, ["wetype"]);
+    state.render().cancel();
+    await start;
+    session.resolve();
+    await new Promise(setImmediate);
+    assert.equal(state.remote.capture.signal.aborted, true);
+    assert.deepEqual(state.remote.cancelledSessions, ["remote"]);
+    assert.deepEqual(state.remote.sockets, []);
+    assert.deepEqual(state.errors, []);
+  } finally { state.cleanup(); }
+});
 test("manual editing ends the current segment immediately, persists partial and ignores late final/error", async () => {
   const state = await setup();
   try {
@@ -561,6 +756,32 @@ test("stop keeps browser tail and sending is exactly once; late callbacks cannot
     state.draft = ""; recognition.result("Late old text"); assert.equal(state.draft, "");
   } finally { state.cleanup(); }
 });
+
+test("finish and send checks the account after the final frame and survives ordinary token renewal", async () => {
+  for (const changeAccount of [true, false]) {
+    let animate;
+    const state = await setup("browser", 120000, false, { requestAnimationFrame: (callback) => { animate = callback; } });
+    try {
+      await state.render().start();
+      const sent = [];
+      const pending = state.render().finishAndSend((text) => { sent.push(text); });
+      const recognition = state.recognitions[0];
+      recognition.result("Voice result.");
+      recognition.onend();
+      await new Promise(setImmediate);
+      assert.ok(animate, "the completed result is waiting to send");
+      state.token = "new-token";
+      if (changeAccount) {
+        state.userID = "account-two";
+        state.draft = "Another person's draft";
+      }
+      state.render();
+      animate();
+      await pending;
+      assert.deepEqual(sent, changeAccount ? [] : ["Prior draft\nVoice result."]);
+    } finally { state.cleanup(); }
+  }
+});
 test("cancel only removes the current segment and changing conversations ignores late results", async () => {
   const state = await setup();
   try {
@@ -624,7 +845,7 @@ test("a site limit below ten seconds is exposed immediately and enforced by the 
   try {
     await state.render().start();
     assert.equal(state.render().remainingMS, 8000);
-    assert.equal(state.remote.capture.maxSamples, 128000);
+    assert.equal(state.remote.captureLimit, 128000);
     state.remote.capture.onLimit();
     assert.equal(state.render().remainingMS, 0);
     await new Promise((resolve) => setTimeout(resolve, 0));

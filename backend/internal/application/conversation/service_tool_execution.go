@@ -70,7 +70,7 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 	}
 	executedToolCalls := append([]llm.ToolCall(nil), toolCalls...)
 	if input.TraceRecorder != nil {
-		summary, markdown, payload := buildToolTrace(buildRequestedToolCallRows(toolCalls, input.ToolNameMap, input.RunID))
+		summary, markdown, payload := buildBoundToolTrace(buildRequestedToolCallRows(toolCalls, input.ToolNameMap, input.RunID), toolCalls, input.MCPBindings)
 		input.TraceRecorder.syncToolSection(summary, markdown, payload, messageTraceStatusStreaming)
 	}
 
@@ -202,7 +202,7 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 		}
 	}
 	if input.TraceRecorder != nil {
-		summary, markdown, payload := buildToolTrace(rows)
+		summary, markdown, payload := buildBoundToolTrace(rows, toolCalls, input.MCPBindings)
 		input.TraceRecorder.appendToolSection(summary, markdown, payload, messageTraceStatusCompleted)
 		input.TraceRecorder.completeTools()
 	}
@@ -239,6 +239,18 @@ func buildRequestedToolCallRows(toolCalls []llm.ToolCall, toolNameMap map[string
 		})
 	}
 	return rows
+}
+
+func buildBoundToolTrace(rows []model.ToolCall, calls []llm.ToolCall, bindings map[string]mcpToolCallBinding) (string, string, *tracePayload) {
+	summary, markdown, payload := buildToolTrace(rows)
+	if payload != nil {
+		for index, call := range calls {
+			if binding := resolveMCPBinding(strings.TrimSpace(call.ToolName), bindings); binding != nil {
+				payload.ToolCalls[index].DisplayName = binding.DisplayName
+			}
+		}
+	}
+	return summary, markdown, payload
 }
 
 func buildRepeatedToolSlot(row model.ToolCall, modelToolName string, previous toolExecutionRecord) toolExecutionSlot {

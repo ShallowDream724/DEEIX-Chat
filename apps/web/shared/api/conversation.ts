@@ -1,4 +1,5 @@
 import type { ConversationRuns } from "@deeix/api-contract";
+import { ChatStreamJSON } from "@deeix/core";
 import { authedFetch, authedRequest } from "@/shared/api/authed-client";
 import { getChatFilePolicy } from "@/shared/api/file";
 import type { PagePayload } from "@/shared/api/common-types";
@@ -245,78 +246,6 @@ function normalizeStreamEvent(rawEvent: unknown): ParsedStreamEvent {
 
 function streamEventSeq(event: ParsedStreamEvent): number {
   return typeof event.seq === "number" && Number.isFinite(event.seq) && event.seq > 0 ? event.seq : 0;
-}
-
-function extractJSONDocuments(source: string): { documents: string[]; remainder: string } {
-  const documents: string[] = [];
-  let startIndex = -1;
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  let lastConsumedIndex = 0;
-
-  for (let index = 0; index < source.length; index += 1) {
-    const char = source[index];
-
-    if (startIndex < 0) {
-      if (char === "{") {
-        startIndex = index;
-        depth = 1;
-        lastConsumedIndex = index;
-      } else if (!/\s/.test(char)) {
-        break;
-      } else {
-        lastConsumedIndex = index + 1;
-      }
-      continue;
-    }
-
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (char === "\\") {
-        escaped = true;
-      } else if (char === "\"") {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (char === "\"") {
-      inString = true;
-      continue;
-    }
-
-    if (char === "{") {
-      depth += 1;
-      continue;
-    }
-
-    if (char !== "}") {
-      continue;
-    }
-
-    depth -= 1;
-    if (depth !== 0) {
-      continue;
-    }
-
-    documents.push(source.slice(startIndex, index + 1));
-    startIndex = -1;
-    lastConsumedIndex = index + 1;
-  }
-
-  if (startIndex >= 0) {
-    return {
-      documents,
-      remainder: source.slice(startIndex),
-    };
-  }
-
-  return {
-    documents,
-    remainder: source.slice(lastConsumedIndex),
-  };
 }
 
 /** An explicit generation failure from the stream, distinct from a failed resume HTTP request. */
@@ -1332,7 +1261,7 @@ async function readConversationStream(
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  let buffer = "";
+  const documents = new ChatStreamJSON();
   let completed: SendMessageResult | null = null;
   let moderationBlocked: Extract<StreamMessageEvent, { type: "moderation_blocked" }> | null = null;
 
@@ -1358,12 +1287,8 @@ async function readConversationStream(
     }
 
     const { done, value } = readResult;
-    buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
-
-    const { documents, remainder } = extractJSONDocuments(buffer);
-    buffer = remainder;
-
-    for (const document of documents) {
+    const chunk = decoder.decode(value, { stream: !done });
+    for (const document of documents.push(chunk)) {
       consumeEvent(normalizeStreamEvent(JSON.parse(document)));
       if (completed || moderationBlocked) {
         // Terminal authority wins over a later connection reset or truncated tail.
@@ -1377,7 +1302,7 @@ async function readConversationStream(
     }
   }
 
-  const tail = buffer.trim();
+  const tail = documents.tail().trim();
   if (tail) {
     consumeEvent(normalizeStreamEvent(JSON.parse(tail)));
   }

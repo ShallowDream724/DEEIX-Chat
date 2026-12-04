@@ -1,4 +1,7 @@
-export type ChatContentWidth = "compact" | "standard" | "wide";
+import { CHAT_CONTENT_WIDTH_OPTIONS as contentWidths, type ChatContentWidth } from "@deeix/core";
+
+export { DEFAULT_CHAT_CONTENT_WIDTH, isChatContentWidth, parseChatContentWidth } from "@deeix/core";
+export type { ChatContentWidth } from "@deeix/core";
 
 export type ChatContentWidthOption = {
   value: ChatContentWidth;
@@ -7,36 +10,16 @@ export type ChatContentWidthOption = {
   previewScaleClassName: string;
 };
 
-export const DEFAULT_CHAT_CONTENT_WIDTH: ChatContentWidth = "compact";
+const widthClasses = {
+  compact: { className: "max-w-[760px]", previewScaleClassName: "w-7/12" },
+  standard: { className: "max-w-[900px]", previewScaleClassName: "w-9/12" },
+  wide: { className: "max-w-[1080px]", previewScaleClassName: "w-11/12" },
+} satisfies Record<ChatContentWidth, Omit<ChatContentWidthOption, "value" | "width">>;
 
-export const CHAT_CONTENT_WIDTH_OPTIONS: ChatContentWidthOption[] = [
-  {
-    value: "compact",
-    width: 760,
-    className: "max-w-[760px]",
-    previewScaleClassName: "w-7/12",
-  },
-  {
-    value: "standard",
-    width: 900,
-    className: "max-w-[900px]",
-    previewScaleClassName: "w-9/12",
-  },
-  {
-    value: "wide",
-    width: 1080,
-    className: "max-w-[1080px]",
-    previewScaleClassName: "w-11/12",
-  },
-];
-
-export function isChatContentWidth(value: unknown): value is ChatContentWidth {
-  return value === "compact" || value === "standard" || value === "wide";
-}
-
-export function parseChatContentWidth(value: string | null | undefined): ChatContentWidth {
-  return isChatContentWidth(value) ? value : DEFAULT_CHAT_CONTENT_WIDTH;
-}
+export const CHAT_CONTENT_WIDTH_OPTIONS: ChatContentWidthOption[] = contentWidths.map((option) => ({
+  ...option,
+  ...widthClasses[option.value],
+}));
 
 export function resolveChatContentWidthClassName(value: ChatContentWidth): string {
   return (
