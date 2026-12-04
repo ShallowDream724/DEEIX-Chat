@@ -2,7 +2,6 @@ package speech
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"time"
@@ -25,10 +24,10 @@ var (
 )
 
 type Voice struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Languages   []string `json:"languages,omitempty"`
+	ID          string
+	Name        string
+	Description string
+	Languages   []string
 }
 type VoiceCatalog interface {
 	SearchVoices(context.Context, string) ([]Voice, error)
@@ -37,46 +36,46 @@ type VoiceCatalog interface {
 const MaxVoiceQueryRunes = 80
 
 type Capability struct {
-	ID                    string   `json:"id"`
-	Name                  string   `json:"name"`
-	Model                 string   `json:"model,omitempty"`
-	ConfigurationVersion  string   `json:"configuration_version,omitempty"`
-	Streaming             bool     `json:"streaming"`
-	SupportsProviderReady bool     `json:"-"`
-	Formats               []string `json:"formats"`
-	SampleRate            int      `json:"sample_rate,omitempty"`
+	ID                    string
+	Name                  string
+	Model                 string
+	ConfigurationVersion  string
+	Streaming             bool
+	SupportsProviderReady bool
+	Formats               []string
+	SampleRate            int
 	// AndroidTransport is explicit for WeType and Doubao: "direct" for free
 	// input, "relay" for metered input. Other providers omit it.
-	AndroidTransport string `json:"android_transport,omitempty"`
-	MaxDurationMS         int64    `json:"max_duration_ms,omitempty"`
-	MaxBytes              int64    `json:"max_bytes,omitempty"`
-	Voices                []Voice  `json:"voices,omitempty"`
-	DefaultVoice          string   `json:"default_voice,omitempty"`
-	SupportsVoiceSearch   bool     `json:"supports_voice_search,omitempty"`
-	Speeds                []Voice  `json:"speeds,omitempty"`
-	DefaultSpeed          string   `json:"default_speed,omitempty"`
-	SupportsStyle         bool     `json:"supports_style,omitempty"`
-	DefaultStyle          string   `json:"default_style,omitempty"`
-	MaxStyleCharacters    int64    `json:"max_style_characters,omitempty"`
-	MaxWeightedCharacters int64    `json:"max_weighted_characters,omitempty"`
-	MaxTextBytes          int64    `json:"max_text_bytes,omitempty"`
+	AndroidTransport      string
+	MaxDurationMS         int64
+	MaxBytes              int64
+	Voices                []Voice
+	DefaultVoice          string
+	SupportsVoiceSearch   bool
+	Speeds                []Voice
+	DefaultSpeed          string
+	SupportsStyle         bool
+	DefaultStyle          string
+	MaxStyleCharacters    int64
+	MaxWeightedCharacters int64
+	MaxTextBytes          int64
 }
 type Transcript struct {
-	UpstreamRequestID string `json:"-"`
-	SessionID         string `json:"session_id"`
-	Text              string `json:"text"`
-	DurationMS        int64  `json:"duration_ms"`
-	Sequence          int64  `json:"sequence"`
-	Final             bool   `json:"final"`
+	UpstreamRequestID string
+	SessionID         string
+	Text              string
+	DurationMS        int64
+	Sequence          int64
+	Final             bool
 }
 type Event struct {
-	Type      string `json:"type"`
-	SessionID string `json:"session_id"`
-	Sequence  int64  `json:"sequence"`
-	Text      string `json:"text,omitempty"`
-	Final     bool   `json:"final"`
-	Code      string `json:"code,omitempty"`
-	Message   string `json:"message,omitempty"`
+	Type      string
+	SessionID string
+	Sequence  int64
+	Text      string
+	Final     bool
+	Code      string
+	Message   string
 }
 type Audio struct {
 	Bytes      []byte
@@ -110,9 +109,9 @@ type SynthesisMetadata struct {
 }
 
 type TokenUsage struct {
-	PromptTokens     int64 `json:"prompt_tokens"`
-	CompletionTokens int64 `json:"completion_tokens"`
-	TotalTokens      int64 `json:"total_tokens"`
+	PromptTokens     int64
+	CompletionTokens int64
+	TotalTokens      int64
 }
 
 type Provider interface {
@@ -133,8 +132,8 @@ type Access struct {
 	Units       int64
 }
 type BillingTicket struct {
-	Reference string          `json:"reference"`
-	Snapshot  json.RawMessage `json:"snapshot"`
+	Reference string
+	Snapshot  []byte
 }
 type Usage struct {
 	Access
@@ -150,24 +149,24 @@ type Meter interface {
 	Record(context.Context, Usage) error
 }
 type Record struct {
-	UpstreamRequestID string        `json:"upstream_request_id,omitempty"`
-	UpstreamUsage     *TokenUsage   `json:"upstream_usage,omitempty"`
-	ID                string        `json:"id"`
-	OperationID       string        `json:"operation_id"`
-	UserID            uint          `json:"user_id"`
-	Provider          string        `json:"provider"`
-	Operation         string        `json:"operation"`
-	Status            string        `json:"status"`
-	ContentType       string        `json:"content_type,omitempty"`
-	Text              string        `json:"text,omitempty"`
-	DurationMS        int64         `json:"duration_ms,omitempty"`
-	Units             int64         `json:"units"`
-	Bytes             int64         `json:"bytes"`
-	CreatedAt         time.Time     `json:"created_at"`
-	Error             string        `json:"error,omitempty"`
-	Ticket            BillingTicket `json:"billing_ticket"`
-	ReferenceID       string        `json:"reference_id,omitempty"`
-	Fingerprint       string        `json:"fingerprint,omitempty"`
+	UpstreamRequestID string
+	UpstreamUsage     *TokenUsage
+	ID                string
+	OperationID       string
+	UserID            uint
+	Provider          string
+	Operation         string
+	Status            string
+	ContentType       string
+	Text              string
+	DurationMS        int64
+	Units             int64
+	Bytes             int64
+	CreatedAt         time.Time
+	Error             string
+	Ticket            BillingTicket
+	ReferenceID       string
+	Fingerprint       string
 }
 
 // Store persists accepted/uncertain states as well as complete results, so a

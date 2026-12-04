@@ -2,15 +2,16 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"math"
+	"testing"
+	"time"
+
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/billing"
 	domainbilling "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/billing"
 	domainspeech "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/speech"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/repository"
-	"math"
-	"testing"
 )
 
 func TestSpeechRateNanousdPreservesSmallPrices(t *testing.T) {
@@ -58,8 +59,8 @@ func TestSpeechUserChargesDefaultOffAndHistoricalQuoteIsFrozen(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		var ticket billing.MeteredServiceAuthorization
-		if e = json.Unmarshal(raw.Snapshot, &ticket); e != nil {
+		ticket, e := decodeSpeechBillingTicket(raw.Snapshot)
+		if e != nil {
 			t.Fatal(e)
 		}
 		if ticket.Quote.RateNanousd != 0 || repo.reservations != 0 {
@@ -77,8 +78,10 @@ func TestSpeechUserChargesDefaultOffAndHistoricalQuoteIsFrozen(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	var ticket billing.MeteredServiceAuthorization
-	_ = json.Unmarshal(raw.Snapshot, &ticket)
+	ticket, e := decodeSpeechBillingTicket(raw.Snapshot)
+	if e != nil {
+		t.Fatal(e)
+	}
 	if ticket.Quote.Unit != "millisecond" || ticket.Quote.Quantum != 1000 || ticket.Quote.RateNanousd != 54166667 || repo.reservations != 1 {
 		t.Fatal("ASR price/units not captured", ticket.Quote)
 	}
@@ -111,8 +114,10 @@ func TestSpeechChargesApplyToSelectedIMEAndTTSStaysIndependent(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			var ticket billing.MeteredServiceAuthorization
-			_ = json.Unmarshal(raw.Snapshot, &ticket)
+			ticket, e := decodeSpeechBillingTicket(raw.Snapshot)
+			if e != nil {
+				t.Fatal(e)
+			}
 			if ticket.Quote.RateNanousd <= 0 {
 				t.Fatal("enabled charge ignored", ticket.Quote)
 			}
@@ -148,8 +153,8 @@ func checkSelectedTTSCharge(t *testing.T, provider string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ticket billing.MeteredServiceAuthorization
-	if err := json.Unmarshal(raw.Snapshot, &ticket); err != nil || ticket.Quote.RateNanousd != 0 || repo.reservations != 0 {
+	ticket, err := decodeSpeechBillingTicket(raw.Snapshot)
+	if err != nil || ticket.Quote.RateNanousd != 0 || repo.reservations != 0 {
 		t.Fatal("unexpected user charge", err)
 	}
 	cfg.Speech.ChargeTTS = true
@@ -159,11 +164,33 @@ func checkSelectedTTSCharge(t *testing.T, provider string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(raw.Snapshot, &ticket); err != nil || ticket.Quote.Provider != provider || ticket.Quote.Unit != "character" || ticket.Quote.RateNanousd <= 0 {
+	ticket, err = decodeSpeechBillingTicket(raw.Snapshot)
+	if err != nil || ticket.Quote.Provider != provider || ticket.Quote.Unit != "character" || ticket.Quote.RateNanousd <= 0 {
 		t.Fatal("site rate did not apply to selected provider", err)
 	}
 	access.Provider = "deepseek"
 	if _, err := adapter.Authorize(t.Context(), access); err == nil {
 		t.Fatal("client bypassed selected TTS provider")
+	}
+}
+
+func TestSpeechBillingTicketRestoresPersistedQuote(t *testing.T) {
+	const stored = `{
+		"authorization":{"UserID":5,"Mode":"usage","RefNo":"speech:old-tts"},
+		"quote":{"service_code":"deepseek.tts","service_name":"朗读回复","provider":"deepseek","unit":"character",
+			"estimated_quantity":300,"rate_nanousd":1000,"rate_quantity":10000,"quantum":1},
+		"billing_at":"2026-12-04T12:00:00Z"
+	}`
+	ticket, err := decodeSpeechBillingTicket([]byte(stored))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := billing.MeteredServiceQuote{
+		ServiceCode: "deepseek.tts", ServiceName: "朗读回复", Provider: "deepseek", Unit: "character",
+		EstimatedQuantity: 300, RateNanousd: 1000, RateQuantity: 10000, Quantum: 1,
+	}
+	if ticket.Quote != want || ticket.Authorization == nil || ticket.Authorization.UserID != 5 || ticket.Authorization.Mode != "usage" ||
+		ticket.Authorization.RefNo != "speech:old-tts" || !ticket.BillingAt.Equal(time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)) {
+		t.Fatalf("persisted authorization changed: %+v", ticket)
 	}
 }

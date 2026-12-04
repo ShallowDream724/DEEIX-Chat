@@ -2,6 +2,8 @@
 
 后端实现位于 `application/speech`、`domain/speech`、`infra/speech` 与 `transport/http/speech`。普通 HTTP 请求沿用本站 Bearer 身份认证与统一响应 `{errorMsg,errorCode,data}`。供应商凭据只在服务端配置；所有音频、识别会话与合成结果均绑定用户。
 
+公开 JSON 由 HTTP 和 WebSocket 传输层映射。磁盘上的语音结果和计费快照沿用各自的存储格式，重启后可读取旧记录。供应商的 HTTP 请求使用站点的受信出站策略。未显式注入客户端时，适配器使用默认阻止私网访问的出站策略。
+
 ## 能力与录音
 
 `GET /api/v1/speech/capabilities` 的 `data` 包含：

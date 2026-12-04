@@ -2,7 +2,6 @@ package speech
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -111,8 +110,8 @@ func newFileStore(dir string, maxBytes int64, ttl, gcInterval time.Duration) (*F
 			if e != nil {
 				continue
 			}
-			var r domain.Record
-			if json.Unmarshal(b, &r) != nil || r.ID != strings.TrimSuffix(v.Name(), ".json") || !safeID.MatchString(r.ID) {
+			r, e := decodeStoredRecord(b)
+			if e != nil || r.ID != strings.TrimSuffix(v.Name(), ".json") || !safeID.MatchString(r.ID) {
 				continue
 			}
 			s.indexRecord(r)
@@ -220,8 +219,8 @@ func (s *FileStore) get(ctx context.Context, id string, depth int) (domain.Recor
 	if e != nil {
 		return domain.Record{}, e
 	}
-	var r domain.Record
-	if e = json.Unmarshal(b, &r); e != nil {
+	r, e := decodeStoredRecord(b)
+	if e != nil {
 		return r, e
 	}
 	if r.ReferenceID != "" {
@@ -244,7 +243,7 @@ func (s *FileStore) Put(ctx context.Context, r domain.Record) error {
 	if e != nil {
 		return e
 	}
-	b, e := json.Marshal(r)
+	b, e := encodeStoredRecord(r)
 	if e != nil {
 		return e
 	}

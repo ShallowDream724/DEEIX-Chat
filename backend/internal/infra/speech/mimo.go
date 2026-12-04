@@ -46,7 +46,7 @@ func NewMiMo(cfg ProviderConfig, client *http.Client) *MiMo {
 		cfg.BaseURL = "https://api.xiaomimimo.com"
 	}
 	if client == nil {
-		client = http.DefaultClient
+		client = newDefaultSpeechHTTPClient(defaultSpeechHTTPTimeout)
 	}
 	return &MiMo{cfg: cfg, client: client}
 }
@@ -181,9 +181,9 @@ type mimoAudioRequest struct {
 }
 
 type mimoChunk struct {
-	ID      string             `json:"id"`
-	Error   json.RawMessage    `json:"error"`
-	Usage   *domain.TokenUsage `json:"usage"`
+	ID      string          `json:"id"`
+	Error   json.RawMessage `json:"error"`
+	Usage   *mimoTokenUsage `json:"usage"`
 	Choices []struct {
 		Index int `json:"index"`
 		Delta struct {
@@ -193,6 +193,12 @@ type mimoChunk struct {
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
+}
+
+type mimoTokenUsage struct {
+	PromptTokens     int64 `json:"prompt_tokens"`
+	CompletionTokens int64 `json:"completion_tokens"`
+	TotalTokens      int64 `json:"total_tokens"`
 }
 
 type mimoAudioStream struct {
@@ -319,7 +325,7 @@ func (s *mimoAudioStream) decode(event []byte) error {
 		s.metadata.RequestID = chunk.ID
 	}
 	if chunk.Usage != nil {
-		s.metadata.Usage = chunk.Usage
+		s.metadata.Usage = (*domain.TokenUsage)(chunk.Usage)
 	}
 	s.metadataMu.Unlock()
 	for _, choice := range chunk.Choices {

@@ -445,7 +445,9 @@ DEEIX Chat/
   `src-tauri/src/paths.rs`, including the WebView2 profile and the sidecar's
   temp directory. If `data/` is not writable the app shows an error and exits;
   it never falls back to `%APPDATA%`. Temp files WebView2 itself writes to the
-  system `%TEMP%` are the one exception.
+  system `%TEMP%` are the one exception. Keep the portable copy in a folder only
+  you can access. The sidecar's local signing and encryption keys are stored in
+  `data/local/secrets.json` and inherit that folder's Windows permissions.
 - **Credentials stay in Windows Credential Manager**, never in `data/`, so a lost
   USB drive does not leak sign-ins; moving to another machine means signing in
   again. Each copy runs under `com.deeix.chat.desktop.portable-<instance-id>`,

@@ -117,7 +117,7 @@ func fail(c *gin.Context, err error) {
 // @Router /speech/capabilities [get]
 func (h *Handler) Capabilities(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	response.Success(c, h.service.Capabilities())
+	response.Success(c, toCapabilities(h.service.Capabilities()))
 }
 
 // SearchVoices godoc
@@ -140,7 +140,7 @@ func (h *Handler) SearchVoices(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	response.Success(c, SpeechVoiceList{Voices: voices})
+	response.Success(c, SpeechVoiceList{Voices: toVoices(voices)})
 }
 func (h *Handler) CancelSession(c *gin.Context) {
 	if err := h.service.CancelSession(c.Request.Context(), middleware.MustUserID(c), c.Param("id")); err != nil {
@@ -151,17 +151,17 @@ func (h *Handler) CancelSession(c *gin.Context) {
 }
 func (h *Handler) CreateSession(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
-	var in app.SessionInput
+	var in sessionInput
 	if err := c.ShouldBindJSON(&in); err != nil {
 		fail(c, domain.ErrInvalid)
 		return
 	}
-	r, err := h.service.CreateSession(c.Request.Context(), middleware.MustUserID(c), in)
+	r, err := h.service.CreateSession(c.Request.Context(), middleware.MustUserID(c), app.SessionInput(in))
 	if err != nil {
 		fail(c, err)
 		return
 	}
-	response.Success(c, r)
+	response.Success(c, sessionResponse(r))
 }
 func (h *Handler) Transcribe(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, (8<<20)+(64<<10))
@@ -196,7 +196,13 @@ func (h *Handler) Transcribe(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	response.Success(c, r)
+	response.Success(c, transcriptResponse{
+		SessionID:  r.SessionID,
+		Text:       r.Text,
+		DurationMS: r.DurationMS,
+		Sequence:   r.Sequence,
+		Final:      r.Final,
+	})
 }
 
 // Synthesize godoc
@@ -206,7 +212,7 @@ func (h *Handler) Transcribe(c *gin.Context) {
 // @Accept json
 // @Produce json
 // @Security BearerAuth
-// @Param body body app.TTSInput true "语音合成参数"
+// @Param body body TTSInput true "语音合成参数"
 // @Success 200 {object} SynthesizeSpeechResponseDoc
 // @Failure 400 {object} response.Envelope
 // @Failure 401 {object} response.Envelope
@@ -220,13 +226,13 @@ func (h *Handler) Transcribe(c *gin.Context) {
 func (h *Handler) Synthesize(c *gin.Context) {
 	c.Writer.Header().Add("Vary", "Accept")
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 66<<10)
-	var in app.TTSInput
+	var in TTSInput
 	if err := c.ShouldBindJSON(&in); err != nil {
 		fail(c, domain.ErrInvalid)
 		return
 	}
 	user := middleware.MustUserID(c)
-	r, err := h.service.Synthesize(c.Request.Context(), user, in)
+	r, err := h.service.Synthesize(c.Request.Context(), user, app.TTSInput(in))
 	if err != nil {
 		fail(c, err)
 		return
@@ -235,7 +241,7 @@ func (h *Handler) Synthesize(c *gin.Context) {
 		h.writeAudio(c, user, r.ID, true)
 		return
 	}
-	response.Success(c, r)
+	response.Success(c, TTSResult(r))
 }
 
 // GetTTS godoc
@@ -256,7 +262,7 @@ func (h *Handler) GetTTS(c *gin.Context) {
 		fail(c, err)
 		return
 	}
-	response.Success(c, r)
+	response.Success(c, TTSResult(r))
 }
 func (h *Handler) Audio(c *gin.Context) {
 	h.writeAudio(c, middleware.MustUserID(c), c.Param("id"), false)
@@ -371,7 +377,7 @@ func (h *Handler) Stream(c *gin.Context) {
 		}()
 		emit := func(e domain.Event) error {
 			_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			return websocket.JSON.Send(ws, e)
+			return websocket.JSON.Send(ws, streamEvent(e))
 		}
 		err := h.service.Stream(ctx, user, id, frames, emit)
 		cancel()

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -57,8 +58,17 @@ func TestApplyLocalModeGeneratesPerInstallSecretsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("secrets file must be 0600, got %o", perm)
+	mode := info.Mode()
+	if !mode.IsRegular() {
+		t.Fatalf("secrets must be stored in a regular file, got %v", mode)
+	}
+	if runtime.GOOS == "windows" {
+		// On Windows the owner-write bit reflects the read-only attribute, not the ACL.
+		if mode.Perm()&0o200 == 0 {
+			t.Fatal("secrets file must not have the read-only attribute")
+		}
+	} else if mode.Perm() != 0o600 {
+		t.Fatalf("secrets file must be 0600, got %o", mode.Perm())
 	}
 
 	second := Load()

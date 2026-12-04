@@ -1,6 +1,7 @@
 package conversation
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +76,17 @@ func TestMessageResponseExposesErrorRequestIDOnlyForFailedAssistantMessages(t *t
 		if got != tc.want {
 			t.Errorf("role=%s status=%s: errorRequestID = %q, want %q", tc.role, tc.status, got, tc.want)
 		}
+	}
+}
+
+func TestMessageResponseKeepsProviderStatePrivate(t *testing.T) {
+	message := model.Message{Role: "assistant", Content: "visible reply", ProviderStateJSON: `{"signature":"private-provider-state"}`}
+	data, err := json.Marshal(toMessageResponseWithRun(message, model.Run{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "visible reply") || strings.Contains(string(data), "private-provider-state") {
+		t.Fatalf("unexpected message response: %s", data)
 	}
 }
 

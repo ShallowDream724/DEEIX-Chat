@@ -48,7 +48,7 @@ func NewFishAudio(cfg ProviderConfig, client *http.Client) *FishAudio {
 		cfg.DefaultSpeed = fishDefaultSpeed
 	}
 	if client == nil {
-		client = http.DefaultClient
+		client = newDefaultSpeechHTTPClient(defaultSpeechHTTPTimeout)
 	}
 	return &FishAudio{cfg: cfg, client: client}
 }

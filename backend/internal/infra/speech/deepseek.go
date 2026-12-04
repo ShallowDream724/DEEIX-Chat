@@ -8,11 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	domain "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/speech"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"strings"
+	"time"
+
+	domain "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/speech"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/security"
 )
 
 type ProviderConfig struct {
@@ -38,9 +41,15 @@ func NewDeepSeek(cfg ProviderConfig, client *http.Client) *DeepSeek {
 		cfg.Model = ""
 	}
 	if client == nil {
-		client = http.DefaultClient
+		client = newDefaultSpeechHTTPClient(defaultSpeechHTTPTimeout)
 	}
 	return &DeepSeek{cfg: cfg, client: client}
+}
+
+const defaultSpeechHTTPTimeout = 35 * time.Minute
+
+func newDefaultSpeechHTTPClient(timeout time.Duration) *http.Client {
+	return security.NewOutboundHTTPClient(security.NewStrictOutboundPolicy(true), timeout)
 }
 func (d *DeepSeek) CacheIdentity(operation string) string {
 	base := strings.TrimSuffix(strings.TrimRight(d.cfg.BaseURL, "/"), "/v1")

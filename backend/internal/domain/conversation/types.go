@@ -193,7 +193,7 @@ type Message struct {
 	ContentType       string
 	Content           string
 	ReasoningContent  string
-	ProviderStateJSON string `json:"-"`
+	ProviderStateJSON string
 	BranchReason      string
 	SourceMessageID   *uint
 	TokenUsage        int64

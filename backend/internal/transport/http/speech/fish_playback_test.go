@@ -69,12 +69,24 @@ func TestFishVoiceSelectionPlaybackAndReuse(t *testing.T) {
 	if !strings.Contains(voices.Body.String(), voiceID) || requests.Load() != 0 {
 		t.Fatal("voice search must not synthesize audio")
 	}
-	payload := app.TTSInput{Text: "测试", Provider: "fish-audio", Voice: voiceID, RequestID: "first", ConfigurationVersion: service.Capabilities().TTS[0].ConfigurationVersion}
-	play := func() app.TTSResult {
+	capabilities := call("GET", app.APIBasePath+"/speech/capabilities", "")
+	var config struct {
+		Data struct {
+			TTS []struct {
+				ID                   string `json:"id"`
+				ConfigurationVersion string `json:"configuration_version"`
+			} `json:"tts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(capabilities.Body.Bytes(), &config); err != nil || len(config.Data.TTS) != 1 || config.Data.TTS[0].ID != "fish-audio" || config.Data.TTS[0].ConfigurationVersion == "" {
+		t.Fatalf("expected Fish Audio configuration version: %s (%v)", capabilities.Body, err)
+	}
+	payload := TTSInput{Text: "测试", Provider: "fish-audio", Voice: voiceID, RequestID: "first", ConfigurationVersion: config.Data.TTS[0].ConfigurationVersion}
+	play := func() TTSResult {
 		t.Helper()
 		raw, _ := json.Marshal(payload)
 		out := call("POST", app.APIBasePath+"/speech/tts", string(raw))
-		var envelope struct{ Data app.TTSResult }
+		var envelope struct{ Data TTSResult }
 		if err := json.Unmarshal(out.Body.Bytes(), &envelope); err != nil {
 			t.Fatal(err)
 		}

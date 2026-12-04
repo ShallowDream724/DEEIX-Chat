@@ -15,22 +15,22 @@ import (
 // MeteredServiceQuote keeps service units separate from language-model tokens.
 // RateNanousd applies to RateQuantity units; Quantum rounds only billable usage.
 type MeteredServiceQuote struct {
-	ServiceCode       string `json:"service_code"`
-	ServiceName       string `json:"service_name"`
-	Provider          string `json:"provider"`
-	Unit              string `json:"unit"`
-	EstimatedQuantity int64  `json:"estimated_quantity"`
-	RateNanousd       int64  `json:"rate_nanousd"`
-	RateQuantity      int64  `json:"rate_quantity"`
-	Quantum           int64  `json:"quantum"`
+	ServiceCode       string
+	ServiceName       string
+	Provider          string
+	Unit              string
+	EstimatedQuantity int64
+	RateNanousd       int64
+	RateQuantity      int64
+	Quantum           int64
 }
 
 // MeteredServiceAuthorization is persisted with an accepted operation. Finishing
 // a recovered operation therefore uses the original price and billing mode.
 type MeteredServiceAuthorization struct {
-	Authorization *domainbilling.UsageAuthorization `json:"authorization"`
-	Quote         MeteredServiceQuote               `json:"quote"`
-	BillingAt     time.Time                         `json:"billing_at"`
+	Authorization *domainbilling.UsageAuthorization
+	Quote         MeteredServiceQuote
+	BillingAt     time.Time
 }
 
 func meteredServiceCost(quote MeteredServiceQuote, quantity int64) (int64, int64, error) {

@@ -1,21 +1,24 @@
 package speech
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
 	app "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/speech"
 	domain "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/speech"
 	infra "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/speech"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/transport/http/middleware"
 	"github.com/gin-gonic/gin"
 	"golang.org/x/net/websocket"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"testing"
-	"time"
 )
 
 type testBilling struct{}
@@ -37,6 +40,15 @@ func (b recordingTestBilling) Record(_ context.Context, usage domain.Usage) erro
 
 type streamProvider struct{}
 type ttsProvider struct{ streamProvider }
+type uploadProvider struct{ streamProvider }
+
+func (uploadProvider) ASRCapability() *domain.Capability {
+	return &domain.Capability{ID: "test-asr", Formats: []string{"wav"}}
+}
+
+func (uploadProvider) Transcribe(_ context.Context, audio domain.Audio) (domain.Transcript, error) {
+	return domain.Transcript{Text: "uploaded audio", DurationMS: audio.DurationMS, UpstreamRequestID: "private-upstream-id"}, nil
+}
 
 func (ttsProvider) TTSCapability() *domain.Capability {
 	return &domain.Capability{ID: "deepseek", Formats: []string{"wav"}}
@@ -139,7 +151,7 @@ func TestWebSocketTicketOriginsAndFinalTail(t *testing.T) {
 	}
 	defer ws.Close()
 	_ = ws.SetDeadline(time.Now().Add(3 * time.Second))
-	var event domain.Event
+	var event streamEvent
 	if e = websocket.JSON.Receive(ws, &event); e != nil || event.Type != "ready" {
 		t.Fatal(event, e)
 	}
@@ -188,6 +200,52 @@ func TestErrorEnvelopeMasksInternalDetails(t *testing.T) {
 	}
 }
 
+func TestTranscribeKeepsUpstreamRequestIDPrivate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	store, err := infra.NewFileStore(t.TempDir(), 1<<20, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := app.NewService(func() app.Config { return app.Config{SelectedInputProvider: "test-asr"} }, map[string]domain.Provider{"test-asr": uploadProvider{}}, testBilling{}, testBilling{}, store)
+	defer service.Close()
+	router := gin.New()
+	auth := router.Group(app.APIBasePath, func(c *gin.Context) { c.Set(middleware.ContextKeyUserID, uint(1)); c.Next() })
+	NewModule(NewHandler(service)).RegisterRoutes(auth, router.Group(app.APIBasePath))
+
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for name, value := range map[string]string{"provider": "test-asr", "request_id": "attempt"} {
+		if err := form.WriteField(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file, err := form.CreateFormFile("file", "input.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(testWAV()); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, app.APIBasePath+"/speech/asr/transcriptions", &body)
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, request)
+	var envelope struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("transcription returned %d: %s (%v)", rec.Code, rec.Body, err)
+	}
+	if len(envelope.Data) != 5 || len(envelope.Data["session_id"]) <= 2 ||
+		string(envelope.Data["text"]) != `"uploaded audio"` || string(envelope.Data["duration_ms"]) != "1" ||
+		string(envelope.Data["sequence"]) != "1" || string(envelope.Data["final"]) != "true" {
+		t.Fatalf("unexpected public transcription data: %s", rec.Body)
+	}
+}
+
 func TestUpstreamFailureClosesIdleWebSocket(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	store, err := infra.NewFileStore(t.TempDir(), 1<<20, time.Hour)
@@ -215,7 +273,7 @@ func TestUpstreamFailureClosesIdleWebSocket(t *testing.T) {
 	defer ws.Close()
 	_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
 	for _, expected := range []string{"ready", "error"} {
-		var event domain.Event
+		var event streamEvent
 		if err := websocket.JSON.Receive(ws, &event); err != nil || event.Type != expected {
 			t.Fatalf("want %s before closing, got %+v: %v", expected, event, err)
 		}
@@ -268,7 +326,7 @@ func TestCancelSessionInterruptsBlockedStream(t *testing.T) {
 	}
 	defer ws.Close()
 	_ = ws.SetDeadline(time.Now().Add(5 * time.Second))
-	var event domain.Event
+	var event streamEvent
 	for i := 0; i < 2; i++ {
 		if e = websocket.JSON.Receive(ws, &event); e != nil {
 			t.Fatal(e)
@@ -318,7 +376,7 @@ func TestStreamQueueRecoversFromTemporaryUpstreamStall(t *testing.T) {
 	}
 	defer ws.Close()
 	_ = ws.SetDeadline(time.Now().Add(8 * time.Second))
-	var event domain.Event
+	var event streamEvent
 	if err = websocket.JSON.Receive(ws, &event); err != nil || event.Type != "ready" {
 		t.Fatal(event, err)
 	}
@@ -375,7 +433,7 @@ func TestReturnedTTSMediaURLUsesActualVersionedRouter(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(response, request)
 	var envelope struct {
-		Data app.TTSResult `json:"data"`
+		Data TTSResult `json:"data"`
 	}
 	if e = json.Unmarshal(response.Body.Bytes(), &envelope); e != nil || response.Code != 200 {
 		t.Fatal(response.Code, response.Body.String(), e)

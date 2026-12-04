@@ -38,7 +38,7 @@ func TestMeteredSpeechRoundsDurationOnceWithoutInventingTokens(t *testing.T) {
 	}
 }
 
-func TestMeteredTicketSurvivesSerializationAndModeChange(t *testing.T) {
+func TestMeteredTicketPreservesModeAfterChange(t *testing.T) {
 	repo := &billingRepositoryStub{mode: "usage"}
 	svc := &Service{repo: repo}
 	ticket, err := svc.AuthorizeMeteredService(context.Background(), 5, "speech:tts", MeteredServiceQuote{
@@ -48,16 +48,8 @@ func TestMeteredTicketSurvivesSerializationAndModeChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(ticket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var restored MeteredServiceAuthorization
-	if err := json.Unmarshal(data, &restored); err != nil {
-		t.Fatal(err)
-	}
 	repo.mode = "self"
-	if err := svc.RecordMeteredServiceUsage(context.Background(), &restored, 300, ""); err != nil {
+	if err := svc.RecordMeteredServiceUsage(context.Background(), ticket, 300, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !repo.usageSettled || repo.usageAdded {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -29,8 +30,17 @@ func TestOpenRouterPricingCacheStoreAndLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat cache: %v", err)
 	}
-	if info.Mode().Perm() != 0o644 {
-		t.Fatalf("cache permissions = %o, want 644", info.Mode().Perm())
+	mode := info.Mode()
+	if !mode.IsRegular() {
+		t.Fatalf("cache must be a regular file, got %v", mode)
+	}
+	if runtime.GOOS == "windows" {
+		// Go reports the Windows read-only attribute in the owner-write bit.
+		if mode.Perm()&0o200 == 0 {
+			t.Fatal("cache file must not have the read-only attribute")
+		}
+	} else if mode.Perm() != 0o644 {
+		t.Fatalf("cache permissions = %o, want 644", mode.Perm())
 	}
 }
 

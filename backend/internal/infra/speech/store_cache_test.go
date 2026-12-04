@@ -2,10 +2,12 @@ package speech
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -362,5 +364,51 @@ func TestFileStoreRestartDiscardsPartialAudioAndRetainsUncertainIdentity(t *test
 	}
 	if _, err = os.Stat(filepath.Join(dir, record.ID+".audio")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("restart retained unusable partial audio", err)
+	}
+}
+
+func TestFileStoreRecoversLegacyRecordWithBillingAndTokenUsage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "legacy.json")
+	legacy := []byte(`{
+		"upstream_request_id":"provider-request",
+		"upstream_usage":{"prompt_tokens":11,"completion_tokens":22,"total_tokens":33},
+		"id":"legacy","operation_id":"paid-operation","user_id":42,"provider":"mimo",
+		"operation":"tts","status":"pending","units":12,"bytes":0,
+		"created_at":"2026-01-02T03:04:05Z","fingerprint":"paid-fingerprint",
+		"billing_ticket":{"reference":"paid-ticket","snapshot":{"authorization":{"units":12}}}
+	}`)
+	if err := os.WriteFile(path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := newFileStore(dir, 64, time.Hour, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	r, err := store.Get(t.Context(), "legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != "uncertain" || r.Ticket.Reference != "paid-ticket" || string(r.Ticket.Snapshot) != `{"authorization":{"units":12}}` ||
+		r.UpstreamRequestID != "provider-request" || r.UpstreamUsage == nil ||
+		*r.UpstreamUsage != (domain.TokenUsage{PromptTokens: 11, CompletionTokens: 22, TotalTokens: 33}) {
+		t.Fatalf("recovered record lost paid request metadata: %+v", r)
+	}
+	updated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got map[string]any
+	if err := json.Unmarshal(legacy, &want); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(updated, &got); err != nil {
+		t.Fatal(err)
+	}
+	want["status"] = "uncertain"
+	want["error"] = "process_restarted"
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("recovery changed the disk format: %s", updated)
 	}
 }

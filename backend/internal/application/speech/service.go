@@ -105,51 +105,51 @@ func (j *job) notifyProgress() {
 }
 
 type SessionInput struct {
-	Provider           string `json:"provider"`
-	Format             string `json:"format"`
-	SampleRate         int    `json:"sample_rate"`
-	DraftID            string `json:"draft_id"`
-	ReadyAfterProvider bool   `json:"ready_after_provider,omitempty"`
-	ClientPlatform     string `json:"client_platform,omitempty"`
+	Provider           string
+	Format             string
+	SampleRate         int
+	DraftID            string
+	ReadyAfterProvider bool
+	ClientPlatform     string
 }
 type Session struct {
-	ID                 string    `json:"id"`
-	WSURL              string    `json:"ws_url"`
-	MaxDurationMS      int64     `json:"max_duration_ms"`
-	MaxBytes           int64     `json:"max_bytes"`
-	Provider           string    `json:"provider"`
-	SessionToken       string    `json:"session_token,omitempty"`
-	ExpiresAt          time.Time `json:"expires_at"`
-	ReadyAfterProvider bool      `json:"ready_after_provider,omitempty"`
+	ID                 string
+	WSURL              string
+	MaxDurationMS      int64
+	MaxBytes           int64
+	Provider           string
+	SessionToken       string
+	ExpiresAt          time.Time
+	ReadyAfterProvider bool
 }
 type TTSInput struct {
 	// ConfigurationVersion 是语音能力接口返回的可选配置预检值。
-	ConfigurationVersion string  `json:"configuration_version,omitempty"`
-	Provider             string  `json:"provider,omitempty"`
-	Text                 string  `json:"text"`
-	Voice                string  `json:"voice,omitempty"`
-	Format               string  `json:"format,omitempty"`
-	Speed                string  `json:"speed,omitempty"`
-	Style                *string `json:"style,omitempty"`
-	RequestID            string  `json:"request_id"`
-	Retry                bool    `json:"retry,omitempty"`
+	ConfigurationVersion string
+	Provider             string
+	Text                 string
+	Voice                string
+	Format               string
+	Speed                string
+	Style                *string
+	RequestID            string
+	Retry                bool
 }
 type TTSResult struct {
-	ID         string `json:"id"`
-	Status     string `json:"status"`
-	MediaURL   string `json:"media_url"`
-	CacheHit   bool   `json:"cache_hit"`
-	AudioBytes int64  `json:"audio_bytes,omitempty"`
-	DurationMS int64  `json:"duration_ms,omitempty"`
+	ID         string
+	Status     string
+	MediaURL   string
+	CacheHit   bool
+	AudioBytes int64
+	DurationMS int64
 }
 type Capabilities struct {
-	AutoReadRepliesDefault bool                `json:"auto_read_replies_default"`
-	SelectedInputProvider  string              `json:"selected_input_provider"`
-	SelectedTTSProvider    string              `json:"selected_tts_provider"`
-	ASR                    []domain.Capability `json:"asr"`
-	TTS                    []domain.Capability `json:"tts"`
-	MaxRecordingDurationMS int64               `json:"max_recording_duration_ms"`
-} // @name SpeechCapabilities
+	AutoReadRepliesDefault bool
+	SelectedInputProvider  string
+	SelectedTTSProvider    string
+	ASR                    []domain.Capability
+	TTS                    []domain.Capability
+	MaxRecordingDurationMS int64
+}
 
 func NewService(cfg func() Config, providers map[string]domain.Provider, policy domain.Authorizer, meter domain.Meter, store domain.Store) *Service {
 	ctx, cancel := context.WithCancel(context.Background())

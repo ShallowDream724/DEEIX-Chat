@@ -31,7 +31,7 @@ func NewDoubao(cfg IMEConfig) *Doubao {
 		cfg.RegisterURL = "https://log-klink.zijieapi.com/service/2/device_register/"
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 10 * time.Second}
+		cfg.HTTPClient = newDefaultSpeechHTTPClient(10 * time.Second)
 	}
 	return &Doubao{cfg: cfg}
 }

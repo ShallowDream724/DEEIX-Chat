@@ -7,8 +7,10 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/billing"
+	domainbilling "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/billing"
 	domainspeech "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/speech"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
 )
@@ -16,6 +18,36 @@ import (
 type speechBillingAdapter struct {
 	billing *billing.Service
 	runtime *config.Runtime
+}
+
+// The accepted operation stores this snapshot across restarts.
+type speechBillingSnapshot struct {
+	Authorization *domainbilling.UsageAuthorization `json:"authorization"`
+	Quote         speechBillingQuote                `json:"quote"`
+	BillingAt     time.Time                         `json:"billing_at"`
+}
+
+type speechBillingQuote struct {
+	ServiceCode       string `json:"service_code"`
+	ServiceName       string `json:"service_name"`
+	Provider          string `json:"provider"`
+	Unit              string `json:"unit"`
+	EstimatedQuantity int64  `json:"estimated_quantity"`
+	RateNanousd       int64  `json:"rate_nanousd"`
+	RateQuantity      int64  `json:"rate_quantity"`
+	Quantum           int64  `json:"quantum"`
+}
+
+func decodeSpeechBillingTicket(data []byte) (billing.MeteredServiceAuthorization, error) {
+	var snapshot speechBillingSnapshot
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		return billing.MeteredServiceAuthorization{}, err
+	}
+	return billing.MeteredServiceAuthorization{
+		Authorization: snapshot.Authorization,
+		Quote:         billing.MeteredServiceQuote(snapshot.Quote),
+		BillingAt:     snapshot.BillingAt,
+	}, nil
 }
 
 func speechRateNanousd(cny, usdToCNY float64) (int64, error) {
@@ -107,7 +139,11 @@ func (a speechBillingAdapter) Authorize(ctx context.Context, access domainspeech
 	if err != nil {
 		return domainspeech.BillingTicket{}, err
 	}
-	snapshot, err := json.Marshal(ticket)
+	snapshot, err := json.Marshal(speechBillingSnapshot{
+		Authorization: ticket.Authorization,
+		Quote:         speechBillingQuote(ticket.Quote),
+		BillingAt:     ticket.BillingAt,
+	})
 	if err != nil {
 		_ = a.billing.ReleaseUsageAuthorization(ctx, ticket.Authorization)
 		return domainspeech.BillingTicket{}, err
@@ -116,8 +152,8 @@ func (a speechBillingAdapter) Authorize(ctx context.Context, access domainspeech
 }
 
 func (a speechBillingAdapter) Record(ctx context.Context, usage domainspeech.Usage) error {
-	var ticket billing.MeteredServiceAuthorization
-	if a.billing == nil || json.Unmarshal(usage.Ticket.Snapshot, &ticket) != nil || ticket.Authorization == nil ||
+	ticket, err := decodeSpeechBillingTicket(usage.Ticket.Snapshot)
+	if a.billing == nil || err != nil || ticket.Authorization == nil ||
 		ticket.Authorization.UserID != usage.UserID || ticket.Authorization.RefNo != usage.Ticket.Reference ||
 		usage.Ticket.Reference != "speech:"+usage.OperationID || ticket.Quote.Provider != usage.Provider ||
 		ticket.Quote.ServiceCode != usage.Provider+"."+usage.Operation {

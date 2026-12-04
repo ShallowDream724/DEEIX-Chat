@@ -106,7 +106,7 @@ func speechRequest(t *testing.T, client *http.Client, url, method, authorization
 	t.Helper()
 	var body io.Reader
 	if method == http.MethodPost {
-		payload, err := json.Marshal(app.TTSInput{Text: "测试 " + requestID, Provider: "deepseek", Format: "wav", RequestID: requestID})
+		payload, err := json.Marshal(TTSInput{Text: "测试 " + requestID, Provider: "deepseek", Format: "wav", RequestID: requestID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,10 +126,10 @@ func speechRequest(t *testing.T, client *http.Client, url, method, authorization
 	return res
 }
 
-func speechMetadata(t *testing.T, res *http.Response) app.TTSResult {
+func speechMetadata(t *testing.T, res *http.Response) TTSResult {
 	t.Helper()
 	defer res.Body.Close()
-	var envelope struct{ Data app.TTSResult }
+	var envelope struct{ Data TTSResult }
 	if res.StatusCode != 200 {
 		body, _ := io.ReadAll(res.Body)
 		t.Fatalf("metadata HTTP %d: %s", res.StatusCode, body)
@@ -172,7 +172,7 @@ func TestTTSNegotiatedWAVKeepsCacheAndBilling(t *testing.T) {
 	if other.StatusCode != http.StatusNotFound {
 		t.Fatalf("different user got %d", other.StatusCode)
 	}
-	status := func() app.TTSResult {
+	status := func() TTSResult {
 		return speechMetadata(t, speechRequest(t, client, server.URL+ttsPath+"/"+id, http.MethodGet, "reader", "", ""))
 	}
 	if got := status(); got.Status != "pending" || got.DurationMS != 0 {
@@ -237,11 +237,11 @@ func TestTTSFirstPCMLatency(t *testing.T) {
 			return
 		}
 		websocket.Handler(func(socket *websocket.Conn) {
-			var input app.TTSInput
+			var input TTSInput
 			if websocket.JSON.Receive(socket, &input) != nil {
 				return
 			}
-			job, err := service.Synthesize(c.Request.Context(), 1, input)
+			job, err := service.Synthesize(c.Request.Context(), 1, app.TTSInput(input))
 			if err == nil {
 				_ = service.Audio(c.Request.Context(), 1, job.ID, socketAudioWriter{socket}, func(string) {})
 			}
@@ -278,7 +278,7 @@ func TestTTSFirstPCMLatency(t *testing.T) {
 			defer conn.Close()
 			_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
 			time.Sleep(half)
-			if err := websocket.JSON.Send(conn, app.TTSInput{Text: id, Provider: "deepseek", Format: "wav", RequestID: id}); err != nil {
+			if err := websocket.JSON.Send(conn, TTSInput{Text: id, Provider: "deepseek", Format: "wav", RequestID: id}); err != nil {
 				t.Fatal(err)
 			}
 			var data []byte

@@ -71,7 +71,7 @@ func TestConcurrentSpeechSocketsDeliverEachUsersOwnAudioAndFinal(t *testing.T) {
 				}
 				t.Cleanup(func() { _ = socket.Close() })
 				_ = socket.SetDeadline(time.Now().Add(5 * time.Second))
-				var event domain.Event
+				var event streamEvent
 				if err := websocket.JSON.Receive(socket, &event); err != nil || event.Type != "ready" || event.SessionID != session.ID {
 					t.Fatalf("ready for user %d: %+v, %v", user, event, err)
 				}
@@ -89,7 +89,7 @@ func TestConcurrentSpeechSocketsDeliverEachUsersOwnAudioAndFinal(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, kind := range []string{"transcript", "final"} {
-					var event domain.Event
+					var event streamEvent
 					if err := websocket.JSON.Receive(client.socket, &event); err != nil || event.Type != kind || event.SessionID != client.id || event.Text != client.want {
 						t.Fatalf("user %d expected %s %q; got %+v, %v", i+1, kind, client.want, event, err)
 					}
