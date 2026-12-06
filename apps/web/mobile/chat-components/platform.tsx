@@ -1,5 +1,5 @@
 import * as React from "react";
-import type { ComponentEvent } from "../../../mobile/src/chat/components/component-protocol";
+import type { ComponentEvent } from "@deeix/core/chat/component-protocol";
 import type { ImageDisplaySource } from "@/shared/hooks/use-image-display-source";
 export { resolveMarkdownImageDownloadName } from "@/shared/lib/markdown-image-name";
 

@@ -9,8 +9,7 @@ import type {
 
 export type UIComponentScope = "builtin" | "platform" | "user";
 export type UIComponentRendererKind = "builtin" | "sandbox";
-export type UIBlockCatalogEntry = Pick<UIComponentResponse,
-  "name" | "version" | "enabled" | "rendererKind" | "rendererSource" | "description" | "propsSchema">;
+export type { UIBlockCatalogEntry } from "@deeix/core/chat/component-protocol";
 
 export type UIComponentDTO = Omit<UIComponentResponse, "scope" | "rendererKind"> & {
   scope: UIComponentScope;

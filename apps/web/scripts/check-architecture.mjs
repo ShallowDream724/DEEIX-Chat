@@ -40,6 +40,11 @@ const ADMIN_SECTIONS_DIR = "features/admin/components/sections";
 
 const rules = [
   {
+    name: "Web builds independently of the native client",
+    match: (file) => file.resolvedImports.some((target) => target.startsWith("../mobile/")),
+    allow: () => false,
+  },
+  {
     // Only the platform layer may talk to the Tauri shell. Everything else goes
     // through its typed bindings, so the webview's native surface stays auditable.
     name: "Tauri APIs only under shared/platform/",

@@ -14,7 +14,7 @@ import { UIBlockHost } from "@/shared/components/markdown/ui-blocks/ui-block-hos
 import { ChartPresentationContext, type ChartPresentation } from "@/shared/components/markdown/ui-blocks/chart-presentation";
 import { deepEquals, isUIBlockState, UIBlockStateProvider, type UIBlockState, type UIBlockStateBinding } from "@/shared/components/markdown/ui-blocks/ui-block-state";
 import { UIWidgetHost } from "@/shared/components/markdown/ui-blocks/widget-host";
-import type { ComponentUpdate } from "../../../mobile/src/chat/components/component-protocol";
+import type { ComponentUpdate } from "@deeix/core/chat/component-protocol";
 import { bindChannel, emit, ImageSources, pendingImageSources } from "./platform";
 
 const sidePanelMessages = {
