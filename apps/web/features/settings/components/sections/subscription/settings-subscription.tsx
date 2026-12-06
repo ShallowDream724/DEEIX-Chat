@@ -327,10 +327,14 @@ export function SettingsSubscription() {
           pageSize={usageLog.pageSize}
           query={usageLog.query}
           status={usageLog.status}
+          source={usageLog.source}
+          operation={usageLog.operation}
           sort={usageLog.sort}
           billingDisplay={billingDisplay}
           onQueryChange={usageLog.changeQuery}
           onStatusChange={usageLog.changeStatus}
+          onSourceChange={usageLog.changeSource}
+          onOperationChange={usageLog.changeOperation}
           onSortChange={usageLog.changeSort}
           onRefresh={usageLog.refresh}
           onPageChange={usageLog.setPage}

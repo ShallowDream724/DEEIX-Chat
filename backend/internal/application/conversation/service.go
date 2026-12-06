@@ -160,6 +160,9 @@ type Service struct {
 	temporaryContextCache    temporaryContextObservationCache
 	temporaryProviderState   temporaryProviderStateCache
 	metadataRecovery         conversationMetadataRecoveryRegistry
+	visionSuggestionReplays  visionSuggestionReplays
+	cameraQuickSlots         sync.Mutex
+	cameraQuickActive        int
 }
 
 func (s *Service) llmAttribution() (string, string) {
@@ -209,6 +212,8 @@ type SendMessageInput struct {
 	ContentType       string
 	Content           string
 	PlatformModelName string
+	CameraMode        string
+	CameraQuote       string
 	Options           map[string]any
 	// Controls 是用户在模型控件上的选择 {控件 id: 取值}；参数片段由管理员在模型能力中声明。
 	Controls map[string]any

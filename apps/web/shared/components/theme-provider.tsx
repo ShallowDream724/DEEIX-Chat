@@ -141,6 +141,15 @@ export function ThemeProvider({
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 
+// A native host already owns the preference and applies its CSS tokens to the document.
+export function EmbeddedThemeProvider({ mode, preset, children }: { mode: "dark" | "light"; preset: ThemePreset; children: React.ReactNode }) {
+  const value = React.useMemo<ThemeContextValue>(() => ({
+    theme: mode, resolvedTheme: mode, systemTheme: mode, preset, themes: [...THEMES], presets: [...THEME_PRESETS],
+    setTheme: () => undefined, setPreset: () => undefined,
+  }), [mode, preset]);
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+}
+
 export function useTheme(): ThemeContextValue {
   const context = React.useContext(ThemeContext);
   if (!context) {

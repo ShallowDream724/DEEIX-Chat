@@ -276,6 +276,9 @@ type UsageBalanceReservationRequest struct {
 	PeriodStartAt       *time.Time
 	PeriodEndAt         *time.Time
 	PeriodCreditNanousd int64
+	Source              string
+	DailyBudgetNanousd  int64
+	BillingAt           time.Time
 }
 
 // UsageBalanceReservation 表示一次模型调用的持久化预算预留。
@@ -313,6 +316,21 @@ type UsageAuthorization struct {
 	NativeToolBillingEnabled bool
 	NativeToolPricingSource  string
 	ModelImagePricing        *ImagePricingSnapshot
+	DirectBalancePricing     *DirectBalancePricingSnapshot
+}
+
+const (
+	UsageSourceCameraSearch        = "camera_search"
+	UsageSourceVision              = "vision"
+	UsageFundingBalanceOnly        = "balance_only"
+	DirectBalanceKnownUsageFailure = "camera_quick_known_usage"
+)
+
+type DirectBalancePricingSnapshot struct {
+	Pricing          ModelPricing
+	BillingAt        time.Time
+	GroupRatePercent int
+	GroupID          *uint
 }
 
 // ImagePricingSnapshot fixes the administrator's image policy before a request.
@@ -361,6 +379,9 @@ type UsageLedger struct {
 	UserID uint
 	// RefNo 是运行级幂等键（与计费授权编号一致），同一用户下非空值唯一；为空的账本不参与幂等。
 	RefNo               string
+	Source              string
+	Operation           string
+	FundingSource       string
 	ConversationID      uint
 	ProviderProtocol    string
 	UpstreamName        string

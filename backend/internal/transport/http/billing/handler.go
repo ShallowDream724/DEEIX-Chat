@@ -853,6 +853,8 @@ func (h *Handler) Subscribe(c *gin.Context) {
 // @Param page_size query int false "每页数量（1-1000，默认 20）"
 // @Param query query string false "搜索模型"
 // @Param status query string false "状态筛选：free/billable"
+// @Param source query string false "业务来源：chat/vision/camera_search"
+// @Param operation query string false "业务操作：quick_analysis/explanation/follow_up"
 // @Param sort query string false "排序：newest/oldest/tokens_desc/cost_desc/latency_desc"
 // @Success 200 {object} UsageLedgerListResponseDoc
 // @Failure 500 {object} ErrorDoc
@@ -861,9 +863,11 @@ func (h *Handler) ListUsage(c *gin.Context) {
 	userID := middleware.MustUserID(c)
 	page, pageSize := pagination.Parse(c.Query("page"), c.Query("page_size"))
 	filter := appbilling.UsageListFilter{
-		Query:  c.Query("query"),
-		Status: c.Query("status"),
-		Sort:   c.Query("sort"),
+		Query:     c.Query("query"),
+		Status:    c.Query("status"),
+		Sort:      c.Query("sort"),
+		Source:    c.Query("source"),
+		Operation: c.Query("operation"),
 	}
 
 	items, total, err := h.service.ListUsage(c.Request.Context(), userID, page, pageSize, filter)

@@ -22,6 +22,10 @@ type Conversation struct {
 	Model                 string
 	Provider              string
 	SessionKey            string
+	CameraQuestionKey     string
+	CameraMode            string
+	CameraLocale          string
+	CameraQuote           string
 	IsStarred             bool
 	StarredAt             *time.Time
 	MessageCount          int

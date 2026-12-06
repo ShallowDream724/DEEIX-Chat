@@ -1,5 +1,12 @@
 const widths = { compact: 760, standard: 900, wide: 1080 } as const;
 
+export const CHAT_SIDE_PANEL_SIZING = {
+  wideViewport: 1280,
+  balancedRatio: 1 / 2,
+  minRatio: 1 / 3,
+  maxRatio: 3 / 4,
+} as const;
+
 export type ChatContentWidth = keyof typeof widths;
 export const DEFAULT_CHAT_CONTENT_WIDTH: ChatContentWidth = "compact";
 

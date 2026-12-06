@@ -17,6 +17,7 @@ import (
 
 // ConversationResponse 对外会话响应 DTO。
 type ConversationResponse struct {
+	CameraMode          string     `json:"cameraMode,omitempty"`
 	PublicID            string     `json:"publicID"`
 	UserID              uint       `json:"userID"`
 	ProjectID           string     `json:"projectID"`
@@ -103,6 +104,7 @@ func toConversationResponse(item *model.Conversation) ConversationResponse {
 		shareStatus = "none"
 	}
 	return ConversationResponse{
+		CameraMode:          item.CameraMode,
 		PublicID:            item.PublicID,
 		UserID:              item.UserID,
 		ProjectID:           item.ProjectPublicID,
@@ -1543,54 +1545,58 @@ func toFileExtractResponse(d *appconversation.FileExtractResult) FileExtractResp
 
 // ChatFilePolicyResponse 聊天文件策略响应 DTO。
 type ChatFilePolicyResponse struct {
-	MaxMessageFiles              int      `json:"maxMessageFiles"`
-	TemporaryChatMaxAttachments  int      `json:"temporaryChatMaxAttachments"`
-	TemporaryChatRequestMaxBytes int64    `json:"temporaryChatRequestMaxBytes"`
-	MaxUploadFileBytes           int64    `json:"maxUploadFileBytes"`
-	AllowedMIMETypes             []string `json:"allowedMIMETypes"`
-	ImageMaxBytes                int64    `json:"imageMaxBytes"`
-	ImageMaxDimension            int      `json:"imageMaxDimension"`
-	ImagePolicyVersion           string   `json:"imagePolicyVersion"`
-	DocMaxBytes                  int64    `json:"docMaxBytes"`
-	AudioMaxBytes                int64    `json:"audioMaxBytes"`
-	VideoMaxBytes                int64    `json:"videoMaxBytes"`
-	EffectiveImageMaxBytes       int64    `json:"effectiveImageMaxBytes"`
-	EffectiveDocMaxBytes         int64    `json:"effectiveDocMaxBytes"`
-	EffectiveAudioMaxBytes       int64    `json:"effectiveAudioMaxBytes"`
-	EffectiveVideoMaxBytes       int64    `json:"effectiveVideoMaxBytes"`
-	FullContextMaxBytes          int64    `json:"fullContextMaxBytes"`
-	FullContextMaxTokens         int      `json:"fullContextMaxTokens"`
-	FullContextPDFMaxPages       int      `json:"fullContextPDFMaxPages"`
-	RAGAvailable                 bool     `json:"ragAvailable"`
-	RAGAvailabilityReason        string   `json:"ragAvailabilityReason"`
-	CapabilityMode               string   `json:"capabilityMode"`
-	FileMode                     string   `json:"fileMode"`
+	MaxMessageFiles                 int      `json:"maxMessageFiles"`
+	TemporaryChatMaxAttachments     int      `json:"temporaryChatMaxAttachments"`
+	TemporaryChatRequestMaxBytes    int64    `json:"temporaryChatRequestMaxBytes"`
+	MaxUploadFileBytes              int64    `json:"maxUploadFileBytes"`
+	AllowedMIMETypes                []string `json:"allowedMIMETypes"`
+	ImageMaxBytes                   int64    `json:"imageMaxBytes"`
+	ImageMaxDimension               int      `json:"imageMaxDimension"`
+	CameraHistoryImageMaxDimension  int      `json:"cameraHistoryImageMaxDimension"`
+	CameraHistoryImagePolicyVersion string   `json:"cameraHistoryImagePolicyVersion"`
+	ImagePolicyVersion              string   `json:"imagePolicyVersion"`
+	DocMaxBytes                     int64    `json:"docMaxBytes"`
+	AudioMaxBytes                   int64    `json:"audioMaxBytes"`
+	VideoMaxBytes                   int64    `json:"videoMaxBytes"`
+	EffectiveImageMaxBytes          int64    `json:"effectiveImageMaxBytes"`
+	EffectiveDocMaxBytes            int64    `json:"effectiveDocMaxBytes"`
+	EffectiveAudioMaxBytes          int64    `json:"effectiveAudioMaxBytes"`
+	EffectiveVideoMaxBytes          int64    `json:"effectiveVideoMaxBytes"`
+	FullContextMaxBytes             int64    `json:"fullContextMaxBytes"`
+	FullContextMaxTokens            int      `json:"fullContextMaxTokens"`
+	FullContextPDFMaxPages          int      `json:"fullContextPDFMaxPages"`
+	RAGAvailable                    bool     `json:"ragAvailable"`
+	RAGAvailabilityReason           string   `json:"ragAvailabilityReason"`
+	CapabilityMode                  string   `json:"capabilityMode"`
+	FileMode                        string   `json:"fileMode"`
 }
 
 func toChatFilePolicyResponse(d *appconversation.ChatFilePolicyDTO) ChatFilePolicyResponse {
 	return ChatFilePolicyResponse{
-		MaxMessageFiles:              d.MaxMessageFiles,
-		TemporaryChatMaxAttachments:  d.TemporaryChatMaxAttachments,
-		TemporaryChatRequestMaxBytes: d.TemporaryChatRequestMaxBytes,
-		MaxUploadFileBytes:           d.MaxUploadFileBytes,
-		AllowedMIMETypes:             d.AllowedMIMETypes,
-		ImageMaxBytes:                d.ImageMaxBytes,
-		ImageMaxDimension:            d.ImageMaxDimension,
-		ImagePolicyVersion:           d.ImagePolicyVersion,
-		DocMaxBytes:                  d.DocMaxBytes,
-		AudioMaxBytes:                d.AudioMaxBytes,
-		VideoMaxBytes:                d.VideoMaxBytes,
-		EffectiveImageMaxBytes:       d.EffectiveImageMaxBytes,
-		EffectiveDocMaxBytes:         d.EffectiveDocMaxBytes,
-		EffectiveAudioMaxBytes:       d.EffectiveAudioMaxBytes,
-		EffectiveVideoMaxBytes:       d.EffectiveVideoMaxBytes,
-		FullContextMaxBytes:          d.FullContextMaxBytes,
-		FullContextMaxTokens:         d.FullContextMaxTokens,
-		FullContextPDFMaxPages:       d.FullContextPDFMaxPages,
-		RAGAvailable:                 d.RAGAvailable,
-		RAGAvailabilityReason:        d.RAGAvailabilityReason,
-		CapabilityMode:               d.CapabilityMode,
-		FileMode:                     d.FileMode,
+		MaxMessageFiles:                 d.MaxMessageFiles,
+		TemporaryChatMaxAttachments:     d.TemporaryChatMaxAttachments,
+		TemporaryChatRequestMaxBytes:    d.TemporaryChatRequestMaxBytes,
+		MaxUploadFileBytes:              d.MaxUploadFileBytes,
+		AllowedMIMETypes:                d.AllowedMIMETypes,
+		ImageMaxBytes:                   d.ImageMaxBytes,
+		ImageMaxDimension:               d.ImageMaxDimension,
+		CameraHistoryImageMaxDimension:  d.CameraHistoryImageMaxDimension,
+		CameraHistoryImagePolicyVersion: d.CameraHistoryImagePolicyVersion,
+		ImagePolicyVersion:              d.ImagePolicyVersion,
+		DocMaxBytes:                     d.DocMaxBytes,
+		AudioMaxBytes:                   d.AudioMaxBytes,
+		VideoMaxBytes:                   d.VideoMaxBytes,
+		EffectiveImageMaxBytes:          d.EffectiveImageMaxBytes,
+		EffectiveDocMaxBytes:            d.EffectiveDocMaxBytes,
+		EffectiveAudioMaxBytes:          d.EffectiveAudioMaxBytes,
+		EffectiveVideoMaxBytes:          d.EffectiveVideoMaxBytes,
+		FullContextMaxBytes:             d.FullContextMaxBytes,
+		FullContextMaxTokens:            d.FullContextMaxTokens,
+		FullContextPDFMaxPages:          d.FullContextPDFMaxPages,
+		RAGAvailable:                    d.RAGAvailable,
+		RAGAvailabilityReason:           d.RAGAvailabilityReason,
+		CapabilityMode:                  d.CapabilityMode,
+		FileMode:                        d.FileMode,
 	}
 }
 

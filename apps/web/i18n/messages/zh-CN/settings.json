@@ -29,6 +29,14 @@
   "language": "语言",
   "languageDescription": "选择当前浏览器和账户使用的界面语言。",
   "generalPage": {
+    "smartCamera": {
+      "title": "智能相机",
+      "quickAnalysis": "自动快速解析",
+      "description": "仅有答案时自动生成解析，按实际模型用量扣余额。",
+      "disabled": "管理员尚未开放自动快速解析。",
+      "unavailable": "自动快速解析暂不可用。",
+      "saveFailed": "未能保存自动快速解析设置"
+    },
     "profile": {
       "avatar": "头像",
       "avatarAlt": "用户头像",
@@ -589,6 +597,22 @@
       "title": "调用日志",
       "searchModel": "搜索模型",
       "type": "类型",
+      "source": "来源",
+      "operation": "拍题操作",
+      "fundingSource": "资金来源",
+      "balanceOnly": "余额扣款",
+      "sources": {
+        "all": "全部来源",
+        "chat": "聊天",
+        "vision": "图像理解",
+        "camera_search": "拍照搜题"
+      },
+      "operations": {
+        "all": "全部拍题操作",
+        "quick_analysis": "快速解析",
+        "explanation": "AI 精讲",
+        "follow_up": "追问"
+      },
       "filters": {
         "all": "全部",
         "free": "免费模型",

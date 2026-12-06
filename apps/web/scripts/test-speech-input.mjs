@@ -27,44 +27,106 @@ const segmenterGlobals = { Lexer, graphemeSegments, isSpeechSourceHeading, norma
 const speechSegments = await load("../features/chat/lib/speech-segments.ts", ["createSpeechSegmenter", "splitNormalizedSpeech"], segmenterGlobals);
 const replySpeech = await load("../features/chat/lib/reply-speech-stream.ts", ["createReplySpeechStream", "createSpeechSegmentQueue"], speechSegments);
 
-test("streaming speech waits for stable blocks, keeps the first clause short, and drops trailing references", () => {
+test("live speech starts on a full sentence and batches the following prose without reading sources", () => {
   const segment = speechSegments.createSpeechSegmenter();
   const update = (markdown, done = false) => Array.from(segment({ markdown, done, turn: 0 }));
-  const first = "第一句，接下来的内容在同一个段落。";
-  assert.deepEqual(update(first + "\n\n"), []);
-  assert.deepEqual(update(first + "\n\n## 参考资料\n- https://example.test/s"), []);
-  const tail = "主要内容仍然只在段落稳定后读出。" + "这里是已经收到的解释。".repeat(5);
-  const body = first + "\n\n" + tail;
-  assert.deepEqual(update(body), ["第一句，", "接下来的内容在同一个段落。"]);
+  const first = "好的，我来解释。";
+  assert.deepEqual(update("好的，"), []);
+  assert.deepEqual(update(first), [first]);
+  assert.deepEqual(update(first + "这是下一句。"), []);
+  const tail = "这是下一句。" + "接下来的补充也要放在上下文中一起读。".repeat(5);
+  const body = first + tail;
+  assert.deepEqual(update(body), [tail]);
   const refs = body + "\n\n**参考资料**\n\n- https://example.test/a\n- https://example.test/b";
-  assert.deepEqual(update(refs), [tail]);
+  assert.deepEqual(update(refs), []);
   assert.deepEqual(update(refs, true), []);
 });
 
-test("speech queue discards a held preamble on a tool round and finishes received text on stop", async () => {
+test("speech flushes text before and between tools, then finishes the received tail on stop", async () => {
   const source = replySpeech.createReplySpeechStream("example");
   const controller = new AbortController();
   const queue = replySpeech.createSpeechSegmentQueue(source, {}, controller.signal);
-  source.append("我先查一下。\n\n稍等。");
-  assert.equal(queue.peek(), undefined);
-  source.process({ trace: { events: [{ phase: "tools", roundID: "tool-1" }] } });
-  source.append("这是找到的结果。");
-  source.process({ trace: { events: [{ phase: "tools", roundID: "tool-1" }] } });
-  assert.equal(queue.peek(), undefined);
-  const waiting = queue.next();
-  source.finish();
-  assert.equal(await waiting, "这是找到的结果。");
+  const preamble = "我先查一下";
+  const followUp = "我再核对来源";
+  const tail = "这是找到的结果";
+  source.append(preamble);
+  source.toolStarted(preamble.length);
+  assert.equal(await queue.next(), preamble);
+  source.process({ block: { stage: "tool", status: "streaming", roundID: "tool-1", contentMarkdown: "secret tool source" } });
+  source.append(followUp);
+  source.toolStarted(preamble.length); // Repeated marker from the first tool.
+  source.toolStarted(preamble.length + followUp.length);
+  assert.equal(await queue.next(), followUp);
+  source.append(tail);
+  source.process({ block: { stage: "tool", status: "completed", roundID: "tool-2", contentMarkdown: "secret tool result" } });
+  source.requestStop();
+  source.settle();
+  assert.equal(await queue.next(), tail);
   assert.equal(await queue.next(), undefined);
   queue.dispose();
 });
 
-test("stable reply blocks retain their segment identity across chunking and history replay", () => {
+test("retained tool markers split a replacement snapshot and late auto-read includes every visible turn", async () => {
+  const source = replySpeech.createReplySpeechStream("reconnect");
+  const first = "🧪 我先查一下";
+  const middle = "我再核对来源";
+  const answer = "这是最后的答复";
+  source.append(first.slice(0, 5));
+  source.toolStarted(first.length);
+  source.toolStarted(first.length + middle.length);
+  source.replace(first + middle + answer);
+  source.replace(first); // An older checkpoint must not rewind playback.
+  source.settle(answer);
+  const controller = new AbortController();
+  const automatic = replySpeech.createSpeechSegmentQueue(source, {}, controller.signal, undefined, true);
+  assert.deepEqual([await automatic.next(), await automatic.next(), await automatic.next(), await automatic.next()], [normalizeSpeechContent(first), middle, answer, undefined]);
+  automatic.dispose();
+  const manual = replySpeech.createSpeechSegmentQueue(source, {}, controller.signal);
+  assert.deepEqual([await manual.next(), await manual.next()], [answer, undefined]);
+  manual.dispose();
+});
+
+test("legacy tool events preserve streamed context and the authoritative final answer", async () => {
+  for (const markers of [true, false]) {
+    const source = replySpeech.createReplySpeechStream("legacy");
+    const queue = replySpeech.createSpeechSegmentQueue(source, {}, new AbortController().signal);
+    source.append("我先查一下。\n\n");
+    if (markers) source.process({ block: { stage: "tool", status: "streaming", roundID: "round" } });
+    source.append("这是最后的答复。");
+    source.process({ block: { stage: "tool", status: "completed", roundID: "late", contentMarkdown: "not visible text" } });
+    source.settle("这是最后的答复。");
+    const parts = [];
+    for (let part = await queue.next(); part !== undefined; part = await queue.next()) parts.push(part);
+    assert.equal(parts.join("").replace(/\s/g, ""), "我先查一下。这是最后的答复。");
+    queue.dispose();
+  }
+});
+
+test("a settled reply keeps adjacent clauses, list items and paragraphs in one synthesis", () => {
   const blocks = ["第一句，后面的解释也读出。", "第二段是完整的 Markdown 正文。".repeat(5), "第三段和前两段使用同样的缓存策略。", "最后一段。"];
   const live = speechSegments.createSpeechSegmenter();
   const history = speechSegments.createSpeechSegmenter();
   const input = (markdown, done = false) => ({ markdown, done, turn: 0 });
   const byBlock = blocks.flatMap((_, index) => Array.from(live(input(blocks.slice(0, index + 1).join("\n\n"), index === blocks.length - 1))));
-  assert.deepEqual(byBlock, Array.from(history(input(blocks.join("\n\n"), true))));
+  const normalized = normalizeSpeechContent(blocks.join("\n\n"));
+  assert.equal(byBlock.map((part) => part.trim()).join(" "), normalized);
+  assert.deepEqual(Array.from(history(input(blocks.join("\n\n"), true))), [normalized]);
+  const list = "好的，我来解释。\n\n- 第一条。\n- 第二条。\n\n还有一点补充。";
+  assert.deepEqual(Array.from(speechSegments.createSpeechSegmenter()(input(list, true))), [normalizeSpeechContent(list)]);
+});
+
+test("live speech holds incomplete Markdown and decimal numbers until their contents are known", () => {
+  for (const [prefix, text] of [
+    ["见 [版本说明。", "见 [版本说明。](https://example.org/v1) 和附录。"],
+    ["面积为 $x。", "面积为 $x。y$。"],
+    ["\u0060\u0060\u0060js\n源码。", "\u0060\u0060\u0060js\n源码。\n\u0060\u0060\u0060\n\n结束。"],
+    ["建议用 v3.", "建议用 v3.14 版本。"],
+    ["参考 https://example.", "参考 https://example.org 然后继续。"],
+  ]) {
+    const segment = speechSegments.createSpeechSegmenter();
+    assert.deepEqual(Array.from(segment({ markdown: prefix, done: false, turn: 0 })), []);
+    assert.deepEqual(Array.from(segment({ markdown: text, done: true, turn: 0 })), [normalizeSpeechContent(text)]);
+  }
 });
 
 test("moderation stops a waiting speech consumer and clears its ready segments", async () => {
@@ -86,15 +148,14 @@ test("settling a recovered reply releases the authoritative tail", async () => {
   const first = "The first paragraph arrived before the connection closed.";
   const tail = "The second paragraph was recovered from saved history.";
   source.append(first);
-  assert.equal(queue.peek(), undefined);
   source.settle(`${first}\n\n${tail}`);
-  assert.equal(await queue.next(), first);
-  assert.equal(await queue.next(), tail);
-  assert.equal(await queue.next(), undefined);
+  const parts = [];
+  for (let part = await queue.next(); part !== undefined; part = await queue.next()) parts.push(part.trim());
+  assert.equal(parts.join(" ").replace(/\s+/g, " "), `${first} ${tail}`);
   queue.dispose();
 });
 
-test("a final answer can begin with the same words as the discarded tool preamble", async () => {
+test("a final answer can begin with the same words as the spoken tool preamble", async () => {
   for (const authoritative of [true, false]) {
     const source = replySpeech.createReplySpeechStream("repeated-prefix");
     const controller = new AbortController();
@@ -105,8 +166,9 @@ test("a final answer can begin with the same words as the discarded tool preambl
     source.append(answer);
     source.finish(authoritative ? answer : undefined);
     assert.equal(await queue.next(), "Paris.");
-    assert.equal((await queue.next())?.trim(), "It is the capital of France.");
-    assert.equal(await queue.next(), undefined);
+    const parts = [];
+    for (let part = await queue.next(); part !== undefined; part = await queue.next()) parts.push(part.trim());
+    assert.equal(parts.join(" "), answer);
     queue.dispose();
   }
 });
@@ -116,12 +178,14 @@ test("replay reads saved answer text after a live tool turn spoke a long preambl
   const controller = new AbortController();
   const queue = replySpeech.createSpeechSegmentQueue(source, {}, controller.signal);
   const preamble = "I am checking these sources for the answer.";
-  source.append(`${preamble}\n\n${"These notes will be replaced by the tool round. ".repeat(3)}`);
+  const notes = "These notes are still visible before the tool.";
+  source.append(`${preamble}\n\n${notes}`);
   assert.equal(await queue.next(), preamble);
   source.toolStarted();
   const answer = "Paris is the capital of France.";
   source.append(answer);
   source.settle(answer);
+  assert.equal(await queue.next(), notes);
   assert.equal(await queue.next(), answer);
   assert.equal(await queue.next(), undefined);
   queue.dispose();
@@ -1174,7 +1238,7 @@ async function playbackSetup({ fail = false, expectedVersion, deferred = false, 
     get listenerCount() { return [...this.listeners.values()].reduce((sum, entries) => sum + entries.size, 0); }
   }
   class Context extends Target {
-    constructor() { super(); stats.contexts++; stats.contextList.push(this); this.state = "running"; this.started = performance.now(); this.time = 0; }
+    constructor(options) { super(); this.sampleRate = options?.sampleRate ?? 48000; stats.contexts++; stats.contextList.push(this); this.state = "running"; this.started = performance.now(); this.time = 0; }
     get currentTime() { return this.time + (this.state === "running" ? (performance.now() - this.started) / 1000 * clockScale : 0); }
     setState(state) { this.time = this.currentTime; this.started = performance.now(); this.state = state; this.dispatchEvent(new Event("statechange")); }
     async resume() { stats.resumeCalls++; if (this.resumeMode === "reject") throw new Error("gesture needed"); if (this.resumeMode === "pending") await new Promise((resolve) => { this.resolveResume = resolve; }); if (this.state !== "closed") this.setState("running"); }
@@ -1286,12 +1350,21 @@ async function playbackSetup({ fail = false, expectedVersion, deferred = false, 
   return { api, stats, config, document, window, renderedPCM, schedule, chunkGates, readPaths, synthesisIDs, changeSession };
 }
 
+test("Web Audio opens the playback clock at the advertised rate or the legacy 24 kHz default", async () => {
+  const { api, stats, config } = await playbackSetup();
+  for (const rate of [undefined, 24000, 44100]) {
+    api.configureSpeechPlayback({ ...config, sampleRate: rate });
+    await api.playSpeech("sample-rate", "Check the playback clock", assert.fail);
+    assert.equal(stats.contextList.at(-1).sampleRate, rate ?? 24000);
+  }
+});
+
 test("Web Audio consumes stable reply blocks before completion and shares the clock across segments", async () => {
   const { api, stats, config, schedule } = await playbackSetup({ sampleCount: 4800, capturePCM: true });
   api.configureSpeechPlayback({ ...config, autoReadEnabled: true });
   const stream = replySpeech.createReplySpeechStream("live");
   const finished = api.playSpeech("live", "", assert.fail, { stream, autoRead: true });
-  stream.append("First sentence.\n\n" + "This second paragraph is long enough to clear the tool preamble gate without a completion event.");
+  stream.append("First sentence.\n\nThe second paragraph is still arriving");
   await waitForPlayback(() => stats.starts > 0);
   assert.equal(stream.snapshot.done, false);
   assert.deepEqual(stats.requests.map((request) => request.text), ["First sentence."]);
@@ -1308,7 +1381,7 @@ test("failed generation never submits its buffered tail, while explicit stop rel
     api.configureSpeechPlayback({ ...config, autoReadEnabled: true });
     const source = replySpeech.createReplySpeechStream("settlement");
     const playing = api.playSpeech("settlement", "", assert.fail, { stream: source, autoRead: true });
-    source.append(`The first paragraph is already stable.\n\n${"The final paragraph is buffered. ".repeat(3)}`);
+    source.append("The first paragraph is already stable.\n\nThe final sentence is still arriving");
     await waitForPlayback(() => stats.starts > 0);
     assert.equal(stats.syntheses, 1);
     if (stop) source.requestStop();

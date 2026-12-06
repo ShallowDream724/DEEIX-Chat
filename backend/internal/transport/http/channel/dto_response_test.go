@@ -2,6 +2,7 @@ package channel
 
 import (
 	"encoding/json"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/transport/http/modelpricing"
 	"testing"
 
 	appbilling "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/billing"
@@ -10,7 +11,7 @@ import (
 )
 
 func TestPublicPricingResponsePreservesCacheWriteMultipliers(t *testing.T) {
-	response := toPublicModelPricingResponse(&appbilling.PublicModelPricing{
+	response := modelpricing.ToPublicModelPricingResponse(&appbilling.PublicModelPricing{
 		Mode: "tiered", CacheWrite5mMultiplier: 1, CacheWrite1hMultiplier: 1.6,
 		Tiers: []appbilling.PublicModelPricingTier{{CacheWriteUSDPerMTokens: 3.75}},
 	})

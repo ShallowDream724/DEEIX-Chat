@@ -615,6 +615,106 @@ export interface BrandingResponseDoc {
   errorMsg: string;
 }
 
+export interface CameraHistoryList {
+  items: CameraHistoryPage[];
+  nextCursor?: string;
+}
+
+export interface CameraHistoryListResponseDoc {
+  data: CameraHistoryList;
+  errorMsg: string;
+}
+
+export interface CameraHistoryPage {
+  captureMode: string;
+  createdAt: string;
+  fileID: string;
+  pageID: string;
+  preview?: CameraHistoryPreview;
+  questionCount: number;
+  revision: number;
+  snapshot?: object;
+}
+
+export interface CameraHistoryPreview {
+  height: number;
+  rotation: number;
+  width: number;
+  x: number;
+  y: number;
+}
+
+export interface CameraHistoryResponseDoc {
+  data: CameraHistoryPage;
+  errorMsg: string;
+}
+
+export interface CameraHistoryWrite {
+  baseRevision: number;
+  captureMode: string;
+  fileID: string;
+  preview?: CameraHistoryPreview;
+  questionCount: number;
+  snapshot: object;
+}
+
+export interface CameraQuestionChat {
+  conversationID: string;
+  initialRunID: string;
+  mode: string;
+  model: string;
+  modes: CameraQuestionMode[];
+  requiresSelection: boolean;
+}
+
+export interface CameraQuestionMode {
+  id: string;
+  model: string;
+  pricing?: PublicModelPricingResponse;
+  quote: string;
+}
+
+export interface CameraQuestionRequest {
+  /** @maxLength 32768 */
+  cropVersion: string;
+  /** @maxLength 16 */
+  locale: string;
+  /** @maxLength 128 */
+  pageID: string;
+  /** @maxLength 256 */
+  questionID: string;
+  /** @maxLength 200 */
+  title: string;
+}
+
+export interface CameraQuestionResponseDoc {
+  data: CameraQuestionChat;
+  errorMsg: string;
+}
+
+export interface CameraQuickAnalysis {
+  bindingKey: string;
+  markdown: string;
+  reason?: string;
+  retryable: boolean;
+  status: string;
+  taskId: string;
+  updatedAt: string;
+  verdict?: string;
+  version: number;
+}
+
+export interface CameraQuickAnalysisCapability {
+  available: boolean;
+  modelName?: string;
+  reason?: string;
+}
+
+export interface CameraQuickAnalysisResponseDoc {
+  data: CameraQuickAnalysis;
+  errorMsg: string;
+}
+
 export interface Capabilities {
   /** AccountSecurity 密码、邮箱、两步验证、会话、注销账号。 */
   accountSecurity: boolean;
@@ -710,6 +810,8 @@ export interface ChannelErrorDoc {
 export interface ChatFilePolicyResponse {
   allowedMIMETypes: string[];
   audioMaxBytes: number;
+  cameraHistoryImageMaxDimension: number;
+  cameraHistoryImagePolicyVersion: string;
   capabilityMode: string;
   docMaxBytes: number;
   effectiveAudioMaxBytes: number;
@@ -1137,6 +1239,7 @@ export interface ConversationProjectResponseDoc {
 }
 
 export interface ConversationResponse {
+  cameraMode?: string;
   contextPolicyJSON: string;
   createdAt: string;
   isStarred: boolean;
@@ -4206,6 +4309,8 @@ export interface SecurityVerificationStartRequest {
 
 export interface SendMessageRequest {
   branchReason?: "default" | "retry" | "edit";
+  cameraMode?: "standard" | "advanced";
+  cameraQuote?: string;
   /** @maxLength 64 */
   clientRunID?: string;
   content: string;
@@ -5411,12 +5516,14 @@ export interface UsageLedgerResponse {
   conversationID: number;
   createdAt: string;
   durationSeconds: number;
+  fundingSource?: string;
   id: number;
   inputTokens: number;
   isFreeModel: boolean;
   latencyMS: number;
   modelIcon: string;
   modelVendor: string;
+  operation?: string;
   outputTokens: number;
   platformModelName: string;
   pricingSnapshotJSON: string;
@@ -5424,6 +5531,7 @@ export interface UsageLedgerResponse {
   reasoningTokens: number;
   routedBindingCode: string;
   serviceTier: string;
+  source?: string;
   updatedAt: string;
   upstreamModelName: string;
   usageDate: string;
@@ -5676,6 +5784,7 @@ export interface UserSettingsResponseDoc {
 }
 
 export interface VisionCapabilities {
+  cameraQuickAnalysis: CameraQuickAnalysisCapability;
   enabled: boolean;
   maxPageBytes: number;
   maxPages: number;
@@ -9729,6 +9838,8 @@ export namespace Billing {
   export namespace UsageList {
     export type RequestParams = {};
     export type RequestQuery = {
+      /** 业务操作：quick_analysis/explanation/follow_up */
+      operation?: string;
       /** 页码（从 1 开始，默认 1） */
       page?: number;
       /** 每页数量（1-1000，默认 20） */
@@ -9737,6 +9848,8 @@ export namespace Billing {
       query?: string;
       /** 排序：newest/oldest/tokens_desc/cost_desc/latency_desc */
       sort?: string;
+      /** 业务来源：chat/vision/camera_search */
+      source?: string;
       /** 状态筛选：free/billable */
       status?: string;
     };
@@ -10099,6 +10212,22 @@ export namespace Conversations {
   }
 
   /**
+   * No description
+   * @tags chat
+   * @name CameraQuestionCreate
+   * @summary 打开本题 AI 精讲
+   * @request POST:/conversations/camera-question
+   * @secure
+   */
+  export namespace CameraQuestionCreate {
+    export type RequestParams = {};
+    export type RequestQuery = {};
+    export type RequestBody = CameraQuestionRequest;
+    export type RequestHeaders = {};
+    export type ResponseBody = CameraQuestionResponseDoc;
+  }
+
+  /**
    * @description 返回后台配置的新会话系统推荐模型；未配置时返回空候选
    * @tags chat
    * @name DefaultModelCandidateList
@@ -10243,6 +10372,25 @@ export namespace Conversations {
     export type RequestBody = SetConversationArchiveRequest;
     export type RequestHeaders = {};
     export type ResponseBody = ConversationUpdateResponseDoc;
+  }
+
+  /**
+   * No description
+   * @tags chat
+   * @name CameraQuestionList
+   * @summary 读取本题精讲模型和报价
+   * @request GET:/conversations/{id}/camera-question
+   * @secure
+   */
+  export namespace CameraQuestionList {
+    export type RequestParams = {
+      /** 正式会话 public_id */
+      id: string;
+    };
+    export type RequestQuery = {};
+    export type RequestBody = never;
+    export type RequestHeaders = {};
+    export type ResponseBody = CameraQuestionResponseDoc;
   }
 
   /**
@@ -12530,6 +12678,111 @@ export namespace Vision {
   /**
    * No description
    * @tags chat
+   * @name AutoExplanationsList
+   * @summary 按当前账号的候选绑定取回已有解析任务
+   * @request GET:/vision/auto-explanations
+   * @secure
+   */
+  export namespace AutoExplanationsList {
+    export type RequestParams = {};
+    export type RequestQuery = {
+      /** 候选与选区版本的稳定标识 */
+      bindingKey: string;
+      /** 指定的重试标识 */
+      operationId?: string;
+    };
+    export type RequestBody = never;
+    export type RequestHeaders = {};
+    export type ResponseBody = CameraQuickAnalysisResponseDoc;
+  }
+
+  /**
+   * No description
+   * @tags chat
+   * @name AutoExplanationsCreate
+   * @summary 发起或复用当前搜题候选的自动解析
+   * @request POST:/vision/auto-explanations
+   * @secure
+   */
+  export namespace AutoExplanationsCreate {
+    export type RequestParams = {};
+    export type RequestQuery = {};
+    export type RequestBody = {
+      /** JSON 对象，包含候选资料、绑定标识和图序 */
+      metadata: string;
+      /**
+       * 实拍裁片及其他按图序排列的 JPEG、PNG 或 WebP，可重复提交此字段
+       * @format binary
+       */
+      photos: File;
+    };
+    export type RequestHeaders = {};
+    export type ResponseBody = CameraQuickAnalysisResponseDoc;
+  }
+
+  /**
+   * No description
+   * @tags chat
+   * @name AutoExplanationsDetail
+   * @summary 读取自动解析任务及公开正文快照
+   * @request GET:/vision/auto-explanations/{taskID}
+   * @secure
+   */
+  export namespace AutoExplanationsDetail {
+    export type RequestParams = {
+      /** 自动解析任务标识 */
+      taskId: string;
+    };
+    export type RequestQuery = {};
+    export type RequestBody = never;
+    export type RequestHeaders = {};
+    export type ResponseBody = CameraQuickAnalysisResponseDoc;
+  }
+
+  /**
+   * @description snapshot 事件的数据为最新公开任务快照。after 是上次已处理的快照版本。
+   * @tags chat
+   * @name AutoExplanationsEventsList
+   * @summary 订阅自动解析的公开快照事件
+   * @request GET:/vision/auto-explanations/{taskID}/events
+   * @secure
+   */
+  export namespace AutoExplanationsEventsList {
+    export type RequestParams = {
+      /** 自动解析任务标识 */
+      taskId: string;
+    };
+    export type RequestQuery = {
+      /** 已处理的快照版本 */
+      after?: number;
+    };
+    export type RequestBody = never;
+    export type RequestHeaders = {};
+    export type ResponseBody = string;
+  }
+
+  /**
+   * No description
+   * @tags chat
+   * @name AutoExplanationsStopCreate
+   * @summary 停止自动解析运行
+   * @request POST:/vision/auto-explanations/{taskID}/stop
+   * @secure
+   */
+  export namespace AutoExplanationsStopCreate {
+    export type RequestParams = {
+      /** 自动解析任务标识 */
+      taskId: string;
+    };
+    export type RequestQuery = {};
+    export type RequestBody = never;
+    export type RequestHeaders = {};
+    export type ResponseBody = CameraQuickAnalysisResponseDoc;
+  }
+
+  /**
+   * No description
+   * @tags chat
    * @name CapabilitiesList
    * @summary 获取相机图像分析能力、临时分析图大小上限和移动端云盘题库开关
    * @request GET:/vision/capabilities
@@ -12541,6 +12794,84 @@ export namespace Vision {
     export type RequestBody = never;
     export type RequestHeaders = {};
     export type ResponseBody = VisionCapabilitiesResponseDoc;
+  }
+
+  /**
+   * No description
+   * @tags chat
+   * @name HistoryList
+   * @summary 分页读取自己的搜题历史
+   * @request GET:/vision/history
+   * @secure
+   */
+  export namespace HistoryList {
+    export type RequestParams = {};
+    export type RequestQuery = {
+      /** 上一页返回的 nextCursor */
+      before?: string;
+      /** 拍摄模式 */
+      mode?: "single" | "page";
+    };
+    export type RequestBody = never;
+    export type RequestHeaders = {};
+    export type ResponseBody = CameraHistoryListResponseDoc;
+  }
+
+  /**
+   * No description
+   * @tags chat
+   * @name HistoryDetail
+   * @summary 恢复已保存的题目与候选
+   * @request GET:/vision/history/{pageID}
+   * @secure
+   */
+  export namespace HistoryDetail {
+    export type RequestParams = {
+      /** 页面 ID */
+      pageId: string;
+    };
+    export type RequestQuery = {};
+    export type RequestBody = never;
+    export type RequestHeaders = {};
+    export type ResponseBody = CameraHistoryResponseDoc;
+  }
+
+  /**
+   * No description
+   * @tags chat
+   * @name HistoryUpdate
+   * @summary 保存搜题历史、选框及已查看的题库结果
+   * @request PUT:/vision/history/{pageID}
+   * @secure
+   */
+  export namespace HistoryUpdate {
+    export type RequestParams = {
+      /** 页面 ID */
+      pageId: string;
+    };
+    export type RequestQuery = {};
+    export type RequestBody = CameraHistoryWrite;
+    export type RequestHeaders = {};
+    export type ResponseBody = CameraHistoryResponseDoc;
+  }
+
+  /**
+   * No description
+   * @tags chat
+   * @name HistoryDelete
+   * @summary 删除一页搜题历史
+   * @request DELETE:/vision/history/{pageID}
+   * @secure
+   */
+  export namespace HistoryDelete {
+    export type RequestParams = {
+      /** 页面 ID */
+      pageId: string;
+    };
+    export type RequestQuery = {};
+    export type RequestBody = never;
+    export type RequestHeaders = {};
+    export type ResponseBody = ConversationErrorDoc;
   }
 
   /**
@@ -12571,3 +12902,7 @@ export namespace Vision {
     export type ResponseBody = VisionInspectResponseDoc;
   }
 }
+
+// Binary transport uses the host's types when its compiler libraries declare them.
+type Blob = typeof globalThis extends { Blob: { prototype: infer T } } ? T : unknown;
+type File = typeof globalThis extends { File: { prototype: infer T } } ? T : unknown;

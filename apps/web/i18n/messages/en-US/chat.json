@@ -209,6 +209,8 @@
       "prefilled": "Added to the message box; review it and send",
       "prefillSkipped": "The message box already has text, so the component's text was not added",
       "openInPanel": "Open in side panel",
+      "chartData": "View full data",
+      "chartCategory": "Category",
       "panelTitle": "Interactive block",
       "closePanel": "Close side panel",
       "widgetGenerating": "Drawing the illustration…",
@@ -426,7 +428,22 @@
       "sizeLimitExceeded": "This file exceeds the {limit} limit."
     }
   },
+  "cameraQuestion": {
+    "mode": "Tutoring mode",
+    "choose": "Choose a mode",
+    "standard": "General",
+    "advanced": "Reasoning",
+    "loading": "Loading tutoring modes and prices",
+    "loadFailed": "Could not load tutoring modes and prices.",
+    "unavailable": "No tutoring mode is currently available. You can still read existing replies.",
+    "retry": "Try again",
+    "free": "Free",
+    "callPrice": "{price} per call",
+    "tokenPrice": "Per million tokens · {input} input · {output} output"
+  },
   "submit": {
+    "selectCameraMode": "Choose a tutoring mode before sending.",
+    "cameraQuoteChanged": "The tutoring modes or prices changed. Choose a mode again before sending.",
     "attachmentOnlyContent": "Please refer to the attachments.",
     "noModel": "No model available",
     "selectModelFirst": "Select a model first.",

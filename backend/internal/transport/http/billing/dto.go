@@ -250,6 +250,9 @@ type PaymentWebhookOKResponse struct {
 type UsageLedgerResponse struct {
 	ID                  uint      `json:"id"`
 	UserID              uint      `json:"userID"`
+	Source              string    `json:"source,omitempty"`
+	Operation           string    `json:"operation,omitempty"`
+	FundingSource       string    `json:"fundingSource,omitempty"`
 	ConversationID      uint      `json:"conversationID"`
 	ProviderProtocol    string    `json:"providerProtocol"`
 	PlatformModelName   string    `json:"platformModelName"`
@@ -976,6 +979,9 @@ func toUsageLedgerResponse(u domainbilling.UsageLedger) UsageLedgerResponse {
 	return UsageLedgerResponse{
 		ID:                  u.ID,
 		UserID:              u.UserID,
+		Source:              u.Source,
+		Operation:           u.Operation,
+		FundingSource:       u.FundingSource,
 		ConversationID:      u.ConversationID,
 		ProviderProtocol:    u.ProviderProtocol,
 		PlatformModelName:   u.PlatformModelName,

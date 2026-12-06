@@ -2,6 +2,7 @@ package speech
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -20,6 +21,16 @@ import (
 
 func TestFishVoiceSelectionPlaybackAndReuse(t *testing.T) {
 	const voiceID = "0123456789abcdef0123456789abcdef"
+	pcm := make([]byte, 36_000*2)
+	for frame := 0; frame < len(pcm)/2; frame++ {
+		binary.LittleEndian.PutUint16(pcm[frame*2:], uint16(frame*997))
+	}
+	wantWAV := append(testWAV()[:44:44], pcm...)
+	chunkEnds := map[string][]int{
+		"测试":        {len(pcm)},
+		"拆分 PCM 样本": {1, 16, 33, 511, 1_024, len(pcm)},
+		"跨过读取缓冲区":   {32_767, 32_769, 65_537, len(pcm)},
+	}
 	var requests atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -28,13 +39,27 @@ func TestFishVoiceSelectionPlaybackAndReuse(t *testing.T) {
 		case "/v1/tts":
 			requests.Add(1)
 			var body struct {
-				Voice string `json:"reference_id"`
+				Text       string `json:"text"`
+				Voice      string `json:"reference_id"`
+				Format     string `json:"format"`
+				SampleRate int    `json:"sample_rate"`
 			}
-			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Voice != voiceID || r.Header.Get("model") != "s3-pro-free" {
-				t.Error("synthesis did not use the selected voice and free model")
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Voice != voiceID || r.Header.Get("model") != "s3-pro-free" || body.Format != "pcm" || body.SampleRate != 24_000 {
+				t.Error("synthesis did not request 24 kHz PCM with the selected voice and free model")
 			}
 			w.Header().Set("Content-Type", "audio/pcm")
-			w.Write([]byte{1, 2, 3, 4})
+			ends := chunkEnds[body.Text]
+			if len(ends) == 0 {
+				t.Errorf("unexpected synthesis text %q", body.Text)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			start := 0
+			for _, end := range ends {
+				_, _ = w.Write(pcm[start:end])
+				w.(http.Flusher).Flush()
+				start = end
+			}
 		default:
 			t.Errorf("unexpected upstream path %s", r.URL.Path)
 		}
@@ -52,24 +77,27 @@ func TestFishVoiceSelectionPlaybackAndReuse(t *testing.T) {
 	}, map[string]domain.Provider{"fish-audio": p}, testBilling{}, testBilling{}, store)
 	defer service.Close()
 	router := gin.New()
+	router.Use(middleware.Compress())
 	auth := router.Group(app.APIBasePath, func(c *gin.Context) { c.Set(middleware.ContextKeyUserID, uint(1)); c.Next() })
 	NewModule(NewHandler(service)).RegisterRoutes(auth, router.Group(app.APIBasePath))
-	call := func(method, path, payload string) *httptest.ResponseRecorder {
+	call := func(t *testing.T, method, path, payload, accept string) *httptest.ResponseRecorder {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(method, path, strings.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", accept)
+		req.Header.Set("Accept-Encoding", "gzip")
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body.String())
 		}
 		return rec
 	}
-	voices := call("GET", app.APIBasePath+"/speech/tts/voices?provider=fish-audio", "")
+	voices := call(t, "GET", app.APIBasePath+"/speech/tts/voices?provider=fish-audio", "", "")
 	if !strings.Contains(voices.Body.String(), voiceID) || requests.Load() != 0 {
 		t.Fatal("voice search must not synthesize audio")
 	}
-	capabilities := call("GET", app.APIBasePath+"/speech/capabilities", "")
+	capabilities := call(t, "GET", app.APIBasePath+"/speech/capabilities", "", "")
 	var config struct {
 		Data struct {
 			TTS []struct {
@@ -85,20 +113,46 @@ func TestFishVoiceSelectionPlaybackAndReuse(t *testing.T) {
 	play := func() TTSResult {
 		t.Helper()
 		raw, _ := json.Marshal(payload)
-		out := call("POST", app.APIBasePath+"/speech/tts", string(raw))
+		out := call(t, "POST", ttsPath, string(raw), "")
 		var envelope struct{ Data TTSResult }
 		if err := json.Unmarshal(out.Body.Bytes(), &envelope); err != nil {
 			t.Fatal(err)
 		}
 		return envelope.Data
 	}
-	first := play()
-	audio := call("GET", first.MediaURL, "")
-	if audio.Header().Get("Content-Type") != "audio/wav" || audio.Body.Len() != 48 || !bytes.Equal(audio.Body.Bytes()[44:], []byte{1, 2, 3, 4}) {
-		t.Fatal("incomplete playback")
+	checkWAV := func(t *testing.T, audio *httptest.ResponseRecorder) {
+		t.Helper()
+		if encoding := audio.Header().Get("Content-Encoding"); encoding != "" {
+			t.Fatalf("unexpected WAV content encoding %q", encoding)
+		}
+		if audio.Header().Get("Content-Type") != "audio/wav" || !bytes.Equal(audio.Body.Bytes(), wantWAV) {
+			t.Fatalf("wanted %d byte-for-byte WAV bytes, received %d bytes of %q", len(wantWAV), audio.Body.Len(), audio.Header().Get("Content-Type"))
+		}
 	}
+	first := play()
+	audio := call(t, "GET", first.MediaURL, "", "")
+	checkWAV(t, audio)
 	payload.RequestID = "reply-reopened"
 	if again := play(); !again.CacheHit || again.ID != first.ID || again.AudioBytes != int64(audio.Body.Len()) || requests.Load() != 1 {
 		t.Fatalf("replay submitted another synthesis: %+v", again)
+	}
+	for _, text := range []string{"拆分 PCM 样本", "跨过读取缓冲区"} {
+		t.Run(text, func(t *testing.T) {
+			payload.Text, payload.RequestID = text, text
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream := call(t, "POST", ttsPath, string(raw), "audio/wav")
+			checkWAV(t, stream)
+			id := stream.Header().Get(synthesisIDHeader)
+			if id == "" {
+				t.Fatal("missing synthesis ID on the negotiated WAV response")
+			}
+			checkWAV(t, call(t, "GET", ttsPath+"/"+id+"/audio", "", ""))
+		})
+	}
+	if count := requests.Load(); count != 3 {
+		t.Fatalf("got %d upstream syntheses, want one per chunking pattern", count)
 	}
 }

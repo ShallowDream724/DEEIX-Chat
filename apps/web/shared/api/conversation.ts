@@ -9,6 +9,7 @@ import type {
   ConversationRunStatusDTO,
   BatchSetConversationProjectRequest,
   BatchSetConversationProjectResult,
+  CameraQuestionChatDTO,
   ContextArtifactDTO,
   ConversationDefaultModelCandidateDTO,
   ConversationDTO,
@@ -284,7 +285,7 @@ function handleStreamEvent(event: ParsedStreamEvent, options: ConversationStream
   }
 
   if (event.type === "tool_turn_started") {
-    options.onToolTurnStarted?.();
+    options.onToolTurnStarted?.(event.textOffset);
     return null;
   }
 
@@ -612,6 +613,18 @@ export async function getConversation(
       accessToken,
       signal,
     },
+    true,
+  );
+}
+
+export async function getCameraQuestionConversation(
+  accessToken: string,
+  conversationPublicID: string,
+  signal?: AbortSignal,
+): Promise<CameraQuestionChatDTO> {
+  return authedRequest<CameraQuestionChatDTO>(
+    `/api/v1/conversations/${pathParam(conversationPublicID)}/camera-question`,
+    { accessToken, signal },
     true,
   );
 }
@@ -1244,7 +1257,7 @@ export type ConversationStreamOptions = {
   onMediaImageDelta?: (event: Extract<StreamMessageEvent, { type: "media_image_delta" }>) => void;
   onCompactDone?: (event: CompactDoneEvent) => void;
   onProcessUpdate?: (event: Extract<StreamMessageEvent, { type: "process_update" }>) => void;
-  onToolTurnStarted?: () => void;
+  onToolTurnStarted?: (textOffset?: number) => void;
   onUpstreamThinkDelta?: (event: Extract<StreamMessageEvent, { type: "upstream_think_delta" }>) => void;
   onUsage?: (event: Extract<StreamMessageEvent, { type: "usage" }>) => void;
   onInterrupted?: (event: Extract<StreamMessageEvent, { type: "error" }>) => void;

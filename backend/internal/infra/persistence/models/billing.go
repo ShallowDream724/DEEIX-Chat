@@ -134,9 +134,11 @@ func (BalanceTransaction) TableName() string {
 // UsageReservation 记录模型调用在结算前占用的余额与周期额度预算。
 type UsageReservation struct {
 	BaseModel
-	UserID              uint       `gorm:"not null;uniqueIndex:idx_billing_usage_reservations_user_ref,priority:1;index:idx_billing_usage_reservations_user_status;comment:用户ID"`
-	RefNo               string     `gorm:"size:128;not null;uniqueIndex:idx_billing_usage_reservations_user_ref,priority:2;comment:调用幂等编号"`
-	Mode                string     `gorm:"size:16;not null;index:idx_billing_usage_reservations_mode;comment:计费模式"`
+	UserID              uint   `gorm:"not null;uniqueIndex:idx_billing_usage_reservations_user_ref,priority:1;index:idx_billing_usage_reservations_user_status;comment:用户ID"`
+	RefNo               string `gorm:"size:128;not null;uniqueIndex:idx_billing_usage_reservations_user_ref,priority:2;comment:调用幂等编号"`
+	Mode                string `gorm:"size:16;not null;index:idx_billing_usage_reservations_mode;comment:计费模式"`
+	Source              string `gorm:"size:32;not null;default:''"`
+	BillingAt           *time.Time
 	BalanceNanousd      int64      `gorm:"not null;default:0;comment:预留余额预算(纳美元)"`
 	PeriodCreditNanousd int64      `gorm:"not null;default:0;comment:预留周期额度预算(纳美元)"`
 	PeriodLimitNanousd  int64      `gorm:"not null;default:0;comment:周期总额度快照(纳美元)"`
@@ -230,6 +232,9 @@ type UsageLedger struct {
 	BaseModel
 	UserID              uint      `gorm:"not null;index:idx_billing_usage_ledgers_user_id;index:idx_billing_usage_ledgers_user_date,priority:1;index:idx_billing_usage_ledgers_user_billing_at,priority:1;uniqueIndex:idx_billing_usage_ledgers_user_ref_no,priority:1;comment:用户ID"`
 	RefNo               string    `gorm:"size:128;not null;default:'';uniqueIndex:idx_billing_usage_ledgers_user_ref_no,priority:2,where:ref_no <> '';comment:运行级幂等编号(与计费授权编号一致)"`
+	Source              string    `gorm:"size:32;not null;default:''"`
+	Operation           string    `gorm:"size:32;not null;default:''"`
+	FundingSource       string    `gorm:"size:32;not null;default:''"`
 	ConversationID      uint      `gorm:"not null;index:idx_billing_usage_ledgers_conversation_id;comment:会话ID"`
 	ProviderProtocol    string    `gorm:"size:64;not null;default:'';index:idx_billing_usage_ledgers_provider_protocol;comment:协议适配器快照"`
 	UpstreamName        string    `gorm:"size:128;not null;default:'';comment:上游名称"`

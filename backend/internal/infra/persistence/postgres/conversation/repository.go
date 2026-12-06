@@ -2869,6 +2869,15 @@ func (r *Repo) DeleteFileObjectAndReleaseQuota(
 				return err
 			}
 		}
+		if options.RequireUnreferenced || options.ProtectCameraHistory {
+			var pages int64
+			if err := tx.Model(&models.CameraHistoryPage{}).Where("user_id = ? AND file_id = ?", userID, fileID).Count(&pages).Error; err != nil {
+				return err
+			}
+			if pages > 0 {
+				return repository.ErrConflict
+			}
+		}
 		if err := ensureFileObjectUnreferencedByUserAvatars(tx, fileID); err != nil {
 			return err
 		}
@@ -3866,7 +3875,12 @@ func toConversationDomain(item models.Conversation) domainconversation.Conversat
 	if labelsJSON == "" {
 		labelsJSON = "[]"
 	}
+	key := ""
+	if item.CameraQuestionKey != nil {
+		key = *item.CameraQuestionKey
+	}
 	return domainconversation.Conversation{
+		CameraQuestionKey: key, CameraMode: item.CameraMode, CameraLocale: item.CameraLocale, CameraQuote: item.CameraQuote,
 		ID:                    item.ID,
 		UserID:                item.UserID,
 		ProjectID:             item.ProjectID,
@@ -3925,7 +3939,12 @@ func toConversationModel(item *domainconversation.Conversation) models.Conversat
 	if labelsJSON == "" {
 		labelsJSON = "[]"
 	}
+	var questionKey *string
+	if item.CameraQuestionKey != "" {
+		questionKey = &item.CameraQuestionKey
+	}
 	return models.Conversation{
+		CameraQuestionKey: questionKey, CameraMode: item.CameraMode, CameraLocale: item.CameraLocale, CameraQuote: item.CameraQuote,
 		UserID:                item.UserID,
 		ProjectID:             item.ProjectID,
 		PublicID:              item.PublicID,

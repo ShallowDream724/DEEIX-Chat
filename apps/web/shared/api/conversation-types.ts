@@ -1,5 +1,7 @@
 import type {
   BatchSetConversationProjectResponse,
+  CameraQuestionChat,
+  CameraQuestionMode,
   ContextArtifactResponse,
   BatchSetConversationProjectRequest as ContractBatchSetConversationProjectRequest,
   CreateConversationProjectRequest as ContractCreateConversationProjectRequest,
@@ -44,6 +46,7 @@ import type {
   MessageTraceBlockResponse,
   MessageTraceEventResponse,
   ModelProbeDebugResponse,
+  PublicModelPricingResponse,
   PublicSharedConversationResponse,
   PublicSharedMessageResponse,
   RevokeConversationSharesResponse,
@@ -54,6 +57,9 @@ import type {
 import type { UserStorageQuotaDTO } from "@/shared/api/file-types";
 
 export type ConversationDTO = ConversationResponse;
+export type CameraQuestionChatDTO = Omit<CameraQuestionChat, "modes"> & {
+  modes: (CameraQuestionMode & { pricing?: PublicModelPricingResponse | null })[];
+};
 
 export type MessageDeleteDTO = MessageDeleteResponse;
 
@@ -293,7 +299,7 @@ export type TemporaryChatMessageRequest = Omit<ContractTemporaryChatMessageReque
 };
 
 export type StreamMessageEvent =
-  | { type: "tool_turn_started"; seq?: number }
+  | { type: "tool_turn_started"; seq?: number; textOffset?: number }
   | {
       type: "file_proc";
       seq?: number;

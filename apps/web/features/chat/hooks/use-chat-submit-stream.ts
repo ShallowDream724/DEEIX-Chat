@@ -7,6 +7,7 @@ import type * as React from "react";
 
 import { useChatMessageSubmit } from "@/features/chat/hooks/use-chat-message-submit";
 import { useChatStreamBuffer } from "@/features/chat/hooks/use-chat-stream-buffer";
+import type { ChatCameraBinding } from "@/features/chat/model/chat-camera-question";
 import type {
   ChatModelOption,
   PendingAttachment,
@@ -25,6 +26,8 @@ export function useChatSubmitStream({
   conversationID,
   conversationScopeKey,
   activeConversation,
+  cameraBinding,
+  onCameraQuoteRejected,
   selectedPlatformModelName,
   modelOptions,
   selectedToolIDs,
@@ -75,6 +78,8 @@ export function useChatSubmitStream({
   conversationID: string | null;
   conversationScopeKey: string;
   activeConversation: ConversationDTO | null;
+  cameraBinding?: ChatCameraBinding;
+  onCameraQuoteRejected?: (conversationID: string) => void;
   selectedPlatformModelName: string;
   modelOptions: ChatModelOption[];
   selectedToolIDs: number[];
@@ -130,6 +135,8 @@ export function useChatSubmitStream({
     conversationID,
     conversationScopeKey,
     activeConversation,
+    cameraBinding,
+    onCameraQuoteRejected,
     selectedPlatformModelName,
     modelOptions,
     selectedToolIDs,

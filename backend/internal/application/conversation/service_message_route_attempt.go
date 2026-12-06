@@ -33,6 +33,8 @@ type messageRoutePromptInput struct {
 	SkillPrompts         *skillPrompts
 	ToolRuntime          selectedToolRuntime
 	SkipImageAttachments bool
+	CameraQuestion       bool
+	CameraEvidence       map[string]string
 	Config               config.Config
 }
 
@@ -147,8 +149,15 @@ func (s *Service) buildMessageRoutePrompt(ctx context.Context, route *channel.Re
 	if !native.Policy.ImageUnsupported {
 		dynamicContext.Attachments = mergeCurrentRouteImages(dynamicContext.Attachments, files)
 		limits := native.Policy.InputLimits
+		refs := conversationImageRefs(imageMessages, files)
+		if input.CameraQuestion {
+			if limits.ImageCount <= 0 || limits.ImageCount > 8 {
+				limits.ImageCount = 8
+			}
+			refs = selectCameraHistoryImages(refs, dynamicContext.Attachments, limits.ImageCount)
+		}
 		if limits.ImageCount > 0 {
-			historicalCount := len(conversationImageRefs(imageMessages, files))
+			historicalCount := len(refs)
 			count := historicalCount + len(dynamicContext.Attachments)
 			if count > limits.ImageCount {
 				return PromptPlan{}, attachmentInputError(AttachmentInput{Current: historicalCount <= limits.ImageCount},
@@ -159,7 +168,7 @@ func (s *Service) buildMessageRoutePrompt(ctx context.Context, route *channel.Re
 		// after both historical and current images have been prepared.
 		readLimits := limits
 		readLimits.ImageCount, readLimits.ImageBytes = 0, 0
-		historyMessages, err = s.injectConversationImageContext(ctx, historyMessages, imageMessages, files, input.Config, readLimits)
+		historyMessages, err = s.injectConversationImageRefs(ctx, historyMessages, refs, files, input.Config, readLimits)
 		if err != nil {
 			return PromptPlan{}, err
 		}
@@ -170,7 +179,7 @@ func (s *Service) buildMessageRoutePrompt(ctx context.Context, route *channel.Re
 		// Count every occurrence in the actual request. History and this turn
 		// share one budget, including dynamically retrieved images.
 		imageMessages := append(cloneLLMMessages(historyMessages), llm.Message{Parts: dynamicContext.PreparedImages})
-		if err := validateConversationImageBudget(imageMessages, native.Policy.InputLimits); err != nil {
+		if err := validateConversationImageBudget(imageMessages, limits); err != nil {
 			historyFits := validateConversationImageBudget(historyMessages, limits) == nil
 			return PromptPlan{}, attachmentInputError(AttachmentInput{Current: historyFits}, err)
 		}
@@ -196,7 +205,7 @@ func (s *Service) buildMessageRoutePrompt(ctx context.Context, route *channel.Re
 		assembler.Add(ContextSlot{Kind: SlotPreference, Content: input.PreferencePrompt})
 	}
 	baseMessages, _ := assembler.Assemble(historyMessages)
-	return buildPromptPlan(ctx, promptPlanInput{
+	plan := buildPromptPlan(ctx, promptPlanInput{
 		BaseMessages:   baseMessages,
 		TurnDocuments:  documents,
 		DynamicContext: dynamicContext,
@@ -204,7 +213,11 @@ func (s *Service) buildMessageRoutePrompt(ctx context.Context, route *channel.Re
 		ToolRuntime:    input.ToolRuntime,
 		Config:         input.Config,
 		StoreProvider:  s.storeProvider,
-	}), nil
+	})
+	if len(input.CameraEvidence) > 0 {
+		annotateCameraEvidence(plan.Messages, input.CameraEvidence)
+	}
+	return plan, nil
 }
 
 func mergeCurrentRouteImages(dynamic, files []AttachmentInput) []AttachmentInput {

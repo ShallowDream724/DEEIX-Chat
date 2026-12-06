@@ -19,25 +19,33 @@ export function useSettingsBillingUsageLog(accessToken: string) {
   const [usagePageSize, setUsagePageSize] = React.useState(25);
   const [usageQuery, setUsageQuery] = React.useState("");
   const [usageStatus, setUsageStatus] = React.useState("");
+  const [usageSource, setUsageSource] = React.useState("");
+  const [usageOperation, setUsageOperation] = React.useState("");
   const [usageSort, setUsageSort] = React.useState("newest");
   const [usageLoading, setUsageLoading] = React.useState(true);
-
-  const loadUsageLogs = React.useCallback(async (page: number, pageSize: number, query: string, status: string, sort: string) => {
-    setUsageLoading(true);
-    try {
-      const usage = await listBillingUsage(accessToken, { page, pageSize, query, status, sort });
-      setUsageLedgers(usage.results ?? []);
-      setUsageTotal(usage.total ?? 0);
-    } catch (error) {
-      toast.error(t("toasts.usageLogLoadFailed"), { description: resolveErrorMessage(error, t("toasts.retryLater")) });
-    } finally {
-      setUsageLoading(false);
-    }
-  }, [accessToken, resolveErrorMessage, t]);
+  const [refreshVersion, setRefreshVersion] = React.useState(0);
 
   React.useEffect(() => {
-    void loadUsageLogs(usagePage, usagePageSize, usageQuery, usageStatus, usageSort);
-  }, [loadUsageLogs, usagePage, usagePageSize, usageQuery, usageStatus, usageSort]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    setUsageLoading(true);
+    void listBillingUsage(accessToken, {
+      page: usagePage, pageSize: usagePageSize, query: usageQuery, status: usageStatus, sort: usageSort,
+      source: usageSource, operation: usageOperation, signal,
+    }).then((usage) => {
+      if (signal.aborted) return;
+      setUsageLedgers(usage.results ?? []);
+      setUsageTotal(usage.total ?? 0);
+    }).catch((error) => {
+      if (signal.aborted) return;
+      setUsageLedgers([]);
+      setUsageTotal(0);
+      toast.error(t("toasts.usageLogLoadFailed"), { description: resolveErrorMessage(error, t("toasts.retryLater")) });
+    }).finally(() => {
+      if (!signal.aborted) setUsageLoading(false);
+    });
+    return () => controller.abort();
+  }, [accessToken, resolveErrorMessage, t, refreshVersion, usageOperation, usagePage, usagePageSize, usageQuery, usageSort, usageSource, usageStatus]);
 
   const changeQuery = React.useCallback((value: string) => {
     setUsageQuery(value);
@@ -45,6 +53,16 @@ export function useSettingsBillingUsageLog(accessToken: string) {
   }, []);
   const changeStatus = React.useCallback((value: string) => {
     setUsageStatus(value);
+    setUsagePage(1);
+  }, []);
+  const changeSource = React.useCallback((value: string) => {
+    if (value === usageSource) return;
+    setUsageSource(value);
+    setUsageOperation("");
+    setUsagePage(1);
+  }, [usageSource]);
+  const changeOperation = React.useCallback((value: string) => {
+    setUsageOperation(value);
     setUsagePage(1);
   }, []);
   const changeSort = React.useCallback((value: string) => {
@@ -55,9 +73,7 @@ export function useSettingsBillingUsageLog(accessToken: string) {
     setUsagePageSize(nextPageSize);
     setUsagePage(1);
   }, []);
-  const refresh = React.useCallback(() => {
-    void loadUsageLogs(usagePage, usagePageSize, usageQuery, usageStatus, usageSort);
-  }, [loadUsageLogs, usagePage, usagePageSize, usageQuery, usageStatus, usageSort]);
+  const refresh = React.useCallback(() => setRefreshVersion((value) => value + 1), []);
 
   return {
     items: usageLedgers,
@@ -67,10 +83,14 @@ export function useSettingsBillingUsageLog(accessToken: string) {
     pageSize: usagePageSize,
     query: usageQuery,
     status: usageStatus,
+    source: usageSource,
+    operation: usageOperation,
     sort: usageSort,
     setPage: setUsagePage,
     changeQuery,
     changeStatus,
+    changeSource,
+    changeOperation,
     changeSort,
     changePageSize,
     refresh,

@@ -540,6 +540,9 @@ func consumeOpenAIGenerateStream(
 					return err
 				}
 			}
+			if normalizeEndpoint(endpoint) == portllm.EndpointChatCompletions && result.TerminalReason == "stop" {
+				result.ResponseCompleted = true
+			}
 			return errStreamDone
 		}
 

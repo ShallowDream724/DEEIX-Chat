@@ -129,6 +129,8 @@ func (h *Handler) parseSendMessageInput(c *gin.Context) (appconversation.SendMes
 		ContentType:             req.ContentType,
 		Content:                 req.Content,
 		PlatformModelName:       req.Model,
+		CameraMode:              req.CameraMode,
+		CameraQuote:             req.CameraQuote,
 		Options:                 req.Options,
 		Controls:                req.Controls,
 		AllowRawOptions:         requestAllowsRawOptions(c),
@@ -146,6 +148,11 @@ func (h *Handler) parseSendMessageInput(c *gin.Context) (appconversation.SendMes
 		BranchReason:            req.BranchReason,
 	}
 
+	if err := h.service.PrepareCameraMessage(c.Request.Context(), conversation, &input); err != nil {
+		handleSendMessageError(c, err)
+		return appconversation.SendMessageInput{}, nil, nil, err
+	}
+	req.Model = input.PlatformModelName
 	return input, conversation, &req, nil
 }
 
@@ -372,8 +379,12 @@ func (h *Handler) StreamMessage(c *gin.Context) {
 		return true, writeStreamEvent(payload)
 	}
 
+	visibleTextLength := 0
 	// 将中间事件（含 moderation_*）通过 NDJSON 推送给客户端。
 	input.OnEvent = func(eventType string, payload map[string]any) error {
+		if eventType == "tool_turn_started" {
+			payload = map[string]any{"textOffset": visibleTextLength}
+		}
 		owned, flushErr := flushStreamEvent(normalizeStreamEventPayload(eventType, payload))
 		if !owned {
 			return appconversation.ErrMessageGenerationInterrupted
@@ -383,6 +394,7 @@ func (h *Handler) StreamMessage(c *gin.Context) {
 
 	defer h.service.FinishMessageGeneration(generationCtx, input.ClientRunID)
 	result, err := h.service.StreamMessage(generationCtx, input, func(delta string) error {
+		visibleTextLength += streamTextLength(delta)
 		owned, flushErr := flushStreamEvent(map[string]any{
 			"type":  "delta",
 			"delta": delta,
@@ -425,6 +437,19 @@ func (h *Handler) StreamMessage(c *gin.Context) {
 		"data": toSendMessageResponse(result, middleware.MustRequestID(c)),
 	})
 	h.recordStreamSendMessageAuditAsync(c, conversation, req, result, "stream_message")
+}
+
+// The offset is measured in UTF-16 code units so clients can slice retained
+// cumulative text snapshots at exactly the original tool turn boundary.
+func streamTextLength(text string) int {
+	length := 0
+	for _, r := range text {
+		length++
+		if r > 0xFFFF {
+			length++
+		}
+	}
+	return length
 }
 
 // CancelMessageGeneration godoc

@@ -471,6 +471,8 @@ func NewAppWithOptions(opts Options) (*App, error) {
 		Logger:                   log,
 	})
 	conversationService.SetBillingService(billingService)
+	settingsService.SetCameraQuickValidator(conversationService.ValidateCameraQuickModel)
+	settingsService.SetCameraModeValidator(conversationService.ValidateCameraExplanationMode)
 	conversationService.SetAuditWriter(auditService)
 	conversationService.SetObjectStoreProvider(objectStoreProvider)
 	conversationService.SetAttachmentDeliveryService(attachmentDeliveryService)
@@ -553,6 +555,7 @@ func NewAppWithOptions(opts Options) (*App, error) {
 	knowledgeBaseModule := knowledgebasehttp.NewModule(knowledgeBaseHandler)
 
 	backgroundCtx, backgroundCancel := context.WithCancel(context.Background())
+	conversationService.StartCameraQuickAccountingRecovery(backgroundCtx)
 	defer func() {
 		if !keepTracing {
 			backgroundCancel()

@@ -15,6 +15,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import { ConversationShareDialog, sharePatchFromDTO, useSidebarConversationField } from "@/entities/conversation";
 import { ChatArea, ChatAreaLoadError, ChatAreaSkeleton } from "@/features/chat/components/sections/chat-area";
 import { MessageEditAttachmentProvider } from "@/features/chat/context/message-edit-attachment-context";
@@ -23,6 +24,7 @@ import { ChatFilePreview } from "@/features/chat/components/sections/chat-file-p
 import { ChatUIBlockPanel } from "@/features/chat/components/sections/chat-ui-block-panel";
 import { ChatEmptyState } from "@/features/chat/components/sections/chat-empty";
 import { ChatInput } from "@/features/chat/components/sections/chat-input";
+import { ChatCameraModePicker } from "@/features/chat/components/sections/chat-camera-mode-picker";
 import { ChatScreenshotPreviewDialog } from "@/features/chat/components/sections/chat-screenshot-preview-dialog";
 import { TemporaryChatModeControl } from "@/features/chat/components/sections/chat-temporary-mode-control";
 import { useChatSession } from "@/features/chat/context/chat-session-context";
@@ -31,6 +33,7 @@ import { useChatArtifactResize } from "@/features/chat/hooks/use-chat-artifact-r
 import { useChatArtifacts } from "@/features/chat/hooks/use-chat-artifacts";
 import { useChatAttachments } from "@/features/chat/hooks/use-chat-attachments";
 import { useChatComposerSelection } from "@/features/chat/hooks/use-chat-composer-selection";
+import { useChatCameraQuestion } from "@/features/chat/hooks/use-chat-camera-question";
 import { useChatConversationActions } from "@/features/chat/hooks/use-chat-conversation-actions";
 import { useChatFileDrag } from "@/features/chat/hooks/use-chat-file-drag";
 import { useChatMCPTools } from "@/features/chat/hooks/use-chat-mcp-tools";
@@ -169,7 +172,9 @@ export function AppChatArea() {
     }
     return items.find((item) => item.publicID === conversationID) ?? null;
   }, [conversationID, items]);
-  const currentConversation = useChatLoadedConversation(conversationID, activeConversation);
+  const { conversation: currentConversation, loading: conversationMetadataLoading } = useChatLoadedConversation(conversationID, activeConversation);
+  const cameraConversationID = currentConversation?.cameraMode ? currentConversation.publicID : undefined;
+  const cameraQuestion = useChatCameraQuestion(cameraConversationID);
   const handleRecoveredGenerationCompleted = React.useCallback((token: string, publicID: string, result: SendMessageResult) => {
     if ((result.assistantMessage.status || "success") !== "success" && result.metadataRefreshHint?.trim() !== "pending") return;
     const previous = currentConversation?.publicID === publicID ? currentConversation : null;
@@ -262,7 +267,7 @@ export function AppChatArea() {
     billingEnabled,
     modelOptionPolicy,
     mcpMaxSelectedTools,
-    selectedPlatformModelName,
+    selectedPlatformModelName: conversationPlatformModelName,
     setSelectedPlatformModelName,
   } = useChatModelOptions({
     conversationPublicID: conversationID,
@@ -271,6 +276,7 @@ export function AppChatArea() {
     newConversationDefaultsPending,
     resetToken: newConversationRevision,
   });
+  const selectedPlatformModelName = cameraConversationID ? cameraQuestion.state.active?.model ?? "" : conversationPlatformModelName;
   const {
     conversationKey,
     draft,
@@ -300,6 +306,11 @@ export function AppChatArea() {
   const refreshModelCatalogForComposer = React.useCallback(async () => {
     await refreshModelCatalog();
   }, [refreshModelCatalog]);
+  const invalidateCameraQuote = React.useCallback((id: string) => {
+    if (cameraConversationID !== id) return;
+    cameraQuestion.invalidate(id);
+    void refreshModelCatalog();
+  }, [cameraConversationID, cameraQuestion.invalidate, refreshModelCatalog]);
   const {
     options,
     setModelOptions,
@@ -321,10 +332,11 @@ export function AppChatArea() {
   // control selections, which the server resolves into the administrator's parameter patches.
   const requestOptions = React.useMemo(
     () => {
+      if (cameraConversationID) return EMPTY_CONVERSATION_OPTIONS;
       const effective = withControlSelections(modelOptionPolicyDisabled ? EMPTY_CONVERSATION_OPTIONS : options, requestControls);
       return localToolsDisabled ? withoutLocalToolOptions(effective) : effective;
     },
-    [localToolsDisabled, modelOptionPolicyDisabled, options, requestControls],
+    [cameraConversationID, localToolsDisabled, modelOptionPolicyDisabled, options, requestControls],
   );
   const {
     selectedToolIDs,
@@ -507,6 +519,8 @@ export function AppChatArea() {
     resetToken: newConversationRevision,
     messages,
     activeConversation: currentConversation,
+    cameraBinding: cameraQuestion.state.active,
+    onCameraQuoteRejected: invalidateCameraQuote,
     selectedPlatformModelName,
     modelOptions,
     selectedToolIDs: localToolsDisabled ? EMPTY_LIST : selectedToolIDs,
@@ -912,7 +926,19 @@ export function AppChatArea() {
   const composerLoading =
     !temporaryMode &&
     Boolean(conversationID) &&
-    (loading || messageDataConversationID !== conversationID);
+    (loading || conversationMetadataLoading || messageDataConversationID !== conversationID);
+  const cameraState = cameraQuestion.state;
+  const cameraNotice = cameraConversationID && !cameraState.active ? (
+    <div className="flex items-center gap-2 px-3 pt-2 text-xs text-muted-foreground">
+      <span role="status">{t(cameraState.status === "loading" ? "cameraQuestion.loading"
+        : cameraState.status === "error" ? "cameraQuestion.loadFailed"
+          : cameraState.modes.length === 0 ? "cameraQuestion.unavailable"
+            : cameraState.requote ? "submit.cameraQuoteChanged" : "submit.selectCameraMode")}</span>
+      {cameraState.status === "error" && <Button size="sm" variant="ghost" className="h-6 px-2" onClick={cameraQuestion.retry}>
+        {t("cameraQuestion.retry")}
+      </Button>}
+    </div>
+  ) : undefined;
   const chatInputProps = {
     draft,
     loading: composerLoading,
@@ -934,6 +960,13 @@ export function AppChatArea() {
     billingDisplayUsdToCnyRate,
     billingEnabled,
     selectedPlatformModelName,
+    modelSelector: cameraConversationID ? (
+      <ChatCameraModePicker modes={cameraState.modes} active={cameraState.active} models={modelOptions}
+        billingDisplay={billingEnabled ? { currency: billingDisplayCurrency, usdToCnyRate: billingDisplayUsdToCnyRate } : undefined}
+        onSelect={cameraQuestion.select} />
+    ) : undefined,
+    submissionBlocked: Boolean(cameraConversationID && !cameraState.active),
+    submissionNotice: cameraNotice,
     availableTools: localToolsDisabled ? EMPTY_LIST : temporaryMode ? temporaryAvailableTools : availableTools,
     selectedToolIDs: localToolsDisabled ? EMPTY_LIST : temporaryMode ? temporarySelectedToolIDs : selectedToolIDs,
     selectedSkills,
@@ -1067,7 +1100,7 @@ export function AppChatArea() {
                   onEditUserMessage={temporaryMode ? temporaryRuntime.onEditUserMessage : onEditUserMessage}
                   onForkMessage={temporaryMode ? undefined : onForkMessage}
                   onDeleteMessage={temporaryMode ? undefined : onDeleteMessage}
-                  modelOptions={modelOptions}
+                  modelOptions={cameraConversationID ? EMPTY_LIST : modelOptions}
                   selectedPlatformModelName={selectedPlatformModelName}
                   onModelChange={setSelectedPlatformModelName}
                   onModelCatalogRefresh={refreshModelCatalogForComposer}

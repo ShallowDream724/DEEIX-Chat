@@ -99,6 +99,7 @@ function UIBlockOpenable({ blockKey, children }: { blockKey: string; children: R
       <div className="mt-1 flex justify-end">
         <button
           type="button"
+          data-ui-block-open={blockKey}
           onClick={() => open(blockKey)}
           className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-[opacity,color,background-color] hover:bg-accent hover:text-accent-foreground focus-visible:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/ui-block:opacity-100"
         >

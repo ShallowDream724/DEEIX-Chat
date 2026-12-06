@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { useTranslations } from "next-intl";
 import {
   Area,
   Bar,
@@ -38,6 +39,8 @@ import type { UIBlockDefinition, UIBlockRenderProps } from "./block";
 import { joinTextBlocks, textTable, textTitle, textValue } from "./block-text";
 import { s } from "./schema";
 import { UIBlockFrame } from "./ui-block-frame";
+import { useChartVisibility } from "./chart-presentation";
+import { axisLabelFormatter, useChartViewport } from "./chart-layout";
 
 // Grouped digits keep long axis labels readable (1200000 → 1,200,000).
 const NUMBER_FORMAT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -61,16 +64,40 @@ export type ChartProps = {
   percent?: boolean;
 };
 
-const PALETTE = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"];
+const PALETTE = ["var(--plot-1)", "var(--plot-2)", "var(--plot-3)", "var(--plot-4)", "var(--plot-5)"];
 const CARTESIAN_MARGIN = { top: 8, right: 8, left: 0, bottom: 0 };
 const PERCENT_FORMAT = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 0 });
+const COMPACT_FORMAT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const TOOLTIP_NUMBER = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 16 });
+
+const ChartInteraction = React.createContext<{
+  coarse: boolean;
+  readout: HTMLDivElement | null;
+  numberFormatter?: (value: number, key: unknown) => string;
+}>({ coarse: false, readout: null });
+
+function BlockTooltip({ nameKey, cursor }: { nameKey?: string; cursor?: React.ComponentProps<typeof ChartTooltip>["cursor"] }) {
+  const { coarse, readout, numberFormatter } = React.useContext(ChartInteraction);
+  return <ChartTooltip trigger={coarse ? "click" : "hover"} portal={coarse ? readout : undefined} cursor={cursor}
+    content={<ChartTooltipContent nameKey={nameKey} numberFormatter={numberFormatter} className={coarse ? "mt-2 min-w-0 break-words shadow-none" : undefined} />} />;
+}
 
 function seriesKey(index: number): string {
   return `s${index}`;
 }
 
 function Chart({ id, props }: UIBlockRenderProps<ChartProps>) {
-  const [hidden, setHidden] = React.useState<ReadonlySet<string>>(() => new Set());
+  const t = useTranslations("chat.markdown.uiBlock");
+  const { ref, width, coarse, scale } = useChartViewport();
+  const [showData, setShowData] = React.useState(false);
+  const [readout, setReadout] = React.useState<HTMLDivElement | null>(null);
+  const interaction = React.useMemo(() => ({
+    coarse, readout, numberFormatter: (value: number, key: unknown) => {
+      const series = typeof key === "string" && /^s\d+$/.test(key) ? props.series[Number(key.slice(1))] : undefined;
+      const unit = series?.axis === "right" || key === "x" ? "" : props.unit ?? "";
+      return TOOLTIP_NUMBER.format(value) + unit;
+    },
+  }), [coarse, readout, props.series, props.unit]);
   const config = React.useMemo<ChartConfig>(
     () => Object.fromEntries(props.series.map((series, index) => [seriesKey(index), { label: series.name, color: PALETTE[index % PALETTE.length] }])),
     [props.series],
@@ -84,17 +111,7 @@ function Chart({ id, props }: UIBlockRenderProps<ChartProps>) {
         : props.series.map((series, index) => ({ id: seriesKey(index), label: series.name, color: PALETTE[index % PALETTE.length] })),
     [perPoint, props.series, props.x],
   );
-  const toggle = React.useCallback((key: string) => {
-    setHidden((current) => {
-      const next = new Set(current);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
-      }
-      return next;
-    });
-  }, []);
+  const { hidden, toggle } = useChartVisibility(id);
 
   const rows = React.useMemo(() => {
     const length = Math.max(props.x?.length ?? 0, ...props.series.map((series) => series.data.length));
@@ -115,24 +132,35 @@ function Chart({ id, props }: UIBlockRenderProps<ChartProps>) {
     [props.unit],
   );
   const percentStack = Boolean(props.stacked && props.percent);
-  const formatAxis = percentStack ? (value: number) => PERCENT_FORMAT.format(value) : formatValue;
+  const cramped = width < 560;
+  const fontSize = Math.max(10, Math.round(11 * scale));
+  const categoryBudget = Math.max(45, Math.min(180, Math.floor(width * 0.32)));
+  const tick = React.useMemo(() => axisLabelFormatter(categoryBudget - 9, fontSize), [categoryBudget, fontSize]);
+  const formatAxis = percentStack ? PERCENT_FORMAT.format : (value: number) =>
+    cramped && Math.abs(value) >= 1000 ? COMPACT_FORMAT.format(value) + (props.unit ?? "") : formatValue(value);
+  const scrollCategories = cramped && ["line", "bar", "area"].includes(props.type) && rows.length > 5;
+  const plotWidth = scrollCategories ? Math.min(3600, rows.length * Math.round(52 * scale) + 90) : undefined;
+  const horizontal = props.type === "horizontal-bar";
+  const height = horizontal ? Math.min(1800, Math.max(256, rows.length * Math.max(28, fontSize * 2.3) + 48)) : undefined;
 
   return (
-    <div className="px-4 pb-4 pt-5">
+    <div className="px-4 pb-4 pt-5" data-message-chart="">
       {props.title ? <h3 className="mb-3 text-lg font-semibold leading-7">{props.title}</h3> : null}
-      <ChartContainer id={id} config={config} className="aspect-auto h-64 w-full">
+      <ChartInteraction.Provider value={interaction}>
+      <div ref={ref} className="w-full min-w-0 overflow-x-auto overscroll-x-contain" data-chart-viewport="">
+      <ChartContainer id={id} config={config} className="aspect-auto h-64 w-full" style={{ minWidth: plotWidth, height }}>
         {props.type === "pie" ? (
           <PieChartBody rows={rows} series={props.series} hidden={hidden} />
         ) : props.type === "funnel" ? (
-          <FunnelChartBody rows={rows} series={props.series} hidden={hidden} formatValue={formatValue} />
+          <FunnelChartBody rows={rows} series={props.series} hidden={hidden} formatValue={formatValue} tick={tick} />
         ) : props.type === "radial" ? (
           <RadialChartBody rows={rows} series={props.series} hidden={hidden} formatValue={formatValue} />
         ) : props.type === "radar" ? (
-          <RadarChart data={rows} outerRadius="75%">
+          <RadarChart data={rows} outerRadius={cramped ? "58%" : "75%"}>
             <PolarGrid />
-            <PolarAngleAxis dataKey="x" fontSize={11} />
+            <PolarAngleAxis dataKey="x" fontSize={fontSize} tickFormatter={tick} />
             <PolarRadiusAxis fontSize={10} tickFormatter={formatValue} />
-            <ChartTooltip content={<ChartTooltipContent />} />
+            <BlockTooltip />
             {props.series.map((_, index) =>
               hidden.has(seriesKey(index)) ? null : (
                 <Radar key={seriesKey(index)} dataKey={seriesKey(index)} stroke={`var(--color-${seriesKey(index)})`} fill={`var(--color-${seriesKey(index)})`} fillOpacity={0.18} isAnimationActive={false} />
@@ -144,7 +172,7 @@ function Chart({ id, props }: UIBlockRenderProps<ChartProps>) {
             <CartesianGrid strokeDasharray="3 3" />
             <XAxis dataKey="x" type="number" tickLine={false} axisLine={false} fontSize={11} tickMargin={6} domain={["auto", "auto"]} />
             <YAxis dataKey="y" type="number" tickLine={false} axisLine={false} fontSize={11} width="auto" tickMargin={6} tickFormatter={formatValue} domain={["auto", "auto"]} />
-            <ChartTooltip content={<ChartTooltipContent />} cursor={{ strokeDasharray: "3 3" }} />
+            <BlockTooltip cursor={{ strokeDasharray: "3 3" }} />
             {props.series.map((series, index) =>
               hidden.has(seriesKey(index)) ? null : (
                 <Scatter
@@ -159,14 +187,32 @@ function Chart({ id, props }: UIBlockRenderProps<ChartProps>) {
             )}
           </ScatterChart>
         ) : (
-          <CartesianBody type={props.type} rows={rows} series={props.series} hidden={hidden} stacked={Boolean(props.stacked)} percent={percentStack} formatAxis={formatAxis} />
+          <CartesianBody type={props.type} rows={rows} series={props.series} hidden={hidden} stacked={Boolean(props.stacked)} percent={percentStack} formatAxis={formatAxis} tick={tick} categoryBudget={categoryBudget} fontSize={fontSize} />
         )}
       </ChartContainer>
+      </div>
+      </ChartInteraction.Provider>
+      {coarse ? <div ref={setReadout} data-chart-readout="" aria-live="polite" /> : null}
       {legend.length > 1 ? (
         <div className="mt-2">
           <ChartInteractiveLegend items={legend} hiddenSeries={hidden} onToggle={toggle} />
         </div>
       ) : null}
+      <details className="mt-2 text-xs text-muted-foreground" onToggle={(event) => setShowData(event.currentTarget.open)}>
+        <summary className="w-fit cursor-pointer py-1.5">{t("chartData")}</summary>
+        {showData ? <div className="max-h-96 overflow-auto rounded-md border border-border">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead className="sticky top-0 bg-card text-foreground"><tr>
+              <th className="px-2 py-1.5" scope="col">{t("chartCategory")}</th>
+              {props.series.map((series, index) => <th className="min-w-24 px-2 py-1.5" scope="col" key={seriesKey(index)}>{series.name}</th>)}
+            </tr></thead>
+            <tbody>{rows.map((row, index) => <tr key={index} className="border-t border-border">
+              <th scope="row" className="min-w-28 px-2 py-1.5 font-normal text-foreground">{row.x}</th>
+              {props.series.map((series, i) => <td key={seriesKey(i)} className="whitespace-nowrap px-2 py-1.5 tabular-nums">{series.data[index] == null ? "—" : String(series.data[index]) + (series.axis === "right" ? "" : props.unit ?? "")}</td>)}
+            </tr>)}</tbody>
+          </table>
+        </div> : null}
+      </details>
     </div>
   );
 }
@@ -187,14 +233,18 @@ function CartesianBody({
   stacked,
   percent,
   formatAxis,
-}: BodyProps & { type: ChartType; stacked: boolean; percent: boolean; formatAxis: (value: number) => string }) {
+  tick, categoryBudget, fontSize,
+}: BodyProps & {
+  type: ChartType; stacked: boolean; percent: boolean; formatAxis: (value: number) => string;
+  tick: (value: unknown) => string; categoryBudget: number; fontSize: number;
+}) {
   const horizontal = type === "horizontal-bar";
   const baseType: SeriesType = type === "line" || type === "area" ? type : "bar";
   const hasRightAxis = series.some((entry) => entry.axis === "right");
   const categoryAxis = horizontal ? (
-    <YAxis dataKey="x" type="category" tickLine={false} axisLine={false} fontSize={11} width="auto" tickMargin={6} interval={0} />
+    <YAxis dataKey="x" type="category" tickLine={false} axisLine={false} fontSize={fontSize} width={categoryBudget} tickFormatter={tick} tickMargin={6} interval={0} />
   ) : (
-    <XAxis dataKey="x" tickLine={false} axisLine={false} fontSize={11} tickMargin={6} interval="preserveStartEnd" minTickGap={16} />
+    <XAxis dataKey="x" tickLine={false} axisLine={false} fontSize={fontSize} tickFormatter={tick} tickMargin={6} interval="preserveStartEnd" minTickGap={16} />
   );
   const valueAxis = horizontal ? (
     <XAxis type="number" tickLine={false} axisLine={false} fontSize={11} tickMargin={6} tickFormatter={formatAxis} />
@@ -207,7 +257,7 @@ function CartesianBody({
       {categoryAxis}
       {valueAxis}
       {hasRightAxis && !horizontal ? <YAxis yAxisId="right" orientation="right" tickLine={false} axisLine={false} fontSize={11} width="auto" tickMargin={6} tickFormatter={NUMBER_FORMAT.format} /> : null}
-      <ChartTooltip content={<ChartTooltipContent />} />
+      <BlockTooltip />
       {series.map((entry, index) => {
         const key = seriesKey(index);
         if (hidden.has(key)) {
@@ -243,7 +293,7 @@ function PieChartBody({ rows, series, hidden }: BodyProps) {
   const slices = firstSeriesSlices(rows, series, hidden);
   return (
     <PieChart>
-      <ChartTooltip content={<ChartTooltipContent nameKey="name" />} />
+      <BlockTooltip nameKey="name" />
       <Pie data={slices} dataKey="value" nameKey="name" innerRadius="45%" outerRadius="80%" isAnimationActive={false}>
         {slices.map((slice) => (
           <Cell key={slice.key} fill={slice.fill} />
@@ -253,13 +303,13 @@ function PieChartBody({ rows, series, hidden }: BodyProps) {
   );
 }
 
-function FunnelChartBody({ rows, series, hidden, formatValue }: BodyProps & { formatValue: (value: number) => string }) {
+function FunnelChartBody({ rows, series, hidden, formatValue, tick }: BodyProps & { formatValue: (value: number) => string; tick: (value: unknown) => string }) {
   const slices = firstSeriesSlices(rows, series, hidden);
   return (
     <FunnelChart>
-      <ChartTooltip content={<ChartTooltipContent nameKey="name" />} />
+      <BlockTooltip nameKey="name" />
       <Funnel data={slices} dataKey="value" nameKey="name" isAnimationActive={false}>
-        <LabelList dataKey="name" position="right" fill="var(--foreground)" fontSize={11} stroke="none" />
+        <LabelList dataKey="name" position="right" fill="var(--foreground)" fontSize={11} stroke="none" formatter={tick} />
         <LabelList dataKey="value" position="left" fill="var(--muted-foreground)" fontSize={11} stroke="none" formatter={(value) => (typeof value === "number" ? formatValue(value) : String(value ?? ""))} />
         {slices.map((slice) => (
           <Cell key={slice.key} fill={slice.fill} />
@@ -277,7 +327,7 @@ function RadialChartBody({ rows, series, hidden, formatValue }: BodyProps & { fo
   return (
     <RadialBarChart data={slices} innerRadius="30%" outerRadius="100%" startAngle={90} endAngle={-270}>
       <PolarAngleAxis type="number" domain={[0, max]} tick={false} />
-      <ChartTooltip content={<ChartTooltipContent nameKey="name" />} />
+      <BlockTooltip nameKey="name" />
       <RadialBar dataKey="value" background={{ fill: "var(--muted)" }} cornerRadius={4} isAnimationActive={false}>
         <LabelList dataKey="value" position="insideStart" fill="var(--background)" fontSize={10} formatter={(value) => (typeof value === "number" ? formatValue(value) : String(value ?? ""))} />
       </RadialBar>

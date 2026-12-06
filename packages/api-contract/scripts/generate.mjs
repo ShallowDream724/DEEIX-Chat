@@ -388,7 +388,13 @@ try {
     "// Run `pnpm api:generate` from the workspace root to regenerate.",
     "",
   ].join("\n");
-  writeFileSync(generatedFile, `${banner}${generated}`);
+  const binaryTypes = [
+    "// Binary transport uses the host's types when its compiler libraries declare them.",
+    "type Blob = typeof globalThis extends { Blob: { prototype: infer T } } ? T : unknown;",
+    "type File = typeof globalThis extends { File: { prototype: infer T } } ? T : unknown;",
+    "",
+  ].join("\n");
+  writeFileSync(generatedFile, `${banner}${generated}\n${binaryTypes}`);
 
   if (checkOnly) {
     assertGeneratedFilesMatch([

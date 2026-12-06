@@ -221,6 +221,7 @@ type basicServiceUsageInput struct {
 	ConversationID    uint
 	ServiceCode       string
 	ServiceName       string
+	Operation         string
 	PlatformModelName string
 	RoutedBindingCode string
 	ProviderProtocol  string
@@ -294,6 +295,12 @@ func (s *Service) recordBasicServiceUsage(ctx context.Context, input basicServic
 		RawUsageJSON:       input.Usage.RawUsageJSON,
 		ImageUsage:         input.Usage.ImageUsage,
 		ImageToolUsage:     input.Usage.ImageToolUsage,
+	}
+	if input.ServiceCode == visionServiceCode {
+		pricingInput.Source, pricingInput.Operation = domainbilling.UsageSourceVision, input.Operation
+		if pricingInput.Operation == "" {
+			pricingInput.Operation = "inspect"
+		}
 	}
 	var ledger *domainbilling.UsageLedger
 	err := retryUsageBillingOperation(billingCtx, func() error {

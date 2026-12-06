@@ -1,5 +1,6 @@
 "use client";
 
+import { CAMERA_SEARCH_USAGE_SOURCE, cameraUsageOperations, describeUsageAttribution, usageSources } from "@deeix/core/billing/usage-attribution";
 import * as React from "react";
 import { useTranslations } from "next-intl";
 
@@ -353,7 +354,7 @@ function buildServiceBillingTooltipLines(item: BillingUsageLedgerDTO, labels: Bi
   const cacheReadRate = readSnapshotNumber(snapshot, "cache_read_nanousd_per_m_tokens");
   const cacheWriteRate = readSnapshotNumber(snapshot, "cache_write_nanousd_per_m_tokens");
   const billedOutputTokens = item.outputTokens + item.reasoningTokens;
-  const totalBilledNanousd = mainBilledNanousd + currentServiceBilledNanousd;
+  const totalBilledNanousd = item.source === CAMERA_SEARCH_USAGE_SOURCE ? item.billedNanousd : mainBilledNanousd + currentServiceBilledNanousd;
   // Free models can still incur charges from service items like MCP; only show as free when the whole bill is 0, consistent with chat messages.
   const freeOfCharge = item.isFreeModel && totalBilledNanousd <= 0;
   const totalLine = formatBillingTotalLine(labels.total, freeOfCharge ? `${formatTooltipUsageCost(0, billingDisplay)} (${labels.freeModelNoBilling})` : formatTooltipUsageCost(nanousdToUSD(totalBilledNanousd), billingDisplay));
@@ -523,14 +524,19 @@ function BaseBillingSummary({ items, billingDisplay }: { items: BillingServiceIt
 
 function ServiceBillingSummary({ item, billingDisplay }: { item: BillingUsageLedgerDTO; billingDisplay: BillingDisplayOptions }) {
   const labels = useBillingTooltipLabels();
+  const t = useTranslations("settings.subscriptionPage.usageLog");
   const snapshot = parsePricingSnapshot(item.pricingSnapshotJSON);
   const currentServiceItems = readServiceItems(snapshot);
-  const totalNanousd = readMeteredBillingSnapshot(snapshot) ? item.billedNanousd : readMainBilledNanousd(snapshot) + readServiceItemsBilledNanousd(currentServiceItems);
+  const { cameraSearch, balanceOnly } = describeUsageAttribution(item);
+  const totalNanousd = cameraSearch || readMeteredBillingSnapshot(snapshot) ? item.billedNanousd : readMainBilledNanousd(snapshot) + readServiceItemsBilledNanousd(currentServiceItems);
   const total = item.isFreeModel && totalNanousd <= 0 ? 0 : totalNanousd;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span className="inline-flex cursor-default items-center font-medium tabular-nums text-foreground">{formatUsageCost(nanousdToUSD(total), billingDisplay)}</span>
+        <span className="inline-flex cursor-default flex-col items-start font-medium tabular-nums text-foreground">
+          {formatUsageCost(nanousdToUSD(total), billingDisplay)}
+          {balanceOnly ? <span className="text-[11px] font-normal text-muted-foreground">{t("balanceOnly")}</span> : null}
+        </span>
       </TooltipTrigger>
       <TooltipContent>
         <TooltipLines lines={buildServiceBillingTooltipLines(item, labels, billingDisplay)} />
@@ -540,9 +546,15 @@ function ServiceBillingSummary({ item, billingDisplay }: { item: BillingUsageLed
 }
 
 function UsageLogServiceName({ item, labels }: { item: BillingUsageLedgerDTO; labels: MeteredBillingLabels }) {
+  const t = useTranslations("settings.subscriptionPage.usageLog");
   const metered = readMeteredBillingSnapshot(parsePricingSnapshot(item.pricingSnapshotJSON));
   const label = item.platformModelName || !metered ? modelDisplayLabel(item) : meteredServiceDisplayName(metered, labels);
-  return <div className="truncate" title={label}>{label}</div>;
+  const { cameraSearch, cameraOperation } = describeUsageAttribution(item);
+  const attribution = cameraSearch ? [t("sources.camera_search"), cameraOperation && t(`operations.${cameraOperation}`)].filter(Boolean).join(" · ") : "";
+  return <>
+    <div className="truncate" title={label}>{label}</div>
+    {attribution ? <div className="truncate text-[11px] font-normal text-muted-foreground" title={attribution}>{attribution}</div> : null}
+  </>;
 }
 
 export function SubscriptionUsageLog({
@@ -553,10 +565,14 @@ export function SubscriptionUsageLog({
   pageSize,
   query,
   status,
+  source,
+  operation,
   sort,
   billingDisplay,
   onQueryChange,
   onStatusChange,
+  onSourceChange,
+  onOperationChange,
   onSortChange,
   onRefresh,
   onPageChange,
@@ -569,10 +585,14 @@ export function SubscriptionUsageLog({
   pageSize: number;
   query: string;
   status: string;
+  source: string;
+  operation: string;
   sort: string;
   billingDisplay: BillingDisplayOptions;
   onQueryChange: (value: string) => void;
   onStatusChange: (value: string) => void;
+  onSourceChange: (value: string) => void;
+  onOperationChange: (value: string) => void;
   onSortChange: (value: string) => void;
   onRefresh: () => void;
   onPageChange: (page: number) => void;
@@ -625,6 +645,20 @@ export function SubscriptionUsageLog({
             onValueChange: onStatusChange,
             options: statusOptions,
           },
+          {
+            key: "source",
+            label: t("source"),
+            value: source,
+            onValueChange: onSourceChange,
+            options: [{ value: "", label: t("sources.all") }, ...usageSources.map((value) => ({ value, label: t(`sources.${value}`) }))],
+          },
+          ...(source === CAMERA_SEARCH_USAGE_SOURCE ? [{
+            key: "operation",
+            label: t("operation"),
+            value: operation,
+            onValueChange: onOperationChange,
+            options: [{ value: "", label: t("operations.all") }, ...cameraUsageOperations.map((value) => ({ value, label: t(`operations.${value}`) }))],
+          }] : []),
         ]}
         sort={{
           value: sort,
@@ -673,7 +707,8 @@ export function SubscriptionUsageLog({
                     <UsageLogServiceName item={row.item} labels={billingLabels.metered} />
                   </TableCell>
                   <TableCell className="text-xs">
-                    {readMeteredBillingSnapshot(parsePricingSnapshot(row.item.pricingSnapshotJSON)) ? "—" : <BaseBillingSummary items={row.baseServiceItems} billingDisplay={billingDisplay} />}
+                    {row.item.source === CAMERA_SEARCH_USAGE_SOURCE || readMeteredBillingSnapshot(parsePricingSnapshot(row.item.pricingSnapshotJSON))
+                      ? "—" : <BaseBillingSummary items={row.baseServiceItems} billingDisplay={billingDisplay} />}
                   </TableCell>
                   <TableCell className="text-xs">
                     <ServiceBillingSummary item={row.item} billingDisplay={billingDisplay} />

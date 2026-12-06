@@ -138,7 +138,9 @@ type Message struct {
 
 // GenerateInput 定义上游推理请求入参。
 type GenerateInput struct {
-	UserID uint
+	// MaxServerToolCalls caps a single Responses request's provider-hosted tools.
+	MaxServerToolCalls int
+	UserID             uint
 	// NativeFiles enables the explicitly resolved provider Files capability.
 	NativeFiles            bool
 	RequestID              string
@@ -308,6 +310,12 @@ type ProcessItemReference struct {
 
 // GenerateOutput 定义上游推理结果。
 type GenerateOutput struct {
+	// A terminal event and its ordered, public Responses text are distinct from
+	// EOF and the generic text aggregation used by ordinary chat.
+	ResponseCompleted bool
+	ResponseRefused   bool
+	TerminalReason    string
+	FinalAnswer       string
 	ProviderStateJSON string `json:"-"`
 	// ContentNormalized means the adapter has already separated wire markers and
 	// reasoning from literal answer text. Generic think-tag extraction must not run again.
@@ -370,6 +378,7 @@ type ReasoningDelta struct {
 
 // GenerateStreamEvent 定义上游流式增量片段。
 type GenerateStreamEvent struct {
+	FinalAnswer       bool
 	ContentNormalized bool
 	Delta             string
 	// ToolPreamble removes the preceding text from the current answer when a

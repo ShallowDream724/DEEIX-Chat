@@ -144,6 +144,36 @@ func TestImageSourceReuseIsPrivateAndRecoversResponseLoss(t *testing.T) {
 	}
 }
 
+func TestCameraHistoryUsesSeparateMasterAndEnforcesItsImageLimit(t *testing.T) {
+	ctx := context.Background()
+	repo := newUploadTestRepo()
+	service := newUploadTestService(repo, newUploadTestStore())
+	input := imageSourceInput(t)
+	input.Purpose = cameraHistoryPurpose
+	input.ImagePolicyVersion = CameraHistoryImagePolicyVersion(service.snapshot())
+	master, err := service.UploadFile(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := ImageSourceFingerprint{SourceSHA256: input.SourceSHA256, SourceSizeBytes: input.SourceSizeBytes, ImagePolicyVersion: input.ImagePolicyVersion}
+	chat := history
+	chat.ImagePolicyVersion = ImagePolicyVersion(service.snapshot().ImageMaxDimension)
+	hits, err := service.LookupImageSources(ctx, 1, []ImageSourceFingerprint{history, chat})
+	if err != nil || len(hits) != 1 || hits[history].FileID != master.File.FileID {
+		t.Fatalf("mixed profile source lookup: %v, %v", hits, err)
+	}
+	var big bytes.Buffer
+	if err := png.Encode(&big, image.NewNRGBA(image.Rect(0, 0, CameraHistoryImageDimension(service.snapshot())+1, 5))); err != nil {
+		t.Fatal(err)
+	}
+	before := repo.quota.UsedBytes
+	_, err = service.UploadFile(ctx, UploadFileInput{UserID: 1, Purpose: cameraHistoryPurpose, FileName: "page.png", MimeType: "image/png",
+		DeclaredSize: int64(big.Len()), Reader: bytes.NewReader(big.Bytes())})
+	if err == nil || repo.quota.UsedBytes != before {
+		t.Fatalf("oversized history image consumed quota: %v, %d", err, repo.quota.UsedBytes)
+	}
+}
+
 func TestImageSourceMissingObjectDoesNotHit(t *testing.T) {
 	repo := newUploadTestRepo()
 	store := newUploadTestStore()

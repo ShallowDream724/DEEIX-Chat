@@ -57,7 +57,7 @@ func (p *streamedToolPreambles) alreadyStaged(order []llm.ProcessItemReference, 
 // receive this text as deltas. The trace publishes it only after the reply
 // succeeds and clears the output moderation barrier.
 func (r *messageTraceRecorder) stageToolPreamble(markdown string) {
-	if !r.enabled() || strings.TrimSpace(markdown) == "" {
+	if !r.enabled() || r.cameraPublicOnly || strings.TrimSpace(markdown) == "" {
 		return
 	}
 	r.completeTools()

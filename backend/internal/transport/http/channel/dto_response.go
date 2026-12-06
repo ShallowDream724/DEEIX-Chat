@@ -4,11 +4,11 @@ import (
 	"strings"
 	"time"
 
-	appbilling "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/billing"
 	appchannel "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/channel"
 	apppersonalprovider "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/personalprovider"
 	domainchannel "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/channel"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/security"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/transport/http/modelpricing"
 )
 
 // UpstreamResponse 上游响应 DTO。
@@ -665,20 +665,20 @@ type CircuitResetResponse struct {
 
 // PublicModelResponse 面向前端的可用模型展示 DTO。
 type PublicModelResponse struct {
-	PlatformModelName string                      `json:"platformModelName"`
-	Vendor            string                      `json:"vendor"`
-	VendorName        string                      `json:"vendorName"`
-	VendorIcon        string                      `json:"vendorIcon"`
-	DisplayGroupID    *uint                       `json:"displayGroupID" extensions:"x-nullable,!x-omitempty"`
-	DisplayGroupName  string                      `json:"displayGroupName"`
-	DisplayGroupIcon  string                      `json:"displayGroupIcon"`
-	KindsJSON         string                      `json:"kindsJSON"`
-	Icon              string                      `json:"icon"`
-	ProtocolsJSON     string                      `json:"protocolsJSON"`
-	CapabilitiesJSON  string                      `json:"capabilitiesJSON"`
-	Description       string                      `json:"description"`
-	SortOrder         int                         `json:"sortOrder"`
-	Pricing           *PublicModelPricingResponse `json:"pricing" extensions:"x-nullable,!x-omitempty"`
+	PlatformModelName string                                   `json:"platformModelName"`
+	Vendor            string                                   `json:"vendor"`
+	VendorName        string                                   `json:"vendorName"`
+	VendorIcon        string                                   `json:"vendorIcon"`
+	DisplayGroupID    *uint                                    `json:"displayGroupID" extensions:"x-nullable,!x-omitempty"`
+	DisplayGroupName  string                                   `json:"displayGroupName"`
+	DisplayGroupIcon  string                                   `json:"displayGroupIcon"`
+	KindsJSON         string                                   `json:"kindsJSON"`
+	Icon              string                                   `json:"icon"`
+	ProtocolsJSON     string                                   `json:"protocolsJSON"`
+	CapabilitiesJSON  string                                   `json:"capabilitiesJSON"`
+	Description       string                                   `json:"description"`
+	SortOrder         int                                      `json:"sortOrder"`
+	Pricing           *modelpricing.PublicModelPricingResponse `json:"pricing" extensions:"x-nullable,!x-omitempty"`
 	// Reasoning 是后端归一化的推理强度能力（显式声明或由旧版参数控件推断）；无能力时为 null。
 	Reasoning *PublicModelReasoningResponse `json:"reasoning" extensions:"x-nullable,!x-omitempty"`
 	// Controls 是用户端可操作的模型控件（管理员隐藏的控件不下发），顺序即展示顺序。
@@ -777,45 +777,6 @@ type PublicModelReasoningResponse struct {
 	Source string `json:"source" enums:"explicit,inferred,catalog"`
 	// Locked 为 true 时档位被管理员锁定为 default，客户端传入的档位不生效。
 	Locked bool `json:"locked"`
-}
-
-// PublicModelPricingResponse 面向前端的模型价格 DTO。
-type PublicModelPricingResponse struct {
-	Currency                string                           `json:"currency"`
-	IsFree                  bool                             `json:"isFree"`
-	Mode                    string                           `json:"mode"`
-	InputUSDPerMTokens      float64                          `json:"inputUSDPerMTokens"`
-	CacheReadUSDPerMTokens  float64                          `json:"cacheReadUSDPerMTokens"`
-	CacheWriteUSDPerMTokens float64                          `json:"cacheWriteUSDPerMTokens"`
-	CacheWrite5mMultiplier  float64                          `json:"cacheWrite5mMultiplier"`
-	CacheWrite1hMultiplier  float64                          `json:"cacheWrite1hMultiplier"`
-	OutputUSDPerMTokens     float64                          `json:"outputUSDPerMTokens"`
-	CallUSDPerCall          float64                          `json:"callUSDPerCall"`
-	DurationUSDPerSecond    float64                          `json:"durationUSDPerSecond"`
-	ImagePricingJSON        string                           `json:"imagePricingJSON"`
-	Tiers                   []PublicModelPricingTierResponse `json:"tiers"`
-	// 时段倍率按服务器本地时区定义；客户端用 scheduleUTCOffsetMinutes 判断当前命中的时段。
-	SchedulePeriods          []PublicSchedulePeriodResponse `json:"schedulePeriods"`
-	ScheduleUTCOffsetMinutes int                            `json:"scheduleUTCOffsetMinutes"`
-}
-
-// PublicSchedulePeriodResponse 面向前端的时段倍率 DTO。
-type PublicSchedulePeriodResponse struct {
-	Name        string `json:"name"`
-	Weekdays    []int  `json:"weekdays"`
-	Start       string `json:"start"`
-	End         string `json:"end"`
-	RatePercent int    `json:"ratePercent"`
-}
-
-// PublicModelPricingTierResponse 面向前端的模型阶梯价格 DTO。
-type PublicModelPricingTierResponse struct {
-	FromTokens              int64   `json:"fromTokens"`
-	UpToTokens              *int64  `json:"upToTokens" extensions:"x-nullable,!x-omitempty"`
-	InputUSDPerMTokens      float64 `json:"inputUSDPerMTokens"`
-	CacheReadUSDPerMTokens  float64 `json:"cacheReadUSDPerMTokens"`
-	CacheWriteUSDPerMTokens float64 `json:"cacheWriteUSDPerMTokens"`
-	OutputUSDPerMTokens     float64 `json:"outputUSDPerMTokens"`
 }
 
 // ModelCatalogStatusResponse 是 models.dev 模型目录状态 DTO。
@@ -1105,7 +1066,7 @@ func publicModelResponseFromCapability(v appchannel.ModelView, reasoning appchan
 		CapabilitiesJSON:      v.CapabilitiesJSON,
 		Description:           v.Description,
 		SortOrder:             v.SortOrder,
-		Pricing:               toPublicModelPricingResponse(v.Pricing),
+		Pricing:               modelpricing.ToPublicModelPricingResponse(v.Pricing),
 		Reasoning:             toPublicModelReasoningResponse(reasoning.View),
 		Controls:              toPublicModelControlResponses(reasoning.Controls),
 		InputModalities:       append([]string{}, reasoning.InputModalities.Values...),
@@ -1155,51 +1116,6 @@ func toPublicModelReasoningResponse(v *appchannel.ModelReasoningView) *PublicMod
 		ControlPath: controlPath,
 		Source:      v.Source,
 		Locked:      v.Locked,
-	}
-}
-
-func toPublicModelPricingResponse(v *appbilling.PublicModelPricing) *PublicModelPricingResponse {
-	if v == nil {
-		return nil
-	}
-	tiers := make([]PublicModelPricingTierResponse, 0, len(v.Tiers))
-	for _, tier := range v.Tiers {
-		tiers = append(tiers, PublicModelPricingTierResponse{
-			FromTokens:              tier.FromTokens,
-			UpToTokens:              tier.UpToTokens,
-			InputUSDPerMTokens:      tier.InputUSDPerMTokens,
-			CacheReadUSDPerMTokens:  tier.CacheReadUSDPerMTokens,
-			CacheWriteUSDPerMTokens: tier.CacheWriteUSDPerMTokens,
-			OutputUSDPerMTokens:     tier.OutputUSDPerMTokens,
-		})
-	}
-	periods := make([]PublicSchedulePeriodResponse, 0, len(v.SchedulePeriods))
-	for _, period := range v.SchedulePeriods {
-		periods = append(periods, PublicSchedulePeriodResponse{
-			Name:        period.Name,
-			Weekdays:    period.Weekdays,
-			Start:       period.Start,
-			End:         period.End,
-			RatePercent: period.RatePercent,
-		})
-	}
-	return &PublicModelPricingResponse{
-		Currency:                v.Currency,
-		IsFree:                  v.IsFree,
-		Mode:                    v.Mode,
-		InputUSDPerMTokens:      v.InputUSDPerMTokens,
-		CacheReadUSDPerMTokens:  v.CacheReadUSDPerMTokens,
-		CacheWriteUSDPerMTokens: v.CacheWriteUSDPerMTokens,
-		CacheWrite5mMultiplier:  v.CacheWrite5mMultiplier,
-		CacheWrite1hMultiplier:  v.CacheWrite1hMultiplier,
-		OutputUSDPerMTokens:     v.OutputUSDPerMTokens,
-		CallUSDPerCall:          v.CallUSDPerCall,
-		DurationUSDPerSecond:    v.DurationUSDPerSecond,
-		ImagePricingJSON:        v.ImagePricingJSON,
-		Tiers:                   tiers,
-
-		SchedulePeriods:          periods,
-		ScheduleUTCOffsetMinutes: v.ScheduleUTCOffsetMinutes,
 	}
 }
 

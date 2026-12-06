@@ -442,7 +442,15 @@ func (s *Service) buildSendMessageUsageLedger(ctx context.Context, input SendMes
 	if latencyMS <= 0 {
 		latencyMS = result.AssistantMessage.LatencyMS
 	}
+	source, operation := "", ""
+	if c := input.Conversation; c != nil && c.CameraQuestionKey != "" {
+		source, operation = "camera_search", "follow_up"
+		if input.ClientRunID == cameraInitialRunID(c) {
+			operation = "explanation"
+		}
+	}
 	return s.billingSvc.BuildUsageLedger(ctx, appbilling.UsagePricingInput{
+		Source: source, Operation: operation,
 		Authorization:       authorization,
 		UserID:              input.UserID,
 		ConversationID:      input.ConversationID,

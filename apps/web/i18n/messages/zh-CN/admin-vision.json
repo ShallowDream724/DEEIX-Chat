@@ -24,17 +24,64 @@
     "questionBank": {
       "label": "移动云盘题库",
       "description": "允许移动端用户拍题时在移动云盘题库中搜索答案。"
+    },
+    "quickAnalysis": {
+      "label": "自动快速解析",
+      "description": "仅有答案时自动生成解析，模型可按需搜索网页，按实际用量扣余额。用户可在设置中关闭。"
+    },
+    "quickAnalysisBudget": {
+      "label": "自动快速解析日预算",
+      "description": "按账号和 UTC 自然日计算。留空或填 0 表示不设额外日上限。",
+      "placeholder": "不设额外上限",
+      "invalid": "请输入有效的非负美元金额，最多 9 位小数。"
     }
   },
   "model": {
-    "label": "平台模型",
-    "description": "选择支持图片输入和文字输出的聊天模型。请求使用模型绑定的上游。",
+    "label": "共享视觉模型",
+    "description": "拍照建议、拍题定位和自动快速解析使用此模型。请选择支持图片输入和文字输出的聊天模型。",
     "unset": "请选择模型",
-    "required": "请先选择平台模型，再启用图像理解。",
+    "required": "请先为已启用的图像理解或自动快速解析选择共享视觉模型。",
     "unavailable": "当前模型不可用或已不支持图像理解。",
     "noModels": "请配置支持图片输入的聊天模型，并绑定可用上游。",
     "manageModels": "管理模型",
     "manageUpstreams": "管理上游"
+  },
+  "camera": {
+    "explanation": "AI 精讲",
+    "modes": {
+      "standard": { "name": "通识", "description": "用于常见题目的讲解和追问。" },
+      "advanced": { "name": "推理", "description": "用于需要多步推导或细致分析的题目。" }
+    },
+    "modelUnavailable": "当前无法读取可用模型及参数。",
+    "quickModelRejected": "共享视觉模型需要有支持网页搜索且已定价的可用渠道，才能启用自动快速解析。",
+    "nativeSearchManaged": "系统根据当前渠道提供网页搜索。",
+    "modelParameters": "模型参数",
+    "modeParameters": "{mode}模型参数与工具",
+    "defaultMode": "默认模式",
+    "defaultModeDescription": "用户还未选择过模式时，新建精讲会话使用此模式。",
+    "inherit": "沿用模型默认值",
+    "inheritValue": "沿用模型默认值（{value}）",
+    "rangeMin": "最小 {value}",
+    "rangeMax": "最大 {value}",
+    "rangeStep": "步长 {value}",
+    "invalidNumber": "请输入符合该参数范围和步长的数值。",
+    "history": "历史图片",
+    "historyEdge": "照片最大边长",
+    "historyDescription": "长边超过上限的照片会等比例缩小后存入历史。",
+    "defaultHistoryEdge": "默认 2560",
+    "invalidHistoryEdge": "请输入 1024–4096 px 的整数，或留空使用默认值。",
+    "mcp": {
+      "title": "MCP 工具",
+      "description": "为此模式限制可选工具。至少保留一种网页搜索方式。",
+      "inherit": "沿用会话选择",
+      "disabled": "不使用 MCP 工具",
+      "allowlist": "指定可选工具",
+      "empty": "暂无可选的 MCP 工具。",
+      "unavailable": "暂时无法读取 MCP 工具。",
+      "search": "网页搜索工具",
+      "searchDescription": "指定一个已审核的备选网页搜索工具。",
+      "searchDefault": "使用模型网页搜索"
+    }
   },
   "loadFailed": "无法加载图像理解设置。",
   "saveFailed": "无法保存图像理解设置。",

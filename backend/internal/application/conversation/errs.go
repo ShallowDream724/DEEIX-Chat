@@ -12,6 +12,10 @@ import (
 // apperr.NewMasked 的第三个参数保留原有内部文本，供日志与错误链使用。
 // 仓储层哨兵暂时保留原始身份；transport 必须在边界显式映射为稳定的 apperr 契约。
 var (
+	ErrCameraQuestionPhotoRequired = apperr.New("camera.explanation_photo_required", "请从搜题结果页发送原题照片后继续精讲。")
+	ErrInvalidCameraHistory        = apperr.New("camera.history.invalid", "invalid question history")
+	ErrCameraHistoryMissing        = apperr.New("camera.history.not_found", "question history not found")
+	ErrCameraHistoryConflict       = apperr.New("camera.history.conflict", "question history changed on another device")
 	// ErrConversationNotFound 会话不存在或无权限。
 	ErrConversationNotFound = apperr.New("conversation.not_found", "conversation not found")
 	// ErrConversationEventNotFound 对话事件日志不存在。
@@ -27,6 +31,7 @@ var (
 	// ErrInvalidConversationTitle 会话标题不合法。
 	ErrInvalidConversationTitle  = apperr.New("conversation.invalid_title", "invalid conversation title")
 	ErrConversationTitleConflict = apperr.New("conversation.title_conflict", "conversation title changed while editing")
+	ErrCameraModeUnavailable     = apperr.New("camera.explanation_mode_unavailable", "精讲档位、模型或联网搜索已不可用，请重新选择。")
 	// ErrInvalidConversationLabels 会话标签不合法。
 	ErrInvalidConversationLabels = apperr.New("request.invalid_conversation_labels", "invalid conversation labels")
 	// ErrConversationProjectNotFound 会话项目不存在或无权限。
@@ -62,8 +67,11 @@ var (
 	ErrUnsupportedImageAnimation = apperr.New("file.animation_unsupported", "Animated images are not supported. Upload a static image.")
 	// ErrVisionDisabled 相机分析功能或所选模式未启用。
 	ErrVisionDisabled = apperr.New("vision.disabled", "camera analysis is unavailable")
+	ErrVisionBusy     = apperr.New("vision.busy", "camera analysis is busy")
 	// ErrVisionInvalidInput 相机分析请求不合法。
-	ErrVisionInvalidInput = apperr.New("vision.invalid_input", "invalid camera analysis request")
+	ErrVisionInvalidInput         = apperr.New("vision.invalid_input", "invalid camera analysis request")
+	ErrCameraQuickNotFound        = apperr.New("vision.task_not_found", "camera analysis task not found")
+	ErrCameraQuickBindingConflict = apperr.New("vision.binding_conflict", "camera analysis binding has different content")
 	// ErrVisionInvalidResult 模型返回的相机分析结果无法读取。
 	ErrVisionInvalidResult = apperr.New("vision.invalid_result", "the model returned an unreadable camera analysis")
 	// ErrFileTooLargeForFullContext 文件过大，无法全文注入。

@@ -33,7 +33,7 @@ export async function getBillingOverview(accessToken: string): Promise<BillingOv
 
 export async function listBillingUsage(
   accessToken: string,
-  options: { page?: number; pageSize?: number; query?: string; status?: string; sort?: string } = {},
+  options: { page?: number; pageSize?: number; query?: string; status?: string; sort?: string; source?: string; operation?: string; signal?: AbortSignal } = {},
 ): Promise<PagePayload<BillingUsageLedgerDTO>> {
   const page = options.page && options.page > 0 ? options.page : 1;
   const pageSize = options.pageSize && options.pageSize > 0 ? options.pageSize : 10;
@@ -44,9 +44,11 @@ export async function listBillingUsage(
   if (options.query?.trim()) params.set("query", options.query.trim());
   if (options.status?.trim()) params.set("status", options.status.trim());
   if (options.sort?.trim()) params.set("sort", options.sort.trim());
+  if (options.source) params.set("source", options.source);
+  if (options.operation) params.set("operation", options.operation);
   return authedRequest<PagePayload<BillingUsageLedgerDTO>>(
     `/api/v1/billing/usage?${params.toString()}`,
-    { accessToken },
+    { accessToken, signal: options.signal },
     true,
   );
 }

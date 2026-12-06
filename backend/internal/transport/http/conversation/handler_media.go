@@ -138,6 +138,10 @@ func (h *Handler) streamMediaVideo(c *gin.Context, taskType appconversation.Medi
 		response.InternalError(c, err)
 		return
 	}
+	if conversation.CameraQuestionKey != "" {
+		handleSendMessageError(c, appconversation.ErrCameraModeUnavailable)
+		return
+	}
 	var req mediaVideoTransportRequest
 	if taskType == appconversation.MediaVideoTaskExtension {
 		var payload MediaVideoExtensionRequest
@@ -231,6 +235,10 @@ func (h *Handler) streamMediaImage(c *gin.Context, taskType appconversation.Medi
 			return
 		}
 		response.InternalError(c, err)
+		return
+	}
+	if conversation.CameraQuestionKey != "" {
+		handleSendMessageError(c, appconversation.ErrCameraModeUnavailable)
 		return
 	}
 	var req MediaImageRequest

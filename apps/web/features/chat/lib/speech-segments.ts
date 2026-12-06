@@ -5,7 +5,8 @@ import { isSpeechSourceHeading, normalizeSpeechContent } from "./speech-text";
 export type SpeechSegmentLimits = { maxWeightedCharacters?: number; maxTextBytes?: number };
 const maxReplyWeight = 100_000;
 const maxReplyBytes = 256 * 1024;
-const preambleWeight = 80;
+// After the opening sentence, give the synthesizer several sentences of context.
+const liveBatchWeight = 160;
 const han = /\p{Script=Han}/u;
 const graphemes = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : undefined;
 const words = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "word" }) : undefined;
@@ -25,14 +26,14 @@ function cap(value: number | undefined, fallback: number) {
   return value && Number.isFinite(value) && value >= 1 ? Math.min(Math.floor(value), fallback) : fallback;
 }
 
-export function splitNormalizedSpeech(text: string, limits: SpeechSegmentLimits = {}, first = true) {
+export function splitNormalizedSpeech(text: string, limits: SpeechSegmentLimits = {}) {
   const total = size(text);
   if (total.weight > maxReplyWeight || total.bytes > maxReplyBytes) throw new Error("tooLong");
   const maxWeight = cap(limits.maxWeightedCharacters, 1800);
   const maxBytes = cap(limits.maxTextBytes, 65536);
+  if (total.weight <= maxWeight && total.bytes <= maxBytes) return text.trim() ? [text] : [];
   const nearWeight = Math.max(1, Math.floor(maxWeight * 2 / 3));
   const nearBytes = Math.max(1, Math.floor(maxBytes * 2 / 3));
-  const firstWeight = first && !/[。！？.!?，、；：,;:]/u.test(text.slice(0, maxWeight)) ? Math.min(160, maxWeight) : maxWeight;
   const parts: string[] = [];
   const wordEnds = new Set(words ? Array.from(words.segment(text), ({ index, segment }) => index + segment.length) : []);
   const numberTokens = Array.from(text.matchAll(/[vV]?\p{N}+(?:[.,]\p{N}+)+/gu), ({ index, 0: token }) => ({ start: index, end: index + token.length }));
@@ -47,12 +48,11 @@ export function splitNormalizedSpeech(text: string, limits: SpeechSegmentLimits 
   const emit = (end: number) => {
     if (text.slice(start, end).trim()) parts.push(text.slice(start, end));
     start = end;
-    first = false;
   };
   for (const { segment } of clusters) {
     const next = size(segment);
     if (next.weight > maxWeight || next.bytes > maxBytes) throw new Error("tooLong");
-    while (weight > 0 && (weight + next.weight > (first ? firstWeight : maxWeight) || bytes + next.bytes > maxBytes)) {
+    while (weight > 0 && (weight + next.weight > maxWeight || bytes + next.bytes > maxBytes)) {
       let cut = window.length - 1;
       const last = window[cut];
       const number = numberTokens[numberIndex];
@@ -78,7 +78,7 @@ export function splitNormalizedSpeech(text: string, limits: SpeechSegmentLimits 
     const clause = !inNumber && /[，、；：,;:]/u.test(segment);
     const previous = window.at(-1);
     window.push({ end: offset, weight: (previous?.weight ?? 0) + next.weight, bytes: (previous?.bytes ?? 0) + next.bytes, boundary: !inNumber && (wordEnds.has(offset) || /\s/u.test(segment) || number?.start === offset || sentence || clause), numericStart: number?.start === offset });
-    if (first && (sentence || clause) || sentence && (weight >= nearWeight || bytes >= nearBytes)) {
+    if (sentence && (weight >= nearWeight || bytes >= nearBytes)) {
       emit(offset);
       weight = bytes = 0;
       consumed = window.length;
@@ -88,9 +88,33 @@ export function splitNormalizedSpeech(text: string, limits: SpeechSegmentLimits 
   return parts;
 }
 
-function stableMarkdownEnds(markdown: string) {
+// Plain prose can start speaking inside an open paragraph. Stop scanning at
+// Markdown syntax: links, formulas, etc. need the normal block projection.
+function plainProseEnd(raw: string) {
+  const leading = /^(?:[ \t]*\n)* {0,3}/u.exec(raw)![0].length;
+  const line = raw.slice(leading);
+  if (!/^[“「『"'(（]?[\p{L}\p{N}]/u.test(line) || /^\d+[.)](?:\s|$)/u.test(line)) return 0;
+  const special = line.search(/[\n\t`*_~$<>\\[\]{}|【]|https?:\/\/|www\./iu);
+  const plain = special < 0 ? line : line.slice(0, special);
+  let end = 0;
+  // ASCII periods need a following space so streamed decimals and hostnames
+  // stay intact. Keep closing quotes with the sentence.
+  for (const boundary of plain.matchAll(/(?:[。！？]+|[!?]+(?!\[)|\.+(?=\s))[”’」』）》"']*/gu)) {
+    if (boundary[0] === "!" && line[boundary.index + 1] === "[") continue;
+    end = boundary.index + boundary[0].length;
+  }
+  if (!end && plain.length >= liveBatchWeight / 2) {
+    // Long sentences can start at a substantial clause, never at "好的，".
+    const clause = /^.*[，；、,;](?!\d)/u.exec(plain);
+    if (clause && size(clause[0]).weight >= liveBatchWeight) end = clause[0].length;
+  }
+  return end ? leading + end : 0;
+}
+
+function liveSpeechEnd(markdown: string) {
+  if (!markdown.includes("\n")) return plainProseEnd(markdown);
   const tokens = Lexer.lex(markdown, { gfm: true });
-  const ends: number[] = [];
+  let stableEnd = 0;
   let offset = 0;
   let previousWasHeading = false;
   let hasBlock = false;
@@ -99,9 +123,11 @@ function stableMarkdownEnds(markdown: string) {
     const start = offset;
     offset += token.raw.length;
     if (token.type === "space") continue;
-    const heading = token.type === "heading" || token.type === "paragraph" && isSpeechSourceHeading(token.raw.trimEnd());
+    const sourceHeading = isSpeechSourceHeading(token.raw.trimEnd().split("\n", 1)[0]);
+    const heading = token.type === "heading" || sourceHeading;
     // A heading belongs with its following block, including a trailing source list.
-    if (hasBlock && !mathEnd && !previousWasHeading) ends.push(start);
+    if (hasBlock && !mathEnd && !previousWasHeading) stableEnd = start;
+    if (sourceHeading && !mathEnd) return stableEnd;
     if (token.type !== "code" && token.type !== "html") {
       for (const [, delimiter, rest] of token.raw.matchAll(/^ {0,3}(\$\$|\\\[|\\\])([^\n]*)/gm)) {
         if (mathEnd === delimiter) mathEnd = undefined;
@@ -114,7 +140,7 @@ function stableMarkdownEnds(markdown: string) {
     hasBlock = true;
     previousWasHeading = heading;
   }
-  return ends;
+  return stableEnd + plainProseEnd(markdown.slice(stableEnd));
 }
 
 export type ReplySpeechSnapshot = { markdown: string; done: boolean; turn: number };
@@ -125,49 +151,37 @@ export function createSpeechSegmenter(limits: SpeechSegmentLimits = {}) {
   let rawEnd = 0;
   let projection = "";
   let started = false;
-  let gateOpen = false;
   let replyWeight = 0;
   let replyBytes = 0;
   let checked = "";
-  let boundaries: number[] = [];
 
   return ({ markdown: raw, done, turn: nextTurn }: ReplySpeechSnapshot) => {
     if (nextTurn !== turn) {
       turn = nextTurn;
       rawEnd = 0;
-      boundaries = [];
       projection = checked = "";
-      started = gateOpen = false;
+      started = false;
     }
     const markdown = raw.replace(/\r\n?/g, "\n");
-    if (done || !markdown.startsWith(checked) || /\n/.test(markdown.slice(checked.length)) || /\n[^\n]{0,12}$/.test(checked)) {
-      boundaries = stableMarkdownEnds(markdown.slice(rawEnd)).map((offset) => offset + rawEnd);
-      if (done && markdown.length > rawEnd) boundaries.push(markdown.length);
-    }
+    const changed = markdown.startsWith(checked) ? markdown.slice(Math.max(0, checked.length - 1)) : markdown;
     checked = markdown;
-    if (!boundaries.length) return [];
-    if (!gateOpen && !done && size(markdown).weight >= preambleWeight) {
-      gateOpen = size(normalizeSpeechContent(markdown)).weight >= preambleWeight;
-    }
-    if (!gateOpen && !done) return [];
-    const parts: string[] = [];
-    // Apply identical boundaries to bursts and settled history so their text
-    // retains the same synthesis identities as a slowly streamed reply.
-    for (const end of boundaries) {
-      const spoken = normalizeSpeechContent(markdown.slice(0, end));
-      // Later reference definitions can revise an earlier projection. Keep the
-      // released audio and project only the new raw blocks in that case.
-      const fresh = spoken.startsWith(projection) ? spoken.slice(projection.length) : normalizeSpeechContent(markdown.slice(rawEnd, end));
-      rawEnd = end;
-      projection = spoken;
-      const sizeOfFresh = size(fresh);
-      replyWeight += sizeOfFresh.weight;
-      replyBytes += sizeOfFresh.bytes;
-      if (replyWeight > maxReplyWeight || replyBytes > maxReplyBytes) throw new Error("tooLong");
-      parts.push(...splitNormalizedSpeech(fresh.trim(), limits, !started));
-      started ||= parts.length > 0;
-    }
-    boundaries = [];
+    if (!done && !/[\n。！？.!?，；、,;]/u.test(changed)) return [];
+    const end = done ? markdown.length : rawEnd + liveSpeechEnd(markdown.slice(rawEnd));
+    if (end <= rawEnd) return [];
+    const spoken = normalizeSpeechContent(markdown.slice(0, end));
+    // Later definitions can change previously spoken Markdown. In that case
+    // only the new raw suffix belongs to this playback.
+    const fresh = spoken.startsWith(projection) ? spoken.slice(projection.length) : normalizeSpeechContent(markdown.slice(rawEnd, end));
+    const added = size(fresh);
+    if (!done && started && added.weight < Math.min(liveBatchWeight, cap(limits.maxWeightedCharacters, 1800)) &&
+        added.bytes < cap(limits.maxTextBytes, 65536)) return [];
+    rawEnd = end;
+    projection = spoken;
+    replyWeight += added.weight;
+    replyBytes += added.bytes;
+    if (replyWeight > maxReplyWeight || replyBytes > maxReplyBytes) throw new Error("tooLong");
+    const parts = splitNormalizedSpeech(fresh.trim(), limits);
+    started ||= parts.length > 0;
     return parts;
   };
 }

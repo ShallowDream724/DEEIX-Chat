@@ -1,0 +1,23 @@
+/* The native scroll view owns the outer margin and vertical scroll. A flow
+   root measures its contents independently of the current WebView height. */
+html, body { margin: 0; padding: 0; background: transparent; }
+#component-root { display: flow-root; width: 100%; min-width: 0; overflow-wrap: anywhere; }
+#component-root > .my-3 { margin-block: 0; }
+[data-ui-block] { -webkit-tap-highlight-color: transparent; }
+.recharts-wrapper { -webkit-user-select: none; user-select: none; }
+html[data-screenshot-capturing="true"] { pointer-events: none; }
+@media (pointer: coarse) {
+  [data-ui-block] table[data-slot="table"] :is(th, td) {
+    max-width: min(54vw, 24rem); white-space: normal; overflow-wrap: anywhere;
+  }
+  [data-ui-block] table[data-slot="table"] :is(th, td):first-child {
+    max-width: min(42vw, 16rem);
+  }
+  [data-ui-block] button:not([role="slider"]),
+  [data-ui-block] summary { min-height: 2.5rem; }
+  [data-ui-block] button:has(> svg:only-child) { min-width: 2.5rem; }
+  [data-ui-block] :is(h3, button span.truncate) {
+    max-width: 100%; white-space: normal; overflow-wrap: anywhere;
+  }
+  #component-root .group\/ui-block > div > button { min-height: 2.5rem; }
+}

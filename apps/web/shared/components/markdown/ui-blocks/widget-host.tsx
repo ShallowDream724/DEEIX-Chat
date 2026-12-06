@@ -161,7 +161,7 @@ export function UIWidgetHost({ raw, complete, streaming = false }: { raw: string
           {sourceOpen ? t("hideSource") : t("viewSource")}
         </WidgetAction>
         {open ? (
-          <WidgetAction onClick={() => open(key)}>
+          <WidgetAction onClick={() => open(key)} openBlockKey={key}>
             <PanelRight className="size-3" strokeWidth={1.8} />
             {t("openInPanel")}
           </WidgetAction>
@@ -179,17 +179,20 @@ function WidgetAction({
   onClick,
   ariaExpanded,
   ariaControls,
+  openBlockKey,
   children,
 }: {
   onClick: () => void;
   ariaExpanded?: boolean;
   ariaControls?: string;
+  openBlockKey?: string;
   children: React.ReactNode;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      data-ui-block-open={openBlockKey}
       aria-expanded={ariaExpanded}
       aria-controls={ariaControls}
       className={cn(

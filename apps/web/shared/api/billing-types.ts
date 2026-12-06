@@ -1,3 +1,4 @@
+import type { UsageAttribution } from "@deeix/core/billing/usage-attribution";
 import type {
   BillingAccountDataResponse,
   BillingAccountResponse,
@@ -95,7 +96,7 @@ export type RedeemBillingCodeData = Omit<
   overview: BillingOverviewData["overview"];
 };
 
-export type BillingUsageLedgerDTO = Omit<UsageLedgerResponse, "billingAt">;
+export type BillingUsageLedgerDTO = Omit<UsageLedgerResponse, "billingAt"> & UsageAttribution;
 
 export type BillingUsageMonthlyDTO = UsageMonthlyResponse;
 

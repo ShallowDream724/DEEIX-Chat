@@ -548,13 +548,19 @@ export function useChatTemporaryRuntime({
           signal: controller.signal,
           onDelta: (delta) => {
             speech.append(delta);
-            publishLiveReplySpeech(scopeKey, speech);
+            if (speech.hasText) publishLiveReplySpeech(scopeKey, speech);
             streamedAssistantText += delta;
             updateMessage(assistantID, (message) => ({
               ...message,
               content: `${message.content}${delta}`,
               activityLabel: undefined,
             }));
+          },
+          onTextSnapshot: (content) => {
+            speech.replace(content);
+            if (speech.hasText) publishLiveReplySpeech(scopeKey, speech);
+            streamedAssistantText = content;
+            updateMessage(assistantID, (message) => ({ ...message, content, activityLabel: undefined }));
           },
           onRagSearch: (message) => {
             updateMessage(assistantID, (item) => ({ ...item, activityLabel: message }));

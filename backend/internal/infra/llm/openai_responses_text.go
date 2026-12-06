@@ -17,6 +17,7 @@ type responsesStreamText struct {
 	foldedItems     map[string]bool
 	nextOutputIndex int64
 	commentary      *responsesTextPosition
+	finalItems      map[string]bool
 }
 
 func responsesOutputIndex(event map[string]any) int64 {
@@ -52,8 +53,12 @@ func (s *responsesStreamText) emitPart(result *portllm.GenerateOutput, position 
 	}
 	s.parts[position] = previous + text
 	result.Text += text
+	isFinal := position.itemID != "" && s.finalItems[position.itemID] && !result.ResponseRefused
+	if isFinal {
+		result.FinalAnswer += text
+	}
 	if onEvent != nil {
-		return onEvent(portllm.GenerateStreamEvent{Delta: text, ResponseID: result.ResponseID})
+		return onEvent(portllm.GenerateStreamEvent{Delta: text, ResponseID: result.ResponseID, FinalAnswer: isFinal})
 	}
 	return nil
 }
@@ -74,10 +79,19 @@ func (s *responsesStreamText) observeMessage(result *portllm.GenerateOutput, ite
 	if getString(item["phase"]) == "commentary" {
 		s.commentary = &position
 	}
+	if getString(item["phase"]) == "final_answer" && position.itemID != "" {
+		if s.finalItems == nil {
+			s.finalItems = make(map[string]bool)
+		}
+		s.finalItems[position.itemID] = true
+	}
 	if !done {
 		return nil
 	}
 	for contentIndex, raw := range asSlice(item["content"]) {
+		if getString(asMap(raw)["type"]) == "refusal" {
+			result.ResponseRefused = true
+		}
 		position.contentIndex = int64(contentIndex)
 		if err := s.emitPart(result, position, responsesMessagePartText(raw), true, onEvent); err != nil {
 			return err

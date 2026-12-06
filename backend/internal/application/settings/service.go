@@ -17,14 +17,16 @@ import (
 
 // Service 封装 settings 业务逻辑。
 type Service struct {
-	repo              repository.SettingsRepository
-	keyring           *secretbox.Keyring
-	authSafety        authSafetyService
-	vectorStore       vectorStoreAvailabilityService
-	auditWriter       auditWriter
-	nativeToolCatalog nativeToolCatalogProvider
-	runtime           *config.Runtime
-	logger            *zap.Logger
+	repo                 repository.SettingsRepository
+	keyring              *secretbox.Keyring
+	authSafety           authSafetyService
+	vectorStore          vectorStoreAvailabilityService
+	auditWriter          auditWriter
+	nativeToolCatalog    nativeToolCatalogProvider
+	cameraQuickValidator func(context.Context, string) error
+	cameraModeValidator  func(context.Context, string, string, string) error
+	runtime              *config.Runtime
+	logger               *zap.Logger
 }
 
 type authSafetyService interface {
@@ -50,6 +52,10 @@ func (s *Service) SetAuthSafetyService(service authSafetyService) {
 
 func (s *Service) SetVectorStoreAvailabilityService(service vectorStoreAvailabilityService) {
 	s.vectorStore = service
+}
+
+func (s *Service) SetCameraQuickValidator(validate func(context.Context, string) error) {
+	s.cameraQuickValidator = validate
 }
 
 // SetAuditWriter 注入系统设置审计写入器。
@@ -425,6 +431,12 @@ func (s *Service) BatchUpdate(ctx context.Context, patches []PatchItem) (map[str
 	if err := s.validateSpeechConfiguration(ctx, patches); err != nil {
 		return nil, err
 	}
+	if err := s.validateCameraQuickAnalysis(ctx, patches); err != nil {
+		return nil, err
+	}
+	if err := s.validateCameraModes(ctx, patches); err != nil {
+		return nil, err
+	}
 	items, err := s.preparePatchItemsForStorage(patches)
 	if err != nil {
 		return nil, err
@@ -434,6 +446,36 @@ func (s *Service) BatchUpdate(ctx context.Context, patches []PatchItem) (map[str
 	}
 
 	return s.ListAll(ctx)
+}
+
+func (s *Service) validateCameraQuickAnalysis(ctx context.Context, patches []PatchItem) error {
+	if s.cameraQuickValidator == nil {
+		return nil
+	}
+	relevant := false
+	for _, patch := range patches {
+		if patch.Namespace == "chat" && (patch.Key == "camera_quick_analysis_enabled" || patch.Key == "vision_inspect_model") {
+			relevant = true
+			break
+		}
+	}
+	if !relevant {
+		return nil
+	}
+	settings, err := s.loadEffectiveSettings(ctx, "chat")
+	if err != nil {
+		return err
+	}
+	applyPatchesToEffectiveSettings(settings, patches, "chat")
+	if settings["chat:camera_quick_analysis_enabled"] != "true" {
+		return nil
+	}
+	if err := s.cameraQuickValidator(ctx, settings["chat:vision_inspect_model"]); err != nil {
+		return newSettingValidationError(settingValidationCode("chat", "vision_inspect_model"), SettingValidationDetails{
+			Field: "chat.vision_inspect_model", Rule: "camera_quick_analysis_model_unavailable",
+		})
+	}
+	return nil
 }
 
 func (s *Service) groupByNamespace(items []domainsettings.SystemSetting) map[string][]SettingItem {

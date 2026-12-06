@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl";
 import * as React from "react";
 import { toast } from "sonner";
 import type { ChatSubmitTask } from "@/features/chat/model/chat-task";
+import type { ChatCameraBinding } from "@/features/chat/model/chat-camera-question";
 import { buildMediaImagePreviewMarkdown } from "@/features/chat/model/media-image-preview";
 import { mergeProcessTraceSnapshot, toPendingProcessTrace } from "@/features/chat/model/message-submit";
 import { settleCompletedExchange } from "@/features/chat/model/message-submit-exchange";
@@ -81,6 +82,7 @@ export function useChatRunStream({
       options,
       effectiveAttachments,
       platformModelName,
+      cameraBinding,
       selectedToolIDs,
       selectedSkills,
       selectedKnowledgeBaseIDs,
@@ -103,6 +105,7 @@ export function useChatRunStream({
       options: ConversationOptions;
       effectiveAttachments: PendingAttachment[];
       platformModelName: string;
+      cameraBinding?: ChatCameraBinding;
       selectedToolIDs: number[];
       selectedSkills: SkillSummaryDTO[];
       selectedKnowledgeBaseIDs: string[];
@@ -118,10 +121,12 @@ export function useChatRunStream({
     }): Promise<SendMessageResult> => {
       let terminalStreamError: Extract<StreamMessageEvent, { type: "error" }> | null = null;
       let recovered = false;
+      let speechCursor = 0;
       const speech = submitTask === "chat" ? registerReplySpeechStream(clientRunID) : undefined;
-      const notifySpeech = () => { if (speech && shouldNotify()) publishLiveReplySpeech(conversationID, speech); };
+      const notifySpeech = () => { if (speech?.hasText && shouldNotify()) publishLiveReplySpeech(conversationID, speech); };
       const streamOptions: ConversationStreamOptions = {
         signal,
+        onEventSeq: (seq) => { speechCursor = Math.max(speechCursor, seq); },
         onTerminal: () => {
           onConversationRunFinished?.(clientRunID);
         },
@@ -278,6 +283,8 @@ export function useChatRunStream({
       if (submitTask === "chat") {
         const chatPayload: SendMessageRequest = {
           ...commonStreamPayload,
+          cameraMode: cameraBinding?.id,
+          cameraQuote: cameraBinding?.quote,
           contentType: effectiveAttachments.length > 0 ? "mixed" : "text",
           content,
           controls,
@@ -333,6 +340,12 @@ export function useChatRunStream({
           },
           readResult: (querySignal) => resumeMessageGenerationStream(token, clientRunID, {
             signal: querySignal,
+            afterSeq: speechCursor,
+            onEventSeq: streamOptions.onEventSeq,
+            onDelta: (delta) => { speech?.append(delta); notifySpeech(); },
+            onTextSnapshot: (content) => { speech?.replace(content); notifySpeech(); },
+            onToolTurnStarted: speech?.toolStarted,
+            onProcessUpdate: speech?.process,
             onInterrupted: streamOptions.onInterrupted,
             onModerationBlocked: streamOptions.onModerationBlocked,
           }),
@@ -357,6 +370,7 @@ export function useChatRunStream({
       );
       const status = completed.assistantMessage.status || "success";
       speech?.settle(status === "success" && !terminalStreamError ? completed.assistantMessage.content : undefined);
+      if (recovered && !signal.aborted) notifySpeech();
       if (!recovered && !signal.aborted && !terminalStreamError && shouldNotify() && status === "success") {
         publishResponseCompletion({ conversationID, messageID: completed.assistantMessage.publicID, content: completed.assistantMessage.content, speechStream: speech });
       }

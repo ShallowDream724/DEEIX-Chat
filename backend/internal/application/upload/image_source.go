@@ -28,6 +28,31 @@ func ImagePolicyVersion(maxDimension int) string {
 	return fmt.Sprintf("image-normalize-v1:%d", maxDimension)
 }
 
+const cameraHistoryPurpose = "camera_history"
+
+func CameraHistoryImageDimension(cfg config.Config) int {
+	if cfg.CameraHistoryImageMaxDimension > 0 {
+		return cfg.CameraHistoryImageMaxDimension
+	}
+	return 2560
+}
+
+func CameraHistoryImagePolicyVersion(cfg config.Config) string {
+	return fmt.Sprintf("camera-history-v1:%d", CameraHistoryImageDimension(cfg))
+}
+
+func imageSourceDimension(cfg config.Config, version string) (int, bool) {
+	if version == CameraHistoryImagePolicyVersion(cfg) {
+		return CameraHistoryImageDimension(cfg), true
+	}
+	return cfg.ImageMaxDimension, version == ImagePolicyVersion(cfg.ImageMaxDimension)
+}
+
+func (s *Service) currentImageSource(source ImageSourceFingerprint) bool {
+	_, current := imageSourceDimension(s.snapshot(), source.ImagePolicyVersion)
+	return current
+}
+
 func canonicalSourceMetadata(mimeType string, metadata imageutil.Metadata, maxDimension int) bool {
 	if mimeType != "image/png" && mimeType != "image/jpeg" {
 		return false
@@ -38,8 +63,9 @@ func canonicalSourceMetadata(mimeType string, metadata imageutil.Metadata, maxDi
 	return maxDimension <= 0 || (metadata.Width <= maxDimension && metadata.Height <= maxDimension)
 }
 
-func canonicalSourceProfile(file domainconversation.FileObject, cfg config.Config) bool {
-	return canonicalSourceMetadata(file.DetectedMIME, imageutil.Metadata{Width: file.ImageWidth, Height: file.ImageHeight, Orientation: file.ImageOrientation, BitDepth: file.ImageBitDepth, Animated: file.ImageAnimated, AnimationKnown: file.ImageAnimationKnown}, cfg.ImageMaxDimension)
+func canonicalSourceProfile(file domainconversation.FileObject, cfg config.Config, source ImageSourceFingerprint) bool {
+	maxDimension, current := imageSourceDimension(cfg, source.ImagePolicyVersion)
+	return current && canonicalSourceMetadata(file.DetectedMIME, imageutil.Metadata{Width: file.ImageWidth, Height: file.ImageHeight, Orientation: file.ImageOrientation, BitDepth: file.ImageBitDepth, Animated: file.ImageAnimated, AnimationKnown: file.ImageAnimationKnown}, maxDimension)
 }
 
 func sourceMetadataUnknown(file domainconversation.FileObject) bool {
@@ -70,22 +96,22 @@ func (s *Service) sourceCandidateContentValid(ctx context.Context, store objects
 
 func (s *Service) bindCanonicalImageSource(ctx context.Context, store objectstorage.Store, source repository.ImageSourceFingerprint, target domainconversation.FileObject, quotaBytes int64) (*domainconversation.FileObject, error) {
 	for attempt := 0; attempt < 3; attempt++ {
-		if source.ImagePolicyVersion != ImagePolicyVersion(s.snapshot().ImageMaxDimension) {
+		if !s.currentImageSource(source) {
 			return &target, nil
 		}
 		canonical, err := s.repo.BindImageSource(ctx, target.UserID, source, target.FileID, quotaBytes)
 		if err != nil {
 			return nil, err
 		}
-		if source.ImagePolicyVersion != ImagePolicyVersion(s.snapshot().ImageMaxDimension) {
+		if !s.currentImageSource(source) {
 			return &target, nil
 		}
 		readable, err := s.sourceCandidateContentValid(ctx, store, target.UserID, *canonical)
 		if err != nil {
 			return nil, err
 		}
-		if readable && canonicalSourceProfile(*canonical, s.snapshot()) {
-			if source.ImagePolicyVersion != ImagePolicyVersion(s.snapshot().ImageMaxDimension) {
+		if readable && canonicalSourceProfile(*canonical, s.snapshot(), source) {
+			if !s.currentImageSource(source) {
 				return &target, nil
 			}
 			return canonical, nil
@@ -107,7 +133,7 @@ func (s *Service) createCanonicalImageSource(ctx context.Context, store objectst
 	pending := *item
 	for attempt := 0; attempt < 3; attempt++ {
 		*item = pending
-		if source.ImagePolicyVersion != ImagePolicyVersion(s.snapshot().ImageMaxDimension) {
+		if !s.currentImageSource(source) {
 			quota, err := s.repo.CreateFileObjectAndConsumeQuota(ctx, item, quotaBytes)
 			return quota, false, err
 		}
@@ -115,15 +141,15 @@ func (s *Service) createCanonicalImageSource(ctx context.Context, store objectst
 		if err != nil || !reused {
 			return quota, reused, err
 		}
-		if source.ImagePolicyVersion != ImagePolicyVersion(s.snapshot().ImageMaxDimension) {
+		if !s.currentImageSource(source) {
 			continue
 		}
 		readable, err := s.sourceCandidateContentValid(ctx, store, pending.UserID, *item)
 		if err != nil {
 			return nil, false, err
 		}
-		if readable && canonicalSourceProfile(*item, s.snapshot()) {
-			if source.ImagePolicyVersion != ImagePolicyVersion(s.snapshot().ImageMaxDimension) {
+		if readable && canonicalSourceProfile(*item, s.snapshot(), source) {
+			if !s.currentImageSource(source) {
 				continue
 			}
 			return quota, true, nil
@@ -165,10 +191,9 @@ func (s *Service) LookupImageSources(ctx context.Context, userID uint, sources [
 		return nil, s.errInvalidFileReference()
 	}
 	cfg := s.snapshot()
-	current := ImagePolicyVersion(cfg.ImageMaxDimension)
 	valid := make([]repository.ImageSourceFingerprint, 0, len(sources))
 	for _, source := range sources {
-		if validImageSource(source) && source.ImagePolicyVersion == current {
+		if _, current := imageSourceDimension(cfg, source.ImagePolicyVersion); validImageSource(source) && current {
 			valid = append(valid, source)
 		}
 	}
@@ -189,7 +214,7 @@ func (s *Service) LookupImageSources(ctx context.Context, userID uint, sources [
 		if file.UserID != userID || file.Status != "active" || file.FileCategory != "image" || (file.ExpiresAt != nil && !file.ExpiresAt.After(time.Now())) {
 			continue
 		}
-		if !canonicalSourceProfile(file, cfg) {
+		if !canonicalSourceProfile(file, cfg, source) {
 			continue
 		}
 		if !isAllowedMIME(file.DetectedMIME, cfg) || isDangerousMIME(file.DetectedMIME) || file.SizeBytes > EffectiveMaxBytes(cfg, file.DetectedMIME, file.FileName) {
@@ -216,8 +241,11 @@ func (s *Service) LookupImageSources(ctx context.Context, userID uint, sources [
 			}
 		}
 	}
-	if current != ImagePolicyVersion(s.snapshot().ImageMaxDimension) {
-		return map[repository.ImageSourceFingerprint]domainconversation.FileObject{}, nil
+	current := s.snapshot()
+	for source := range result {
+		if _, valid := imageSourceDimension(current, source.ImagePolicyVersion); !valid {
+			delete(result, source)
+		}
 	}
 	return result, nil
 }
@@ -232,7 +260,12 @@ func (s *Service) acceptedImageSource(input UploadFileInput) (*repository.ImageS
 	}
 	// Upload remains valid when an administrator changes policy while processing
 	// was in flight, but the obsolete source key is never registered.
-	if source.ImagePolicyVersion != ImagePolicyVersion(s.snapshot().ImageMaxDimension) {
+	cfg := s.snapshot()
+	expected := ImagePolicyVersion(cfg.ImageMaxDimension)
+	if normalizePurpose(input.Purpose) == cameraHistoryPurpose {
+		expected = CameraHistoryImagePolicyVersion(cfg)
+	}
+	if source.ImagePolicyVersion != expected {
 		return nil, nil
 	}
 	return &source, nil

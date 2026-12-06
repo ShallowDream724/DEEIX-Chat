@@ -4,6 +4,8 @@ TypeScript data contracts generated from the Go backend's Swagger 2.0 document.
 
 The source of truth is the backend Go DTOs and Swagger annotations. The generator uses the pinned `swag` tool from `backend/go.mod`, writes the backend Swagger artifacts, and then derives TypeScript from the same generated `swagger.json`. Runtime HTTP behavior, authentication, retries, and error handling remain in the frontend API layer; this package contains types only.
 
+Binary route types use the host's `Blob` and `File` declarations where available. With an ECMAScript-only type configuration, binary payloads are typed as `unknown` so the same contract can also be consumed by `@deeix/core`.
+
 From the workspace root:
 
 ```bash

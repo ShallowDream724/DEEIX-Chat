@@ -94,23 +94,24 @@ type tracePersistenceJob struct {
 }
 
 type messageTraceRecorder struct {
-	service         *Service
-	ctx             context.Context
-	cfg             config.Config
-	assistant       *model.Message
-	onEvent         func(string, map[string]any) error
-	ephemeral       bool
-	process         *messageTraceDraft
-	tools           *messageTraceDraft
-	upstreamThink   *messageTraceDraft
-	reasoningItems  map[string]*messageTraceDraft
-	promptTrace     *model.MessagePromptTrace
-	nextEventSeq    int
-	nextRoundSeq    int
-	eventCounters   map[string]int
-	events          []model.MessageTraceEvent
-	toolPreambles   []*messageTraceDraft
-	toolRoundClosed bool
+	cameraPublicOnly bool
+	service          *Service
+	ctx              context.Context
+	cfg              config.Config
+	assistant        *model.Message
+	onEvent          func(string, map[string]any) error
+	ephemeral        bool
+	process          *messageTraceDraft
+	tools            *messageTraceDraft
+	upstreamThink    *messageTraceDraft
+	reasoningItems   map[string]*messageTraceDraft
+	promptTrace      *model.MessagePromptTrace
+	nextEventSeq     int
+	nextRoundSeq     int
+	eventCounters    map[string]int
+	events           []model.MessageTraceEvent
+	toolPreambles    []*messageTraceDraft
+	toolRoundClosed  bool
 
 	upstreamThinkLastLiveFlush  time.Time
 	upstreamThinkLastPersist    time.Time
@@ -597,6 +598,12 @@ func (r *messageTraceRecorder) currentToolTraceBinding() (string, string) {
 }
 
 func (r *messageTraceRecorder) appendUpstreamReasoning(kind string, text string, payload *tracePayload) {
+	if r != nil && r.cameraPublicOnly {
+		if kind != messageTraceThinkKindSummary {
+			return
+		}
+		payload = nil
+	}
 	if !r.enabled() {
 		return
 	}
@@ -633,6 +640,9 @@ func (r *messageTraceRecorder) appendUpstreamReasoning(kind string, text string,
 }
 
 func (r *messageTraceRecorder) syncStructuredThink(content string, summary string, payload *tracePayload) {
+	if r != nil && r.cameraPublicOnly {
+		content, payload = summary, nil
+	}
 	if !r.enabled() {
 		return
 	}
@@ -656,6 +666,9 @@ func (r *messageTraceRecorder) syncStructuredThink(content string, summary strin
 // 权威事件；最终响应对账不得仅因实时事件
 // 已完成就创建第二轮。
 func (r *messageTraceRecorder) reconcileStructuredThink(content string, summary string, payload *tracePayload) {
+	if r != nil && r.cameraPublicOnly {
+		content, payload = summary, nil
+	}
 	if !r.enabled() || (content == "" && summary == "") {
 		return
 	}

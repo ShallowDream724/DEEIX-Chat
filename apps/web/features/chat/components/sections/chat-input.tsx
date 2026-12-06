@@ -103,6 +103,7 @@ const TEMPORARY_NOTICE_TRANSITION = {
   ease: [0.16, 1, 0.3, 1] as const,
 };
 const TEMPORARY_MENTION_KINDS = ["model", "knowledge", "tool", "skill", "prompt"] as const;
+const CAMERA_MENTION_KINDS = ["file", "knowledge", "tool", "skill", "prompt"] as const;
 
 function revealSpeechCaret(textarea: HTMLTextAreaElement, index: number) {
   if (index === textarea.value.length) { textarea.scrollTop = textarea.scrollHeight; return; }
@@ -170,6 +171,9 @@ type ChatInputProps = {
   modelOptionPolicy: ModelOptionPolicy | null;
   modelLoading: boolean;
   modelDisabled?: boolean;
+  modelSelector?: React.ReactNode;
+  submissionBlocked?: boolean;
+  submissionNotice?: React.ReactNode;
   dropActive?: boolean;
   temporaryMode?: boolean;
   autoFocusKey: string;
@@ -264,6 +268,9 @@ function ChatInputComponent({
   modelOptionPolicy,
   modelLoading,
   modelDisabled = false,
+  modelSelector,
+  submissionBlocked = false,
+  submissionNotice,
   dropActive = false,
   temporaryMode = false,
   autoFocusKey,
@@ -397,7 +404,7 @@ function ChatInputComponent({
   }, [inputIssues]);
   const hasSubmitContent = hasDraftText || attachments.length > 0;
   const waitingForAttachments = Boolean(processingAttachments && !primaryInputIssue);
-  const canSend = hasSubmitContent && !loading && !uploading && !waitingForAttachments;
+  const canSend = hasSubmitContent && !loading && !uploading && !waitingForAttachments && !submissionBlocked;
   const submitActionLabel = hasSubmitContent
     ? sending
       ? tComposer("queueMessage")
@@ -658,7 +665,7 @@ function ChatInputComponent({
     anchorRef: inputGroupRef,
     textareaRef,
     toolsDisabled: isMediaMode,
-    enabledKinds: temporaryMode ? TEMPORARY_MENTION_KINDS : undefined,
+    enabledKinds: modelSelector ? CAMERA_MENTION_KINDS : temporaryMode ? TEMPORARY_MENTION_KINDS : undefined,
     onDraftChange: (value) => { interruptSpeechForEditing(value); onDraftChange(value); },
     onFileSelect: onAttachExistingFile,
     onModelCatalogRefresh,
@@ -1042,6 +1049,7 @@ function ChatInputComponent({
               <span>{tChat("submit.processingAttachments")}</span>
             </div>
           ) : null}
+          {submissionNotice}
           <InputGroupTextarea
             aria-describedby={waitingForAttachments ? inputIssueHintID : undefined}
             ref={textareaRef}
@@ -1166,7 +1174,7 @@ function ChatInputComponent({
               <InputGroupButton type="button" variant="outline" size="icon-sm" className="relative size-8 shrink-0 rounded-full border-border/50 bg-transparent text-foreground shadow-none before:absolute before:-inset-1 before:content-[''] hover:bg-accent/50" disabled={speechInput.status !== "listening"} onClick={() => void speechInput.stop()} aria-label={tComposer("voiceStop")}>
                 <Square aria-hidden className="size-2.5" fill="currentColor" strokeWidth={0} />
               </InputGroupButton>
-              <InputGroupButton type="button" variant="default" size="icon-sm" className="relative size-8 shrink-0 rounded-full bg-foreground text-background shadow-none before:absolute before:-inset-1 before:content-[''] hover:bg-foreground/90" disabled={speechInput.status === "starting" || loading || uploading || waitingForAttachments} onClick={() => void sendComposer()} aria-label={tComposer("voiceSend")}>
+              <InputGroupButton type="button" variant="default" size="icon-sm" className="relative size-8 shrink-0 rounded-full bg-foreground text-background shadow-none before:absolute before:-inset-1 before:content-[''] hover:bg-foreground/90" disabled={speechInput.status === "starting" || loading || uploading || waitingForAttachments || submissionBlocked} onClick={() => void sendComposer()} aria-label={tComposer("voiceSend")}>
                 <ArrowUp aria-hidden className="size-4.5" strokeWidth={2} />
               </InputGroupButton>
             </div>
@@ -1305,7 +1313,7 @@ function ChatInputComponent({
             </div>
 
             <div className="flex min-w-0 flex-1 items-center justify-end gap-1 overflow-hidden sm:gap-1.5">
-              {selectedModel ? (
+              {selectedModel && !modelSelector ? (
                 <ChatModelControls
                   controls={isMediaMode ? mediaControls : selectedModel.controls}
                   selections={isMediaMode ? mediaControlSelections : controlSelections}
@@ -1321,7 +1329,7 @@ function ChatInputComponent({
                   labels={isMediaMode ? { title: mediaParametersLabel, more: mediaParametersLabel } : undefined}
                 />
               ) : null}
-              {showAdvancedOptions ? (
+              {showAdvancedOptions && !modelSelector ? (
                 <ChatModelConfig
                   open={advancedOptionsOpen}
                   onOpenChange={setAdvancedOptionsOpen}
@@ -1339,7 +1347,7 @@ function ChatInputComponent({
                   onDefaultOptionsRestore={onOptionsDefaultRestore}
                 />
               ) : null}
-              <ChatModelPicker
+              {modelSelector ?? <ChatModelPicker
                 modelOptions={modelOptions}
                 billingDisplayCurrency={billingDisplayCurrency}
                 billingDisplayUsdToCnyRate={billingDisplayUsdToCnyRate}
@@ -1350,7 +1358,7 @@ function ChatInputComponent({
                 onModelCatalogRefresh={onModelCatalogRefresh}
                 onModelChange={onModelChange}
                 placementPreference={isConversationMode ? "top" : "bottom"}
-              />
+              />}
 
               {hasSubmitContent && !speechInput.active ? (
                 <Tooltip><TooltipTrigger asChild>
@@ -1368,7 +1376,7 @@ function ChatInputComponent({
                     variant="ghost"
                     size="icon-sm"
                     className="size-7 rounded-md text-muted-foreground hover:text-foreground sm:size-8"
-                    disabled={loading || uploading || (hasSubmitContent && waitingForAttachments) || (!sending && !hasSubmitContent && !speechInput.supported)}
+                    disabled={loading || uploading || (hasSubmitContent && (waitingForAttachments || submissionBlocked)) || (!sending && !hasSubmitContent && !speechInput.supported)}
                     onClick={hasSubmitContent ? sendComposer : sending ? onStopMessage : startSpeech}
                     onMouseEnter={() => setIsVoiceHovered(true)}
                     onMouseLeave={() => setIsVoiceHovered(false)}

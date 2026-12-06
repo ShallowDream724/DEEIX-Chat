@@ -113,11 +113,16 @@ func (h *Handler) StreamTemporaryChatMessage(c *gin.Context) {
 		c.Writer.Flush()
 		return nil
 	}
+	visibleTextLength := 0
 	input.OnEvent = func(eventType string, payload map[string]any) error {
+		if eventType == "tool_turn_started" {
+			payload = map[string]any{"textOffset": visibleTextLength}
+		}
 		return writeEvent(normalizeStreamEventPayload(eventType, payload))
 	}
 
 	result, streamErr := h.service.StreamTemporaryChat(generationCtx, input, func(delta string) error {
+		visibleTextLength += streamTextLength(delta)
 		return writeEvent(map[string]any{"type": "delta", "delta": delta})
 	})
 	clientConnected := func() bool { return c.Request.Context().Err() == nil }

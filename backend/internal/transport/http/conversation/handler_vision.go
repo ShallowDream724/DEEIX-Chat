@@ -13,7 +13,6 @@ import (
 	"time"
 
 	appconversation "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/conversation"
-	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/apperr"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/response"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/transport/http/middleware"
 	"github.com/gin-gonic/gin"
@@ -60,7 +59,13 @@ func (l *visionRequestLimiter) release(user uint) {
 // @Failure 401 {object} ErrorDoc
 // @Router /vision/capabilities [get]
 func (h *Handler) GetVisionCapabilities(c *gin.Context) {
-	response.Success(c, VisionCapabilities(h.service.VisionCapabilities()))
+	caps := h.service.VisionCapabilities()
+	quick := h.service.CameraQuickAnalysisCapability(c.Request.Context(), middleware.MustUserID(c))
+	response.Success(c, VisionCapabilities{
+		Enabled: caps.Enabled, SuggestionsEnabled: caps.SuggestionsEnabled, QuestionsEnabled: caps.QuestionsEnabled,
+		QuestionBankEnabled: caps.QuestionBankEnabled, MaxPages: caps.MaxPages, MaxPageBytes: caps.MaxPageBytes,
+		MaxTotalBytes: caps.MaxTotalBytes, CameraQuickAnalysis: CameraQuickAnalysisCapability(quick),
+	})
 }
 
 // InspectVision godoc
@@ -89,7 +94,7 @@ func (h *Handler) InspectVision(c *gin.Context) {
 	}
 	user := middleware.MustUserID(c)
 	if !h.visionRequests.acquire(user) {
-		response.ErrorFrom(c, http.StatusTooManyRequests, apperr.New("vision.busy", "camera analysis is busy"))
+		response.ErrorFrom(c, http.StatusTooManyRequests, appconversation.ErrVisionBusy)
 		return
 	}
 	defer h.visionRequests.release(user)
@@ -99,7 +104,7 @@ func (h *Handler) InspectVision(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
 		defer cancel()
 		var result *appconversation.VisionInspection
-		result, err = h.service.InspectVision(ctx, user, middleware.MustRequestID(c), mode, locale, pages)
+		result, err = h.service.InspectVisionWithKey(ctx, user, middleware.MustRequestID(c), mode, locale, pages, c.GetHeader("Idempotency-Key"))
 		if err == nil {
 			response.Success(c, toVisionInspection(result))
 			return
@@ -113,6 +118,8 @@ func (h *Handler) InspectVision(c *gin.Context) {
 		response.ErrorFrom(c, http.StatusForbidden, err)
 	case errors.Is(err, appconversation.ErrVisionInvalidInput):
 		response.ErrorFrom(c, http.StatusBadRequest, err)
+	case errors.Is(err, appconversation.ErrVisionBusy):
+		response.ErrorFrom(c, http.StatusTooManyRequests, err)
 	case errors.Is(err, appconversation.ErrVisionInvalidResult):
 		response.ErrorFrom(c, http.StatusBadGateway, err)
 	default:

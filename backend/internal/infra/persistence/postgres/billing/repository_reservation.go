@@ -111,11 +111,22 @@ func (r *Repo) ReserveUsageBalance(ctx context.Context, input domainbilling.Usag
 		if requestedNanousd <= 0 || requestedNanousd > availableNanousd {
 			return repository.ErrInsufficientBalance
 		}
+		if input.DailyBudgetNanousd > 0 {
+			if input.Source == "" || input.BillingAt.IsZero() || input.Mode != "usage" {
+				return repository.ErrInvalidInput
+			}
+			at := input.BillingAt.UTC()
+			start := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC)
+			if err := checkUsageSourceBudget(tx, input, start, start.AddDate(0, 0, 1), now); err != nil {
+				return err
+			}
+		}
 		periodCreditNanousd := minInt64(requestedNanousd, availableCreditNanousd)
 		reservationRow := models.UsageReservation{
 			UserID:              input.UserID,
 			RefNo:               input.RefNo,
 			Mode:                input.Mode,
+			Source:              input.Source,
 			BalanceNanousd:      requestedNanousd - periodCreditNanousd,
 			PeriodCreditNanousd: periodCreditNanousd,
 			PeriodLimitNanousd:  input.PeriodCreditNanousd,
@@ -123,6 +134,9 @@ func (r *Repo) ReserveUsageBalance(ctx context.Context, input domainbilling.Usag
 			PeriodEndAt:         input.PeriodEndAt,
 			Status:              domainbilling.UsageReservationStatusActive,
 			ExpiresAt:           now.Add(usageReservationTTL),
+		}
+		if !input.BillingAt.IsZero() {
+			reservationRow.BillingAt = &input.BillingAt
 		}
 		if err = tx.Create(&reservationRow).Error; err != nil {
 			if translated := dberror.Translate(err); errors.Is(translated, repository.ErrDuplicate) {
@@ -138,6 +152,26 @@ func (r *Repo) ReserveUsageBalance(ctx context.Context, input domainbilling.Usag
 		return nil, err
 	}
 	return result, nil
+}
+
+func checkUsageSourceBudget(tx *gorm.DB, input domainbilling.UsageBalanceReservationRequest, start, end, now time.Time) error {
+	var spent, pending int64
+	if err := tx.Model(&models.UsageLedger{}).Select("COALESCE(SUM(billed_nanousd), 0)").
+		Where("user_id = ? AND source = ? AND funding_source = ? AND billing_at >= ? AND billing_at < ?", input.UserID, input.Source, domainbilling.UsageFundingBalanceOnly, start, end).
+		Scan(&spent).Error; err != nil {
+		return dberror.Translate(err)
+	}
+	if err := tx.Model(&models.UsageReservation{}).Select("COALESCE(SUM(balance_nanousd), 0)").
+		Where("user_id = ? AND source = ? AND billing_at >= ? AND billing_at < ?", input.UserID, input.Source, start, end).
+		Where("(status = ? AND expires_at > ?) OR (status = ? AND (expires_at > ? OR failure_code = ?))",
+			domainbilling.UsageReservationStatusActive, now, domainbilling.UsageReservationStatusReconciliation, now, domainbilling.DirectBalanceKnownUsageFailure).
+		Scan(&pending).Error; err != nil {
+		return dberror.Translate(err)
+	}
+	if input.RequestedNanousd > remainingNonNegativeBudget(input.DailyBudgetNanousd, spent, pending) {
+		return repository.ErrUsageBudgetExceeded
+	}
+	return nil
 }
 
 // RaiseUsageBalanceReservation 在请求形状确定后把预留抬高到覆盖预估成本。预留只增不减：
@@ -353,11 +387,13 @@ func sumActiveBalanceReservations(tx *gorm.DB, userID uint, excludeID uint, now 
 	query := tx.Model(&models.UsageReservation{}).
 		Select("COALESCE(SUM(balance_nanousd), 0)").
 		Where(
-			"user_id = ? AND ((status = ? AND expires_at > ?) OR status = ?)",
+			"user_id = ? AND ((status = ? AND expires_at > ?) OR (status = ? AND (source = '' OR expires_at > ? OR failure_code = ?)))",
 			userID,
 			domainbilling.UsageReservationStatusActive,
 			now,
 			domainbilling.UsageReservationStatusReconciliation,
+			now,
+			domainbilling.DirectBalanceKnownUsageFailure,
 		)
 	if excludeID > 0 {
 		query = query.Where("id <> ?", excludeID)
@@ -372,11 +408,13 @@ func countActiveUsageReservations(tx *gorm.DB, userID uint, now time.Time) (int6
 	var count int64
 	err := tx.Model(&models.UsageReservation{}).
 		Where(
-			"user_id = ? AND ((status = ? AND expires_at > ?) OR status = ?)",
+			"user_id = ? AND ((status = ? AND expires_at > ?) OR (status = ? AND (source = '' OR expires_at > ? OR failure_code = ?)))",
 			userID,
 			domainbilling.UsageReservationStatusActive,
 			now,
 			domainbilling.UsageReservationStatusReconciliation,
+			now,
+			domainbilling.DirectBalanceKnownUsageFailure,
 		).
 		Count(&count).Error
 	return count, dberror.Translate(err)
@@ -387,7 +425,7 @@ func sumPeriodBilledNanousd(tx *gorm.DB, userID uint, periodStart time.Time, per
 	var result int64
 	err := tx.Model(&models.UsageLedger{}).
 		Select("COALESCE(SUM(billed_nanousd), 0)").
-		Where("user_id = ? AND is_free_model = ? AND billing_at >= ? AND billing_at < ?", userID, false, periodStart, periodEnd).
+		Where("user_id = ? AND is_free_model = ? AND funding_source <> ? AND billing_at >= ? AND billing_at < ?", userID, false, domainbilling.UsageFundingBalanceOnly, periodStart, periodEnd).
 		Scan(&result).Error
 	return result, dberror.Translate(err)
 }

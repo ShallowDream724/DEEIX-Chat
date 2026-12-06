@@ -1463,6 +1463,10 @@ func applyAnthropicStreamEvent(
 		_, _ = markAnthropicStreamToolCallComplete(result, index)
 
 	case "message_delta":
+		if reason := getStringFromPath(parsed, "delta", "stop_reason"); reason != "" {
+			result.TerminalReason = reason
+			result.ResponseRefused = reason == "refusal"
+		}
 		mergeAnthropicUsageSnapshot(result, parsed)
 		// message_delta 包含最终 output_tokens
 		if serverSideToolUsage := parseAnthropicServerSideToolUsage(parsed); len(serverSideToolUsage) > 0 {
@@ -1479,6 +1483,9 @@ func applyAnthropicStreamEvent(
 		}
 
 	case "message_stop":
+		if result.TerminalReason == "end_turn" {
+			result.ResponseCompleted, result.FinalAnswer = true, result.Text
+		}
 		return errAnthropicStreamDone
 
 	case "error":

@@ -68,8 +68,8 @@ export function ToolSearchSites({ sites, labels, readyIcons }: { sites: ToolSear
           <span className="min-w-0 truncate">{title}</span>
         </>;
         if (site.sources.length === 1) return <a key={site.hostname} href={site.sources[0].url} target="_blank" rel="noreferrer" title={title}
-          className={chip} aria-hidden={hidden || undefined} tabIndex={hidden ? -1 : undefined}>{label}</a>;
-        return <button key={site.hostname} type="button" aria-expanded={selected === site.hostname} aria-hidden={hidden || undefined} tabIndex={hidden ? -1 : undefined}
+          className={chip} inert={hidden}>{label}</a>;
+        return <button key={site.hostname} type="button" aria-expanded={selected === site.hostname} inert={hidden}
           className={cn(chip, selected === site.hostname && "bg-muted/65")} title={title} onClick={() => setSelected(selected === site.hostname ? "" : site.hostname)}>
           {label}
           <span className="shrink-0 tabular-nums text-muted-foreground">{site.sources.length}</span>

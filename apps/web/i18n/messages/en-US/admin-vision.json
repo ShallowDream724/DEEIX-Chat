@@ -24,17 +24,64 @@
     "questionBank": {
       "label": "China Mobile Cloud Drive question bank",
       "description": "Let users search the question bank for answers when photographing questions in the mobile app."
+    },
+    "quickAnalysis": {
+      "label": "Automatic quick explanations",
+      "description": "Automatically explain answer-only results. The model can search the web as needed. Actual usage is charged to the user's balance, and users can turn this off in settings."
+    },
+    "quickAnalysisBudget": {
+      "label": "Automatic quick explanation daily budget",
+      "description": "Per account, measured per UTC day. Leave blank or enter 0 for no additional daily limit.",
+      "placeholder": "No additional limit",
+      "invalid": "Enter a valid non-negative USD amount with up to 9 decimal places."
     }
   },
   "model": {
-    "label": "Platform model",
-    "description": "Choose a chat model that accepts images and returns text. Requests use its bound upstreams.",
+    "label": "Shared vision model",
+    "description": "Choose a chat model with image input and text output for photo suggestions, question localization, and automatic quick explanations.",
     "unset": "Select a model",
-    "required": "Select a platform model before enabling image understanding.",
+    "required": "Select a shared vision model for image understanding or automatic quick explanations.",
     "unavailable": "The selected model is unavailable or no longer supports image understanding.",
     "noModels": "Set up a chat model with image input and a usable upstream.",
     "manageModels": "Manage models",
     "manageUpstreams": "Manage upstreams"
+  },
+  "camera": {
+    "explanation": "AI tutoring",
+    "modes": {
+      "standard": { "name": "General", "description": "Explain common questions and answer follow-ups." },
+      "advanced": { "name": "Reasoning", "description": "Use for problems that need multistep reasoning or detailed analysis." }
+    },
+    "modelUnavailable": "Could not read an available model and its parameters.",
+    "quickModelRejected": "To enable automatic quick explanations, choose a shared vision model with an available, priced route that supports web search.",
+    "nativeSearchManaged": "Web search is provided by the active route.",
+    "modelParameters": "Model parameters",
+    "modeParameters": "{mode} model parameters and tools",
+    "defaultMode": "Default mode",
+    "defaultModeDescription": "New tutoring sessions start in this mode when the user has not chosen a mode before.",
+    "inherit": "Use model default",
+    "inheritValue": "Use model default ({value})",
+    "rangeMin": "Minimum {value}",
+    "rangeMax": "Maximum {value}",
+    "rangeStep": "Step {value}",
+    "invalidNumber": "Enter a value that matches the allowed range and step.",
+    "history": "History images",
+    "historyEdge": "Maximum photo edge",
+    "historyDescription": "Photos exceeding the maximum edge are scaled proportionally before saving to history.",
+    "defaultHistoryEdge": "Default 2560",
+    "invalidHistoryEdge": "Enter a whole number from 1024 to 4096 px, or leave blank to use the default.",
+    "mcp": {
+      "title": "MCP tools",
+      "description": "Limit optional tools for this mode. Keep at least one web search option available.",
+      "inherit": "Use conversation selection",
+      "disabled": "Disable MCP tools",
+      "allowlist": "Choose allowed tools",
+      "empty": "No MCP tools are available.",
+      "unavailable": "Could not load MCP tools.",
+      "search": "Web search tool",
+      "searchDescription": "Choose an approved fallback web search tool.",
+      "searchDefault": "Use model web search"
+    }
   },
   "loadFailed": "Could not load image understanding settings.",
   "saveFailed": "Could not save image understanding settings.",

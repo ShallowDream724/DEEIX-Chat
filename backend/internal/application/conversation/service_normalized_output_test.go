@@ -3,9 +3,12 @@ package conversation
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/channel"
 	model "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/conversation"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
@@ -209,6 +212,68 @@ func TestNativeToolPreambleUsesModeratedTraceAndKeepsUsage(t *testing.T) {
 			if len(events) != 2 || events[0].EventType != messageTraceTypeAssistantText ||
 				events[0].ContentMarkdown != preamble || events[1].EventType != messageTraceStageTool {
 				t.Fatalf("unexpected published trace: %#v", events)
+			}
+		})
+	}
+}
+
+func TestVisibleTextAndToolBoundariesStreamWithoutProcessTrace(t *testing.T) {
+	const first = "I will check the documents. "
+	const middle = "I will check the publication date. "
+	const answer = "The documents agree."
+	for _, temporary := range []bool{false, true} {
+		name := "saved"
+		if temporary {
+			name = "temporary"
+		}
+		t.Run(name, func(t *testing.T) {
+			search := llm.ToolCall{ToolCallID: "search", ToolType: "web_search_call", ToolName: "web_search", Status: "completed", ArgumentsJSON: `{"query":"private tool arguments"}`, OutputJSON: `{"value":"private tool results"}`}
+			gateway := &nativePreambleGateway{
+				output: llm.GenerateOutput{Text: "<think>private final reasoning</think>" + answer, ProcessOrder: []llm.ProcessItemReference{{AssistantText: first}, {AssistantText: middle}}},
+				events: []llm.GenerateStreamEvent{
+					{Delta: "<thi"}, {Delta: "nk>private first reasoning</think>" + first},
+					{ToolPreamble: first, ServerToolCall: &search},
+					{Reasoning: &llm.ReasoningDelta{Text: "structured reasoning"}}, {Delta: middle},
+					{ToolPreamble: middle}, {Delta: answer},
+				},
+			}
+			var received []string
+			onDelta := func(delta string) error { received = append(received, delta); return nil }
+			onEvent := func(eventType string, payload map[string]any) error {
+				if eventType == "tool_turn_started" {
+					if len(payload) != 0 {
+						t.Fatalf("unexpected tool payload: %v", payload)
+					}
+					received = append(received, "[tool boundary]")
+				}
+				return nil
+			}
+			service := &Service{cfg: config.NewRuntime(config.Config{}), llmClient: gateway, routeResolver: &textTaskRouteResolverStub{}}
+			protocol := llm.AdapterOpenAIResponses
+			route := llm.RouteConfig{Protocol: protocol}
+			input := llm.GenerateInput{Messages: []llm.Message{{Role: "user", Content: "check references"}}}
+			var output *llm.GenerateOutput
+			if temporary {
+				result, err := service.runTemporaryGeneration(t.Context(), temporaryGenerationInput{
+					Request: TemporaryChatInput{OnEvent: onEvent}, OnDelta: onDelta, Route: &channel.ResolvedRoute{Protocol: protocol}, RouteConfig: route, InitialInput: input, StartedAt: time.Now(),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				output = result.Output
+			} else {
+				runner := &messageGenerationRunner{
+					service: service, input: SendMessageInput{OnEvent: onEvent}, preferStream: true, maxLLMCalls: 1, routeConfig: route,
+					usage: &messageUsageAccumulator{}, onDelta: onDelta,
+				}
+				var err error
+				output, err = runner.generate(t.Context(), input, input.Messages)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if output.Text != answer || !reflect.DeepEqual(received, []string{first, "[tool boundary]", middle, "[tool boundary]", answer}) {
+				t.Fatalf("visible stream = %q, final answer = %q", received, output.Text)
 			}
 		})
 	}

@@ -14,6 +14,10 @@ type Conversation struct {
 	Model                 string     `gorm:"size:128;not null;default:'';comment:模型名称"`
 	Provider              string     `gorm:"size:32;not null;default:'';index:idx_chat_conversations_provider;comment:模型提供商"`
 	SessionKey            string     `gorm:"size:128;not null;default:'';uniqueIndex:idx_chat_conversations_session_key;comment:会话上下文键"`
+	CameraQuestionKey     *string    `gorm:"size:64;uniqueIndex:idx_camera_question_key,where:deleted_at IS NULL"`
+	CameraMode            string     `gorm:"size:16;not null;default:''"`
+	CameraLocale          string     `gorm:"size:16;not null;default:''"`
+	CameraQuote           string     `gorm:"size:64;not null;default:''"`
 	IsStarred             bool       `gorm:"not null;default:false;index:idx_chat_conversations_is_starred;comment:是否星标"`
 	StarredAt             *time.Time `gorm:"index:idx_chat_conversations_starred_at;comment:最近星标时间"`
 	MessageCount          int        `gorm:"not null;default:0;comment:消息计数"`

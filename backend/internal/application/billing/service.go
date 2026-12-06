@@ -140,6 +140,8 @@ type UsagePricingInput struct {
 	ImageUsage         imageusage.Usage
 	ImageToolUsage     imageusage.Usage
 	Authorization      *domainbilling.UsageAuthorization
+	Source             string
+	Operation          string
 	UserID             uint
 	ConversationID     uint
 	PlatformModelName  string
@@ -280,9 +282,11 @@ type ModelPricingInput struct {
 
 // UsageListFilter 描述用户用量账本的筛选和排序条件。
 type UsageListFilter struct {
-	Query  string
-	Status string
-	Sort   string
+	Query     string
+	Status    string
+	Sort      string
+	Source    string
+	Operation string
 }
 
 // UsageLogListFilter 描述管理员调用日志筛选和排序条件。
@@ -1377,7 +1381,7 @@ func (s *Service) freezeNativeToolPricing(ctx context.Context, authorization *do
 	authorization.NativeToolKeys = make(map[string]bool)
 	for _, price := range nativetool.PricingDefinitionsWithOverridesFromDefinitions(raw, definitions) {
 		amount := int64(0)
-		if enabled && price.Billable && price.Unit == "call" {
+		if enabled && price.Billable && (price.Unit == "call" || (authorization.DirectBalancePricing != nil && price.Unit == "search")) {
 			amount = price.PriceNanousd
 		}
 		authorization.NativeToolPricing[price.ToolKey] = domainbilling.NativeToolPrice{Provider: strings.ToLower(price.Provider), ServiceName: price.Label, NanousdPerCall: amount, ImagePricingJSON: price.ImagePricingJSON}
@@ -1885,7 +1889,10 @@ func (s *Service) BuildUsageLedger(ctx context.Context, input UsagePricingInput)
 	}
 	var groupRatePercent int = 100
 	var subGroupID *uint
-	if mode != "self" {
+	if frozen := input.Authorization; frozen != nil && frozen.DirectBalancePricing != nil {
+		groupRatePercent, subGroupID = frozen.DirectBalancePricing.GroupRatePercent, frozen.DirectBalancePricing.GroupID
+		rateMultiplier = composeRatePercent(rateMultiplier, groupRatePercent)
+	} else if mode != "self" {
 		snap, snapErr := s.GetCurrentSubscriptionSnapshot(ctx, input.UserID, time.Now())
 		if snapErr != nil {
 			return nil, snapErr
@@ -1900,9 +1907,20 @@ func (s *Service) BuildUsageLedger(ctx context.Context, input UsagePricingInput)
 		}
 		rateMultiplier = composeRatePercent(rateMultiplier, groupRatePercent)
 	}
-	pricing, err := s.repo.GetModelPricing(ctx, platformModelName)
-	if err != nil && !errors.Is(err, repository.ErrNotFound) {
-		return nil, err
+	var pricing *domainbilling.ModelPricing
+	fundingSource := ""
+	if frozen := input.Authorization; frozen != nil && frozen.DirectBalancePricing != nil {
+		pricing = &frozen.DirectBalancePricing.Pricing
+		if pricing.PlatformModelName != platformModelName {
+			return nil, ErrModelPricingRequired
+		}
+		input.BillingAt = frozen.DirectBalancePricing.BillingAt
+		fundingSource = domainbilling.UsageFundingBalanceOnly
+	} else {
+		pricing, err = s.repo.GetModelPricing(ctx, platformModelName)
+		if err != nil && !errors.Is(err, repository.ErrNotFound) {
+			return nil, err
+		}
 	}
 	if frozen := input.Authorization; frozen != nil && frozen.ModelImagePricing != nil {
 		if frozen.ModelImagePricing.PlatformModelName != platformModelName {
@@ -2313,6 +2331,9 @@ func (s *Service) BuildUsageLedger(ctx context.Context, input UsagePricingInput)
 	ledger := &domainbilling.UsageLedger{
 		UserID:              input.UserID,
 		RefNo:               refNo,
+		Source:              strings.TrimSpace(input.Source),
+		Operation:           strings.TrimSpace(input.Operation),
+		FundingSource:       fundingSource,
 		ConversationID:      input.ConversationID,
 		ProviderProtocol:    providerProtocol,
 		UpstreamName:        strings.TrimSpace(input.UpstreamName),
@@ -2857,9 +2878,11 @@ func (s *Service) buildUsageServiceItem(ctx context.Context, input ServiceUsageI
 func (s *Service) ListUsage(ctx context.Context, userID uint, page int, pageSize int, filter UsageListFilter) ([]domainbilling.UsageLedger, int64, error) {
 	offset, limit := pagination.Offset(page, pageSize)
 	return s.repo.ListUsageByUser(ctx, userID, repository.UsageListFilter{
-		Query:  filter.Query,
-		Status: filter.Status,
-		Sort:   filter.Sort,
+		Query:     filter.Query,
+		Status:    filter.Status,
+		Sort:      filter.Sort,
+		Source:    filter.Source,
+		Operation: filter.Operation,
 	}, offset, limit)
 }
 

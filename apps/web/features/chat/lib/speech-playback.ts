@@ -9,7 +9,7 @@ import { splitNormalizedSpeech, type SpeechSegmentLimits } from "@/features/chat
 
 export type SpeechPlaybackState = { messageID: string; status: "idle" | "loading" | "playing" | "paused" | "error" };
 type SpeechPlaybackError = "configurationChanged" | "failed" | "generationInterrupted" | "networkError" | "serviceUnavailable" | "tooLong";
-export type SpeechPlaybackOutput = SpeechSynthesisOptions & { model?: string; configurationVersion?: string; maxWeightedCharacters?: number; maxTextBytes?: number; autoReadEnabled?: boolean };
+export type SpeechPlaybackOutput = SpeechSynthesisOptions & { model?: string; configurationVersion?: string; sampleRate?: number; maxWeightedCharacters?: number; maxTextBytes?: number; autoReadEnabled?: boolean };
 type SpeechPlaybackConfig = { scope: string; user: string; token: string; output?: SpeechPlaybackOutput; refreshOutput: () => Promise<SpeechPlaybackOutput | undefined> };
 type SpeechPlaybackSnapshot = SpeechPlaybackOutput & Pick<SpeechPlaybackConfig, "scope" | "user" | "token">;
 const idle: SpeechPlaybackState = { messageID: "", status: "idle" };
@@ -51,7 +51,7 @@ export function splitSpeechText(text: string, limits: SpeechSegmentLimits = {}) 
 function controlsKey(output: SpeechPlaybackOutput) { return JSON.stringify([output.provider, output.model, output.configurationVersion, "wav", output.voice, output.speed, output.style]); }
 function outputChanged(previous: SpeechPlaybackOutput | undefined, next: SpeechPlaybackOutput | undefined) {
   return previous !== next && (!previous || !next || controlsKey(previous) !== controlsKey(next) ||
-    previous.maxWeightedCharacters !== next.maxWeightedCharacters || previous.maxTextBytes !== next.maxTextBytes);
+    previous.sampleRate !== next.sampleRate || previous.maxWeightedCharacters !== next.maxWeightedCharacters || previous.maxTextBytes !== next.maxTextBytes);
 }
 function synthesisKey(text: string, snapshot: SpeechPlaybackSnapshot) { return JSON.stringify([snapshot.scope, snapshot.user, controlsKey(snapshot), text]); }
 function rememberSynthesis(text: string, snapshot: SpeechPlaybackSnapshot, result: SpeechSynthesis) {
@@ -147,6 +147,17 @@ const AUDIO_MAX_SAMPLE_RATE = 48000;
 const AUDIO_PREBUFFER_SECONDS = 1.2;
 const AUDIO_QUEUE_AHEAD_SECONDS = 0.6;
 const AUDIO_START_LEAD_SECONDS = 0.025;
+
+function createPlaybackContext(rate = 24000) {
+  // At the PCM rate, adjacent sources share a sample grid. The browser then
+  // converts the continuous mix to the device rate once, across all boundaries.
+  const sampleRate = Number.isInteger(rate) && rate >= 8000 && rate <= AUDIO_MAX_SAMPLE_RATE ? rate : 24000;
+  try { return new AudioContext({ sampleRate }); }
+  catch (error) {
+    if (!(error instanceof DOMException && error.name === "NotSupportedError")) throw error;
+    return new AudioContext();
+  }
+}
 
 async function readAudioChunk(reader: ReadableStreamDefaultReader<Uint8Array>, signal: AbortSignal, timeout: boolean) {
   const read = reader.read();
@@ -294,7 +305,7 @@ export async function playSpeech(messageID: string, text: string, onError: (reas
   }
   stopSpeechPlayback();
   if (!normalized && !options.stream) return;
-  const context = new AudioContext();
+  const context = createPlaybackContext(start.output.sampleRate);
   const playback: NonNullable<typeof active> = {
     ...createSpeechPlaybackLifecycle(context, messageID, (status) => { if (active === playback && state.status !== status) update({ messageID, status }); }, () => { if (active === playback) stopSpeechPlayback(); }),
     identity, text: normalized, stream: options.stream,
@@ -312,7 +323,7 @@ export async function playSpeech(messageID: string, text: string, onError: (reas
     const snapshot = { ...output, scope: start.scope, user: start.user, token: config?.token ?? start.token };
     const source = options.stream ?? createReplySpeechStream(messageID);
     if (!options.stream) source.finish(text);
-    const queue = createSpeechSegmentQueue(source, output, signal, stopSpeechPlayback);
+    const queue = createSpeechSegmentQueue(source, output, signal, stopSpeechPlayback, Boolean(options.autoRead) || !source.snapshot.done);
     let recoveries = options.autoRead ? 2 : 0;
     const ensureActive = () => { if (active !== playback || config?.scope !== snapshot.scope || signal.aborted || isRecordingActive()) throw abortError(); };
     const recover = async () => {

@@ -877,6 +877,18 @@ func (r *Repo) DeleteAccountHard(ctx context.Context, userID uint) error {
 			run   func(*gorm.DB) error
 		}{
 			{
+				label: "chat_camera_history_pages",
+				run: func(db *gorm.DB) error {
+					return db.Unscoped().Where("user_id = ?", userID).Delete(&models.CameraHistoryPage{}).Error
+				},
+			},
+			{
+				label: "chat_camera_quick_analyses",
+				run: func(db *gorm.DB) error {
+					return db.Unscoped().Where("user_id = ?", userID).Delete(&models.CameraQuickAnalysis{}).Error
+				},
+			},
+			{
 				label: "identity_credentials",
 				run: func(db *gorm.DB) error {
 					return db.Unscoped().Where("user_id = ?", userID).Delete(&models.UserCredential{}).Error

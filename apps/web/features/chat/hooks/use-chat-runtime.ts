@@ -6,6 +6,7 @@ import type { InputLimitReason } from "@/shared/lib/input-limit";
 import * as React from "react";
 import { useChatBranchState } from "@/features/chat/hooks/use-chat-branch-state";
 import { useChatSubmitStream } from "@/features/chat/hooks/use-chat-submit-stream";
+import type { ChatCameraBinding } from "@/features/chat/model/chat-camera-question";
 import type { ChatModelOption, PendingAttachment, PendingExchangeMap } from "@/features/chat/types/chat-runtime";
 import type { ChatAreaMessage } from "@/features/chat/types/messages";
 import type {
@@ -94,6 +95,8 @@ export function useChatRuntime({
   resetToken,
   messages,
   activeConversation,
+  cameraBinding,
+  onCameraQuoteRejected,
   selectedPlatformModelName,
   modelOptions,
   selectedToolIDs,
@@ -135,6 +138,8 @@ export function useChatRuntime({
   resetToken: number;
   messages: MessageDTO[];
   activeConversation: ConversationDTO | null;
+  cameraBinding?: ChatCameraBinding;
+  onCameraQuoteRejected?: (conversationID: string) => void;
   selectedPlatformModelName: string;
   modelOptions: ChatModelOption[];
   selectedToolIDs: number[];
@@ -219,6 +224,8 @@ export function useChatRuntime({
     conversationID,
     conversationScopeKey,
     activeConversation,
+    cameraBinding,
+    onCameraQuoteRejected,
     selectedPlatformModelName,
     modelOptions,
     selectedToolIDs,

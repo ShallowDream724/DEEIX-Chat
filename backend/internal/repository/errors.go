@@ -21,6 +21,7 @@ var (
 	ErrInsufficientBalance = errors.New("insufficient balance")
 	// ErrUsageReservationLimitExceeded 表示用户活跃付费调用数量达到上限。
 	ErrUsageReservationLimitExceeded = errors.New("usage reservation limit exceeded")
+	ErrUsageBudgetExceeded           = errors.New("usage source budget exceeded")
 	// ErrRedemptionUnavailable 表示兑换码不可用。
 	ErrRedemptionUnavailable = errors.New("redemption unavailable")
 	// ErrRedemptionExhausted 表示兑换码总次数耗尽。

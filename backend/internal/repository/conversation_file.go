@@ -51,7 +51,8 @@ type FileBatchRepository interface {
 
 // DeleteFileObjectOptions 定义文件对象删除的仓储约束。
 type DeleteFileObjectOptions struct {
-	RequireUnreferenced bool
+	RequireUnreferenced  bool
+	ProtectCameraHistory bool
 }
 
 // UploadRepository 封装上传、去重和配额能力。

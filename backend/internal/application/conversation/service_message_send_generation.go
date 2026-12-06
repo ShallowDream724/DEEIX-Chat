@@ -96,6 +96,13 @@ func (s *Service) prepareRouteGeneration(ctx context.Context, input routeGenerat
 		reasoningContentPassback: reasoningContentPassback,
 	}
 
+	if messageInput.CameraMode != "" && plan.routeConfig.InputLimits != nil {
+		limits := *plan.routeConfig.InputLimits
+		if limits.ImageCount <= 0 || limits.ImageCount > 8 {
+			limits.ImageCount = 8
+		}
+		plan.routeConfig.InputLimits = &limits
+	}
 	llmMessages := withDeepSeekRequestDate(promptPlan.Messages, route, gen.requestDateContext)
 	if deepseekmodel.IsFlash(route.UpstreamModel) {
 		llmMessages = restoreDeepSeekURLContext(llmMessages)
@@ -322,6 +329,9 @@ func (c *generationCall) finalizeNonStreamingOutput(output *llm.GenerateOutput, 
 		}
 	}
 	cleanText, _ := syncUpstreamOutputTrace(r.traceRecorder, output, r.runID)
+	if r.input.CameraMode != "" {
+		cleanText = cameraFinalText(output)
+	}
 	output.Text = cleanText
 	if emitVisible {
 		return c.emitVisibleDelta(cleanText)
@@ -393,6 +403,7 @@ func (c *generationCall) handleStreamEvent(generationCtx context.Context, curren
 		r.attemptHadSideEffect = true
 	}
 	if event.ToolPreamble != "" {
+		emitEvent(r.input.OnEvent, "tool_turn_started", nil)
 		c.preambles.stage(r.traceRecorder, event)
 		c.visibleText.Reset()
 		c.thinkingRouter = &thinkingDeltaRouter{}
@@ -402,6 +413,10 @@ func (c *generationCall) handleStreamEvent(generationCtx context.Context, curren
 			c.observation.markObservable()
 		}
 		syncStreamingServerToolTrace(r.traceRecorder, *event.ServerToolCall, r.runID, c.observedServerTools)
+	}
+	if r.input.CameraMode != "" && !event.FinalAnswer {
+		// A provider can still turn this item into a tool preamble. Wait for its completed output.
+		return nil
 	}
 	if r.onDelta == nil || event.Delta == "" {
 		return nil
@@ -560,7 +575,11 @@ func (r *messageGenerationRunner) generate(ctx context.Context, currentInput llm
 	call.firstEventTiming.record(time.Now(), "none", streamErr != nil)
 	r.recordNativeToolUsage(output)
 	generateErr = streamErr
-	if streamErr != nil {
+	if generateErr == nil && r.input.CameraMode != "" && cameraQuickStreamingProtocol(r.routeConfig.Protocol) &&
+		(output == nil || len(output.ToolCalls) == 0 && !output.ResponseCompleted) {
+		generateErr = llm.MarkRequestAccepted(ErrMessageGenerationInterrupted)
+	}
+	if generateErr != nil {
 		call.recordPartialUsage(output)
 	}
 	if generateErr == nil {
@@ -576,7 +595,17 @@ func (r *messageGenerationRunner) generate(ctx context.Context, currentInput llm
 			}
 		}
 		if output != nil {
-			if output.HasToolPreambles() || (len(output.ServerToolCalls) > 0 && call.visibleText.Len() == 0) {
+			if r.input.CameraMode != "" {
+				final := cameraFinalText(output)
+				if suffix, ok := strings.CutPrefix(final, call.visibleText.String()); ok {
+					if suffix != "" {
+						generateErr = call.emitVisibleDelta(suffix)
+					}
+				} else {
+					generateErr = ErrVisionInvalidResult
+				}
+				output.Text = final
+			} else if output.HasToolPreambles() || (len(output.ServerToolCalls) > 0 && call.visibleText.Len() == 0) {
 				output.Text = syncUpstreamOutputThinking(nil, output)
 				r.usage.reconcileCallVisibleText(nativeToolOutputEstimateText(output, output.Text))
 			} else {

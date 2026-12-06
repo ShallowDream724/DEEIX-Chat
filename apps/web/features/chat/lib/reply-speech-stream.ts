@@ -1,75 +1,116 @@
 import { createSpeechSegmenter, type ReplySpeechSnapshot, type SpeechSegmentLimits } from "./speech-segments";
 
-type ToolEvent = { eventID?: string; roundID?: string; eventType?: string; phase?: string; stage?: string; type?: string };
+type ToolEvent = { eventID?: string; roundID?: string; eventType?: string; phase?: string; stage?: string; status?: string };
 type ProcessUpdate = { block?: ToolEvent; trace?: { events?: ToolEvent[] } | null };
 
 export function createReplySpeechStream(id: string) {
-  let snapshot: ReplySpeechSnapshot = { markdown: "", done: false, turn: 0 };
+  let markdown = "";
+  let done = false;
+  let hasText = false;
   let finalText: string | undefined;
   let completedPlan: { limits: string; parts: string[] } | undefined;
   let discarded = false;
   let stopRequested = false;
-  let precedingText = "";
-  const tools = new Set<string>();
+  let hasExplicitBoundaries = false;
+  const turnEnds: number[] = [];
+  const legacyRounds = new Set<string>();
   const listeners = new Set<() => void>();
-  const update = (next: ReplySpeechSnapshot) => {
-    if (snapshot.done) return;
-    snapshot = next;
+  const changed = () => {
     for (const listener of listeners) listener();
   };
-  const toolStarted = () => {
-    precedingText += snapshot.markdown;
-    update({ markdown: "", done: false, turn: snapshot.turn + 1 });
+  const getTurn = (turn: number): ReplySpeechSnapshot => {
+    const end = turnEnds[turn];
+    return { markdown: markdown.slice(turnEnds[turn - 1] ?? 0, end), done: done || end !== undefined && end <= markdown.length, turn };
+  };
+  const addBoundary = (offset: number) => {
+    if (offset <= (turnEnds.at(-1) ?? 0)) return;
+    turnEnds.push(offset);
+    changed();
+  };
+  const toolStarted = (textOffset?: number) => {
+    if (done) return;
+    if (textOffset !== undefined && Number.isSafeInteger(textOffset) && textOffset >= 0) {
+      hasExplicitBoundaries = true;
+      addBoundary(textOffset);
+    } else {
+      addBoundary(markdown.length);
+    }
   };
   const finish = (content?: string) => {
-    if (snapshot.done) return;
+    if (done) return;
     finalText = content;
-    update({ ...snapshot, markdown: content ?? snapshot.markdown, done: true });
+    // A retained turn marker can arrive before its text checkpoint. When only
+    // the terminal reply is available, finish the text we have at that boundary.
+    if ((turnEnds.at(-1) ?? 0) > markdown.length) {
+      while ((turnEnds.at(-1) ?? 0) > markdown.length) turnEnds.pop();
+      if (markdown.length > (turnEnds.at(-1) ?? 0)) turnEnds.push(markdown.length);
+    }
+    if (content !== undefined) {
+      const answerOffset = turnEnds.at(-1) ?? 0;
+      // Older servers can stream a preamble without sending a boundary. Keep a
+      // complete answer already present as the suffix of that visible text.
+      if (answerOffset || !content || !markdown.endsWith(content)) {
+        markdown = markdown.slice(0, answerOffset) + content;
+      }
+      hasText = Boolean(markdown.trim());
+    }
+    done = true;
+    changed();
   };
   const discard = () => {
     if (discarded) return;
     discarded = true;
     completedPlan = undefined;
-    snapshot = { ...snapshot, markdown: "", done: true };
-    for (const listener of listeners) listener();
+    markdown = "";
+    hasText = false;
+    done = true;
+    changed();
   };
   return {
     id,
-    get snapshot() { return snapshot; },
+    get snapshot() { return { ...getTurn(turnEnds.length), done }; },
+    get hasText() { return hasText; },
     get discarded() { return discarded; },
-    matchesText(text: string) { return !discarded && snapshot.done && text === (finalText ?? snapshot.markdown); },
+    matchesText(text: string) { return !discarded && done && text === (finalText ?? getTurn(turnEnds.length).markdown); },
+    getTurn,
+    getSavedReply(): ReplySpeechSnapshot {
+      return { ...getTurn(turnEnds.length), markdown: finalText ?? getTurn(turnEnds.length).markdown };
+    },
     readPlan(limits: string) { return completedPlan?.limits === limits ? completedPlan.parts : undefined; },
     savePlan(limits: string, parts: string[]) {
-      // A live playback may have queued text from earlier tool turns. Replay
-      // projects the saved reply instead of reusing that playback's plan.
-      if (snapshot.turn === 0) completedPlan = { limits, parts };
+      if (!turnEnds.length && (finalText === undefined || finalText === markdown)) completedPlan = { limits, parts };
     },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
     append(delta: string) {
-      update({ ...snapshot, markdown: snapshot.markdown + delta });
+      if (done || !delta) return;
+      markdown += delta;
+      hasText ||= Boolean(delta.trim());
+      changed();
     },
     replace(fullText: string) {
-      if (fullText.startsWith(precedingText)) update({ ...snapshot, markdown: fullText.slice(precedingText.length) });
+      if (done || markdown.startsWith(fullText)) return;
+      markdown = fullText;
+      hasText = Boolean(markdown.trim());
+      changed();
     },
     toolStarted,
     process({ block, trace }: ProcessUpdate) {
-      const events = trace?.events?.filter((event) => event.stage === "tool" || event.phase === "tools" || event.eventType === "tool") ?? [];
-      if (!events.length && block && (block.stage === "tool" || block.type === "tools")) events.push(block);
-      let started = false;
-      for (const event of events) {
-        const key = event.roundID || event.eventID;
-        if (!key || tools.has(key)) continue;
-        tools.add(key);
-        started = true;
-      }
-      if (started) toolStarted();
+      // Old servers signalled a live tool round through their trace block.
+      // Completed trace snapshots can describe tools from much earlier.
+      if (hasExplicitBoundaries || done) return;
+      const event = block ?? trace?.events?.at(-1);
+      if (!event || event.status !== "streaming" || !(event.stage === "tool" || event.phase === "tools" || event.eventType === "tool")) return;
+      const key = event.roundID || event.eventID;
+      if (!key || legacyRounds.has(key)) return;
+      legacyRounds.add(key);
+      toolStarted();
     },
     requestStop() { stopRequested = true; },
     settle(content?: string, stopped = stopRequested) {
-      if (snapshot.done) return;
+      if (done) return;
       if (content !== undefined || stopped) finish(content);
       else discard();
     },
@@ -90,12 +131,13 @@ export function registerReplySpeechStream(id: string) {
 export function findReplySpeechStream(id: string) { return recent.get(id); }
 
 /** A single playback reads the head while at most one more segment is available to prefetch. */
-export function createSpeechSegmentQueue(source: ReplySpeechStream, limits: SpeechSegmentLimits, signal: AbortSignal, onDiscard?: () => void) {
+export function createSpeechSegmentQueue(source: ReplySpeechStream, limits: SpeechSegmentLimits, signal: AbortSignal, onDiscard?: () => void, includePreambles = !source.snapshot.done) {
   const segment = createSpeechSegmenter(limits);
   const planKey = JSON.stringify([limits.maxWeightedCharacters, limits.maxTextBytes]);
   const replay = source.readPlan(planKey);
   const pending: string[] = replay?.slice() ?? [];
   const plan: string[] = [];
+  let turn = 0;
   let error: unknown;
   let wake: (() => void) | undefined;
   let prefetch: (() => void) | undefined;
@@ -107,9 +149,20 @@ export function createSpeechSegmentQueue(source: ReplySpeechStream, limits: Spee
       return;
     }
     try {
-      const parts = segment(source.snapshot);
-      pending.push(...parts);
-      plan.push(...parts);
+      if (includePreambles) {
+        while (turn <= source.snapshot.turn) {
+          const snapshot = source.getTurn(turn);
+          const parts = segment(snapshot);
+          pending.push(...parts);
+          plan.push(...parts);
+          if (!snapshot.done) break;
+          turn++;
+        }
+      } else {
+        const parts = segment(source.getSavedReply());
+        pending.push(...parts);
+        plan.push(...parts);
+      }
       if (source.snapshot.done) source.savePlan(planKey, plan);
     } catch (failure) { error = failure; }
     wake?.();

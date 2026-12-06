@@ -288,7 +288,12 @@ func (s *Service) UploadFile(ctx context.Context, input UploadFileInput) (*Uploa
 		return nil, err
 	}
 	category := inferFileCategory(detectedMIME, normalizedName)
-	if category != fileCategoryImage || !canonicalSourceMetadata(detectedMIME, metadata, cfg.ImageMaxDimension) {
+	maxDimension := cfg.ImageMaxDimension
+	isCameraHistory := normalizePurpose(input.Purpose) == cameraHistoryPurpose
+	if isCameraHistory {
+		maxDimension = CameraHistoryImageDimension(cfg)
+	}
+	if category != fileCategoryImage || !canonicalSourceMetadata(detectedMIME, metadata, maxDimension) {
 		source = nil
 	}
 	removeUploadedObject := func(path string) {
@@ -303,6 +308,10 @@ func (s *Service) UploadFile(ctx context.Context, input UploadFileInput) (*Uploa
 	if isDangerousMIME(detectedMIME) {
 		removeUploadedObject(relativePath)
 		return nil, s.errDangerousMIMEType()
+	}
+	if isCameraHistory && (category != fileCategoryImage || metadata.Width <= 0 || metadata.Height <= 0 || max(metadata.Width, metadata.Height) > maxDimension) {
+		removeUploadedObject(relativePath)
+		return nil, s.errInvalidFileReference()
 	}
 	if !isAllowedMIME(detectedMIME, cfg) {
 		removeUploadedObject(relativePath)
@@ -571,7 +580,7 @@ func objectMatchesContent(ctx context.Context, store objectstorage.Store, path s
 
 // DeleteFile 删除文件并回收配额。
 func (s *Service) DeleteFile(ctx context.Context, userID uint, fileID string) (*DeleteFileResult, error) {
-	result, _, err := s.deleteFile(ctx, userID, fileID, repository.DeleteFileObjectOptions{})
+	result, _, err := s.deleteFile(ctx, userID, fileID, repository.DeleteFileObjectOptions{ProtectCameraHistory: true})
 	return result, err
 }
 

@@ -10825,6 +10825,18 @@
                     },
                     {
                         "type": "string",
+                        "description": "业务来源：chat/vision/camera_search",
+                        "name": "source",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "业务操作：quick_analysis/explanation/follow_up",
+                        "name": "operation",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
                         "description": "排序：newest/oldest/tokens_desc/cost_desc/latency_desc",
                         "name": "sort",
                         "in": "query"
@@ -11686,6 +11698,50 @@
                 }
             }
         },
+        "/conversations/camera-question": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "打开本题 AI 精讲",
+                "parameters": [
+                    {
+                        "description": "拍摄页和所选题目版本",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/CameraQuestionRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/CameraQuestionResponseDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    }
+                }
+            }
+        },
         "/conversations/default-model-candidate": {
             "get": {
                 "security": [
@@ -12096,6 +12152,45 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    }
+                }
+            }
+        },
+        "/conversations/{id}/camera-question": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "读取本题精讲模型和报价",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "正式会话 public_id",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/CameraQuestionResponseDoc"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/ConversationErrorDoc"
                         }
@@ -18781,6 +18876,228 @@
                 }
             }
         },
+        "/vision/auto-explanations": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "按当前账号的候选绑定取回已有解析任务",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "候选与选区版本的稳定标识",
+                        "name": "bindingKey",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "指定的重试标识",
+                        "name": "operationId",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/cameraQuickAnalysisResponseDoc"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "multipart/form-data"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "发起或复用当前搜题候选的自动解析",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "JSON 对象，包含候选资料、绑定标识和图序",
+                        "name": "metadata",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "file",
+                        "description": "实拍裁片及其他按图序排列的 JPEG、PNG 或 WebP，可重复提交此字段",
+                        "name": "photos",
+                        "in": "formData",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/cameraQuickAnalysisResponseDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    }
+                }
+            }
+        },
+        "/vision/auto-explanations/{taskID}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "读取自动解析任务及公开正文快照",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "自动解析任务标识",
+                        "name": "taskID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/cameraQuickAnalysisResponseDoc"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    }
+                }
+            }
+        },
+        "/vision/auto-explanations/{taskID}/events": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "snapshot 事件的数据为最新公开任务快照。after 是上次已处理的快照版本。",
+                "produces": [
+                    "text/event-stream"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "订阅自动解析的公开快照事件",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "自动解析任务标识",
+                        "name": "taskID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "已处理的快照版本",
+                        "name": "after",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    }
+                }
+            }
+        },
+        "/vision/auto-explanations/{taskID}/stop": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "停止自动解析运行",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "自动解析任务标识",
+                        "name": "taskID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/cameraQuickAnalysisResponseDoc"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    }
+                }
+            }
+        },
         "/vision/capabilities": {
             "get": {
                 "security": [
@@ -18800,6 +19117,221 @@
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/VisionCapabilitiesResponseDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    }
+                }
+            }
+        },
+        "/vision/history": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "分页读取自己的搜题历史",
+                "parameters": [
+                    {
+                        "enum": [
+                            "single",
+                            "page"
+                        ],
+                        "type": "string",
+                        "description": "拍摄模式",
+                        "name": "mode",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "上一页返回的 nextCursor",
+                        "name": "before",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/CameraHistoryListResponseDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    }
+                }
+            }
+        },
+        "/vision/history/{pageID}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "恢复已保存的题目与候选",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "页面 ID",
+                        "name": "pageID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/CameraHistoryResponseDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "保存搜题历史、选框及已查看的题库结果",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "页面 ID",
+                        "name": "pageID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "首次保存的 baseRevision 为 0",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/CameraHistoryWrite"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/CameraHistoryResponseDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "删除一页搜题历史",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "页面 ID",
+                        "name": "pageID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/ConversationErrorDoc"
                         }
                     },
                     "401": {
@@ -21042,6 +21574,308 @@
                 }
             }
         },
+        "CameraHistoryList": {
+            "type": "object",
+            "required": [
+                "items"
+            ],
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/CameraHistoryPage"
+                    }
+                },
+                "nextCursor": {
+                    "type": "string"
+                }
+            }
+        },
+        "CameraHistoryListResponseDoc": {
+            "type": "object",
+            "required": [
+                "data",
+                "errorMsg"
+            ],
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/CameraHistoryList"
+                },
+                "errorMsg": {
+                    "type": "string"
+                }
+            }
+        },
+        "CameraHistoryPage": {
+            "type": "object",
+            "required": [
+                "captureMode",
+                "createdAt",
+                "fileID",
+                "pageID",
+                "questionCount",
+                "revision"
+            ],
+            "properties": {
+                "captureMode": {
+                    "type": "string"
+                },
+                "createdAt": {
+                    "type": "string"
+                },
+                "fileID": {
+                    "type": "string"
+                },
+                "pageID": {
+                    "type": "string"
+                },
+                "preview": {
+                    "$ref": "#/definitions/CameraHistoryPreview"
+                },
+                "questionCount": {
+                    "type": "integer"
+                },
+                "revision": {
+                    "type": "integer"
+                },
+                "snapshot": {
+                    "type": "object"
+                }
+            }
+        },
+        "CameraHistoryPreview": {
+            "type": "object",
+            "required": [
+                "height",
+                "rotation",
+                "width",
+                "x",
+                "y"
+            ],
+            "properties": {
+                "height": {
+                    "type": "number"
+                },
+                "rotation": {
+                    "type": "integer"
+                },
+                "width": {
+                    "type": "number"
+                },
+                "x": {
+                    "type": "number"
+                },
+                "y": {
+                    "type": "number"
+                }
+            }
+        },
+        "CameraHistoryResponseDoc": {
+            "type": "object",
+            "required": [
+                "data",
+                "errorMsg"
+            ],
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/CameraHistoryPage"
+                },
+                "errorMsg": {
+                    "type": "string"
+                }
+            }
+        },
+        "CameraHistoryWrite": {
+            "type": "object",
+            "required": [
+                "baseRevision",
+                "captureMode",
+                "fileID",
+                "questionCount",
+                "snapshot"
+            ],
+            "properties": {
+                "baseRevision": {
+                    "type": "integer"
+                },
+                "captureMode": {
+                    "type": "string"
+                },
+                "fileID": {
+                    "type": "string"
+                },
+                "preview": {
+                    "$ref": "#/definitions/CameraHistoryPreview"
+                },
+                "questionCount": {
+                    "type": "integer"
+                },
+                "snapshot": {
+                    "type": "object"
+                }
+            }
+        },
+        "CameraQuestionChat": {
+            "type": "object",
+            "required": [
+                "conversationID",
+                "initialRunID",
+                "mode",
+                "model",
+                "modes",
+                "requiresSelection"
+            ],
+            "properties": {
+                "conversationID": {
+                    "type": "string"
+                },
+                "initialRunID": {
+                    "type": "string"
+                },
+                "mode": {
+                    "type": "string"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "modes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/CameraQuestionMode"
+                    }
+                },
+                "requiresSelection": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "CameraQuestionMode": {
+            "type": "object",
+            "required": [
+                "id",
+                "model",
+                "quote"
+            ],
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "pricing": {
+                    "$ref": "#/definitions/PublicModelPricingResponse"
+                },
+                "quote": {
+                    "type": "string"
+                }
+            }
+        },
+        "CameraQuestionRequest": {
+            "type": "object",
+            "required": [
+                "cropVersion",
+                "locale",
+                "pageID",
+                "questionID",
+                "title"
+            ],
+            "properties": {
+                "cropVersion": {
+                    "type": "string",
+                    "maxLength": 32768
+                },
+                "locale": {
+                    "type": "string",
+                    "maxLength": 16
+                },
+                "pageID": {
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "questionID": {
+                    "type": "string",
+                    "maxLength": 256
+                },
+                "title": {
+                    "type": "string",
+                    "maxLength": 200
+                }
+            }
+        },
+        "CameraQuestionResponseDoc": {
+            "type": "object",
+            "required": [
+                "data",
+                "errorMsg"
+            ],
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/CameraQuestionChat"
+                },
+                "errorMsg": {
+                    "type": "string"
+                }
+            }
+        },
+        "CameraQuickAnalysis": {
+            "type": "object",
+            "required": [
+                "bindingKey",
+                "markdown",
+                "retryable",
+                "status",
+                "taskId",
+                "updatedAt",
+                "version"
+            ],
+            "properties": {
+                "bindingKey": {
+                    "type": "string"
+                },
+                "markdown": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "retryable": {
+                    "type": "boolean"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "taskId": {
+                    "type": "string"
+                },
+                "updatedAt": {
+                    "type": "string"
+                },
+                "verdict": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "CameraQuickAnalysisCapability": {
+            "type": "object",
+            "required": [
+                "available"
+            ],
+            "properties": {
+                "available": {
+                    "type": "boolean"
+                },
+                "modelName": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                }
+            }
+        },
         "Capabilities": {
             "type": "object",
             "required": [
@@ -21287,6 +22121,8 @@
             "required": [
                 "allowedMIMETypes",
                 "audioMaxBytes",
+                "cameraHistoryImageMaxDimension",
+                "cameraHistoryImagePolicyVersion",
                 "capabilityMode",
                 "docMaxBytes",
                 "effectiveAudioMaxBytes",
@@ -21317,6 +22153,12 @@
                 },
                 "audioMaxBytes": {
                     "type": "integer"
+                },
+                "cameraHistoryImageMaxDimension": {
+                    "type": "integer"
+                },
+                "cameraHistoryImagePolicyVersion": {
+                    "type": "string"
                 },
                 "capabilityMode": {
                     "type": "string"
@@ -22824,6 +23666,9 @@
                 "userID"
             ],
             "properties": {
+                "cameraMode": {
+                    "type": "string"
+                },
                 "contextPolicyJSON": {
                     "type": "string"
                 },
@@ -32190,6 +33035,16 @@
                         "edit"
                     ]
                 },
+                "cameraMode": {
+                    "type": "string",
+                    "enum": [
+                        "standard",
+                        "advanced"
+                    ]
+                },
+                "cameraQuote": {
+                    "type": "string"
+                },
                 "clientRunID": {
                     "type": "string",
                     "maxLength": 64
@@ -35700,6 +36555,9 @@
                 "durationSeconds": {
                     "type": "integer"
                 },
+                "fundingSource": {
+                    "type": "string"
+                },
                 "id": {
                     "type": "integer"
                 },
@@ -35716,6 +36574,9 @@
                     "type": "string"
                 },
                 "modelVendor": {
+                    "type": "string"
+                },
+                "operation": {
                     "type": "string"
                 },
                 "outputTokens": {
@@ -35737,6 +36598,9 @@
                     "type": "string"
                 },
                 "serviceTier": {
+                    "type": "string"
+                },
+                "source": {
                     "type": "string"
                 },
                 "updatedAt": {
@@ -36653,6 +37517,7 @@
         "VisionCapabilities": {
             "type": "object",
             "required": [
+                "cameraQuickAnalysis",
                 "enabled",
                 "maxPageBytes",
                 "maxPages",
@@ -36662,6 +37527,9 @@
                 "suggestionsEnabled"
             ],
             "properties": {
+                "cameraQuickAnalysis": {
+                    "$ref": "#/definitions/CameraQuickAnalysisCapability"
+                },
                 "enabled": {
                     "type": "boolean"
                 },
@@ -36969,6 +37837,21 @@
                 "version": {
                     "type": "integer",
                     "minimum": 1
+                }
+            }
+        },
+        "cameraQuickAnalysisResponseDoc": {
+            "type": "object",
+            "required": [
+                "data",
+                "errorMsg"
+            ],
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/CameraQuickAnalysis"
+                },
+                "errorMsg": {
+                    "type": "string"
                 }
             }
         }

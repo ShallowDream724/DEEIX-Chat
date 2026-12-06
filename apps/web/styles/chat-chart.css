@@ -1,0 +1,42 @@
+/* Colors are scoped to message charts. Some theme palettes use soft surface
+   colors for dashboard fills; a two-pixel line needs more contrast on a card. */
+[data-message-chart] {
+  --plot-1: #ad4d2f;
+  --plot-2: #7453ab;
+  --plot-3: #227567;
+  --plot-4: #386a9b;
+  --plot-5: #a14671;
+  --plot-axis: color-mix(in srgb, var(--card-foreground) 76%, var(--card));
+  --plot-min-lightness: 0;
+  --plot-max-lightness: 0.6;
+}
+.dark [data-message-chart] {
+  --plot-1: #e08b67;
+  --plot-2: #b19aef;
+  --plot-3: #72beaa;
+  --plot-4: #83b5df;
+  --plot-5: #db91b2;
+  --plot-min-lightness: 0.7;
+  --plot-max-lightness: 1;
+}
+/* The default, graphite, ink and sepia palettes repeat or omit hues. Other
+   presets keep their own hues and chroma, correcting lightness where needed.
+   Earlier WebViews use the categorical colors above. */
+@supports (color: oklch(from red l c h)) {
+  :root:is([data-theme="azure"], [data-theme="cobalt"], [data-theme="lagoon"], [data-theme="ochre"]) [data-message-chart] {
+    --plot-1: oklch(from var(--chart-1) clamp(var(--plot-min-lightness), l, var(--plot-max-lightness)) c h);
+    --plot-2: oklch(from var(--chart-2) clamp(var(--plot-min-lightness), l, var(--plot-max-lightness)) c h);
+    --plot-3: oklch(from var(--chart-3) clamp(var(--plot-min-lightness), l, var(--plot-max-lightness)) c h);
+    --plot-4: oklch(from var(--chart-4) clamp(var(--plot-min-lightness), l, var(--plot-max-lightness)) c h);
+    --plot-5: oklch(from var(--chart-5) clamp(var(--plot-min-lightness), l, var(--plot-max-lightness)) c h);
+  }
+}
+[data-message-chart] :is(.recharts-cartesian-axis-tick-value, .recharts-polar-angle-axis-tick-value, .recharts-polar-radius-axis-tick-value) {
+  fill: var(--plot-axis);
+}
+[data-message-chart] .recharts-label {
+  fill: var(--plot-axis);
+  stroke: var(--card);
+  stroke-width: 2.5px;
+  paint-order: stroke;
+}

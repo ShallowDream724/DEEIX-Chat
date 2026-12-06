@@ -124,9 +124,11 @@ type RedemptionApplyResult struct {
 
 // UsageListFilter 描述用户用量账本的筛选和排序条件。
 type UsageListFilter struct {
-	Query  string
-	Status string
-	Sort   string
+	Query     string
+	Status    string
+	Sort      string
+	Source    string
+	Operation string
 }
 
 // UsageLogListFilter 描述管理员调用日志筛选和排序条件。

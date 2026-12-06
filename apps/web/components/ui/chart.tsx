@@ -129,6 +129,7 @@ function ChartTooltipContent({
   indicator = "dot",
   hideLabel = false,
   hideIndicator = false,
+  numberFormatter,
   label,
   labelFormatter,
   labelClassName,
@@ -140,6 +141,7 @@ function ChartTooltipContent({
   React.ComponentProps<"div"> & {
     hideLabel?: boolean
     hideIndicator?: boolean
+    numberFormatter?: (value: number, dataKey: unknown) => string
     indicator?: "line" | "dot" | "dashed"
     nameKey?: string
     labelKey?: string
@@ -161,8 +163,8 @@ function ChartTooltipContent({
     const key = `${labelKey ?? item?.dataKey ?? item?.name ?? "value"}`
     const itemConfig = getPayloadConfigFromPayload(config, item, key)
     const value =
-      !labelKey && typeof label === "string"
-        ? (config[label]?.label ?? label)
+      !labelKey && (typeof label === "string" || typeof label === "number")
+        ? (config[label]?.label ?? String(label))
         : itemConfig?.label
 
     if (labelFormatter) {
@@ -261,7 +263,7 @@ function ChartTooltipContent({
                       {item.value != null && (
                         <span className="font-mono font-medium text-foreground tabular-nums">
                           {typeof item.value === "number"
-                            ? item.value.toLocaleString()
+                            ? numberFormatter?.(item.value, item.dataKey) ?? item.value.toLocaleString()
                             : String(item.value)}
                         </span>
                       )}

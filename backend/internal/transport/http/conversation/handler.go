@@ -121,6 +121,8 @@ var sendMessageErrorStatuses = []sendMessageErrorStatus{
 	{err: appconversation.ErrInvalidKnowledgeBaseReference, status: http.StatusBadRequest},
 	{err: appconversation.ErrKnowledgeBaseUnavailable, status: http.StatusServiceUnavailable},
 	{err: appconversation.ErrKnowledgeBaseNotReady, status: http.StatusConflict},
+	{err: appconversation.ErrCameraModeUnavailable, status: http.StatusConflict},
+	{err: appconversation.ErrCameraQuestionPhotoRequired, status: http.StatusBadRequest},
 	{err: appconversation.ErrModelRouteNotConfigured, status: http.StatusServiceUnavailable},
 	{err: appconversation.ErrModelAccessDenied, status: http.StatusForbidden},
 	{err: apppersonalprovider.ErrModelUnavailable, status: http.StatusServiceUnavailable},

@@ -9,6 +9,7 @@
     "./auth/provider-icons": "./src/auth/provider-icons.ts",
     "./model-controls/*.json": "./src/model-controls/*.json",
     "./model-controls/labels": "./src/model-controls/labels.ts",
+    "./model-controls/camera-settings": "./src/model-controls/camera-settings.ts",
     "./model-controls/option-policy": "./src/model-controls/option-policy.ts",
     "./models/capability-presets": "./src/models/capability-presets.ts",
     "./chat/tool-result-presentation": "./src/chat/tool-result-presentation.ts",
@@ -16,6 +17,7 @@
     "./chat/tool-detail-cache": "./src/chat/tool-detail-cache.ts",
     "./chat/markdown-table-analyzer": "./src/chat/markdown-table-analyzer.ts",
     "./files/delimited-rows": "./src/files/delimited-rows.ts",
+    "./fixed-decimal": "./src/fixed-decimal.ts",
     "./type-guards": "./src/type-guards.ts",
     "./billing/*": "./src/billing/*.ts",
     ".": {

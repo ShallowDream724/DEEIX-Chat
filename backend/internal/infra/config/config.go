@@ -493,27 +493,34 @@ type Config struct {
 	TurnstileSiteKey             string
 	TurnstileSecretKey           string
 	// 对话配置
-	MaxContextMessages           int
-	ContextMaxTurns              int
-	ContextCompactEnabled        bool
-	UIComponentsEnabled          bool // 是否向模型注入交互式组件目录
-	ContextWindowFallbackTokens  int
-	ContextCompactTriggerPercent int
-	ContextCompactPreserve       int
-	ConversationDefaultModel     string
-	ConversationTaskModel        string
-	VisionInspectEnabled         bool
-	VisionSuggestionsEnabled     bool
-	VisionQuestionsEnabled       bool
-	VisionQuestionBankEnabled    bool
-	VisionInspectModel           string
-	ConversationTitlePrompt      string
-	ConversationLabelsPrompt     string
-	DefaultSystemPrompt          string
-	SkillsPrompt                 string
-	ModelOptionPolicyMode        string
-	ModelOptionAllowedPaths      string
-	ModelOptionDeniedPaths       string
+	MaxContextMessages               int
+	ContextMaxTurns                  int
+	ContextCompactEnabled            bool
+	UIComponentsEnabled              bool // 是否向模型注入交互式组件目录
+	ContextWindowFallbackTokens      int
+	ContextCompactTriggerPercent     int
+	ContextCompactPreserve           int
+	ConversationDefaultModel         string
+	ConversationTaskModel            string
+	VisionInspectEnabled             bool
+	VisionSuggestionsEnabled         bool
+	VisionQuestionsEnabled           bool
+	VisionQuestionBankEnabled        bool
+	CameraQuickAnalysisEnabled       bool
+	CameraQuickAnalysisDailyBudget   int64
+	VisionInspectModel               string
+	CameraExplanationStandardModel   string
+	CameraExplanationAdvancedModel   string
+	CameraExplanationDefaultMode     string
+	CameraExplanationStandardOptions string
+	CameraExplanationAdvancedOptions string
+	ConversationTitlePrompt          string
+	ConversationLabelsPrompt         string
+	DefaultSystemPrompt              string
+	SkillsPrompt                     string
+	ModelOptionPolicyMode            string
+	ModelOptionAllowedPaths          string
+	ModelOptionDeniedPaths           string
 	// 知识库配置
 	KnowledgeBaseEnabled bool
 	// 用户自带 Key（个人模型服务）配置
@@ -530,6 +537,7 @@ type Config struct {
 	// 文件处理配置
 	InputLimitsJSON                      string // 各协议与上游的模型输入预算 JSON
 	ImageMaxDimension                    int    // 图片缩放最大边长（像素），0 = 不缩放
+	CameraHistoryImageMaxDimension       int
 	FileFullContextLimitEnabled          bool   // 是否启用全文注入阈值限制
 	FileFullContextMaxBytes              int64  // 文本文件全文注入阈值（字节），超出不注入
 	FileFullContextMaxTokens             int    // 文本文件全文注入阈值（token）
@@ -789,6 +797,7 @@ func Load() Config {
 		MaxUploadFileBytes:                   DefaultMaxUploadFileBytes,
 		MaxMessageFiles:                      10,
 		ImageMaxDimension:                    1024,
+		CameraHistoryImageMaxDimension:       2560,
 		InputLimitsJSON:                      inputlimits.DefaultConfigJSON(),
 		ExtractSourceMaxBytes:                50 * 1024 * 1024,
 		ExtractResponseMaxBytes:              50 * 1024 * 1024,

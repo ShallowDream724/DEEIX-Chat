@@ -28,6 +28,7 @@ import { useTheme } from "@/shared/components/theme-provider";
 import { GeneralAppearanceSection } from "./general-appearance";
 import { GeneralNotificationsSection } from "./general-notifications";
 import { GeneralProfileSection } from "./general-profile";
+import { GeneralSmartCameraSection } from "./general-smart-camera";
 
 export function SettingsGeneral() {
   const t = useTranslations("settings");
@@ -196,6 +197,10 @@ export function SettingsGeneral() {
         notificationHelpText={notificationHelpText}
         onResponseCompletionNotificationsChange={handleResponseCompletionNotificationsChange}
       />
+
+      <SettingsSectionSeparator />
+
+      <GeneralSmartCameraSection />
 
       <SettingsSectionSeparator />
 

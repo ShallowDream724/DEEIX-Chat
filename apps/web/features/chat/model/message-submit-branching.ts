@@ -1,4 +1,5 @@
 import { toBranchKey } from "@/features/chat/model/chat-thread";
+import type { ChatCameraBinding } from "@/features/chat/model/chat-camera-question";
 import { resolvePersistedPublicID } from "@/features/chat/model/message-submit";
 import type { PendingAttachment, PendingExchange } from "@/features/chat/types/chat-runtime";
 import type { ChatAreaMessage } from "@/features/chat/types/messages";
@@ -34,6 +35,7 @@ export type QueuedChatSubmission = BranchScope & {
   originalDraft?: string;
   attachments: PendingAttachment[];
   platformModelName: string;
+  cameraBinding?: ChatCameraBinding;
   options: ConversationOptions;
   selectedToolIDs: number[];
   selectedSkills: SkillSummaryDTO[];

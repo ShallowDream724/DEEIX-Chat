@@ -18,6 +18,7 @@ function resolveSpeechPlaybackOutput(capabilities: SpeechCapabilities, settings:
     ...resolveSpeechPreferences(capability, settings),
     model: capability.model,
     configurationVersion: capability.configuration_version,
+    sampleRate: capability.sample_rate,
     maxWeightedCharacters: capability.max_weighted_characters,
     maxTextBytes: capability.max_text_bytes,
   };
@@ -29,7 +30,7 @@ export function useChatSpeechPlayback(conversationID: string | null, draftScope:
   const capabilities = useSpeechCapabilities();
   const t = useTranslations("chat.speech");
   const scope = conversationID ?? draftScope;
-  const { provider, voice, speed, style, model, configurationVersion, maxWeightedCharacters, maxTextBytes } = resolveSpeechPlaybackOutput(capabilities, settings) ?? {};
+  const { provider, voice, speed, style, model, configurationVersion, sampleRate, maxWeightedCharacters, maxTextBytes } = resolveSpeechPlaybackOutput(capabilities, settings) ?? {};
   const user = String(auth?.user?.publicID ?? auth?.user?.id ?? auth?.accessToken ?? "");
   const token = auth?.accessToken ?? "";
   const capabilitiesUser = auth?.user?.publicID || token;
@@ -43,15 +44,15 @@ export function useChatSpeechPlayback(conversationID: string | null, draftScope:
     return output && { ...output, autoReadEnabled: loaded && isSpeechAutoReadEnabled(fresh, settings["chat.auto_read_replies"]) };
   }, [token, capabilitiesUser]);
   React.useLayoutEffect(() => {
-    const output = provider ? { provider, voice, speed, style, model, configurationVersion, maxWeightedCharacters, maxTextBytes } : undefined;
+    const output = provider ? { provider, voice, speed, style, model, configurationVersion, sampleRate, maxWeightedCharacters, maxTextBytes } : undefined;
     configureSpeechPlayback({ scope, user, token, output, refreshOutput });
-  }, [scope, user, token, provider, voice, speed, style, model, configurationVersion, maxWeightedCharacters, maxTextBytes, refreshOutput]);
+  }, [scope, user, token, provider, voice, speed, style, model, configurationVersion, sampleRate, maxWeightedCharacters, maxTextBytes, refreshOutput]);
   React.useEffect(() => {
     const attempted = new WeakSet<ReplySpeechStream>();
     function read(conversationID: string, messageID: string, content: string, stream?: ReplySpeechStream) {
       const value = latest.current;
       if (!value.autoReadEnabled || conversationID !== (value.conversationID ?? value.scope) || document.hidden) return;
-      if (stream && attempted.has(stream)) return;
+      if (stream && (attempted.has(stream) || !stream.hasText)) return;
       if (stream) attempted.add(stream);
       void playSpeech(messageID, content, (reason) => toast.error(value.t(reason)), { autoRead: true, stream });
     }

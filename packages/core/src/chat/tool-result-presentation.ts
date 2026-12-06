@@ -1,5 +1,13 @@
 import { parseJSON } from "../type-guards.ts";
 
+// URL parsing uses the host's URL constructor without importing DOM types.
+declare const URL: new (input: string) => {
+  protocol: string;
+  hostname: string;
+  username: string;
+  password: string;
+};
+
 export type ToolResultCategory = "web_search" | "web_read" | "code_execution" | "image_generation" | "shell" | "generic";
 
 export type ToolResultDescriptor = {

@@ -1487,6 +1487,19 @@ func applyGeminiStreamChunk(
 			})
 		}
 	}
+	candidate := firstMapItem(asSlice(parsed["candidates"]))
+	switch reason := getString(candidate["finishReason"]); reason {
+	case "STOP":
+		result.TerminalReason, result.ResponseCompleted, result.FinalAnswer = reason, true, result.Text
+	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "MODEL_ARMOR":
+		result.TerminalReason, result.ResponseRefused = reason, true
+	case "":
+	default:
+		result.TerminalReason = reason
+	}
+	if reason := getStringFromPath(parsed, "promptFeedback", "blockReason"); reason != "" {
+		result.TerminalReason, result.ResponseRefused = reason, true
+	}
 
 	return nil
 }

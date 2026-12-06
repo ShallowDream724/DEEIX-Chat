@@ -870,7 +870,10 @@ func (s *Service) injectConversationImageContext(
 	cfg config.Config,
 	budgets ...inputlimits.Limits,
 ) ([]llm.Message, error) {
-	refs := conversationImageRefs(domainMessages, attachments)
+	return s.injectConversationImageRefs(ctx, messages, conversationImageRefs(domainMessages, attachments), attachments, cfg, firstImageInputLimits(budgets))
+}
+
+func (s *Service) injectConversationImageRefs(ctx context.Context, messages []llm.Message, refs []conversationImageRef, attachments []AttachmentInput, cfg config.Config, limits inputlimits.Limits) ([]llm.Message, error) {
 	if len(refs) == 0 {
 		return messages, nil
 	}
@@ -879,7 +882,6 @@ func (s *Service) injectConversationImageContext(
 	for _, att := range attachments {
 		attachmentByFileID[strings.TrimSpace(att.FileID)] = att
 	}
-	limits := firstImageInputLimits(budgets)
 	maxDim := cfg.ImageMaxDimension
 	cache := s.conversationImageCache(cfg)
 	var store objectstorage.Store

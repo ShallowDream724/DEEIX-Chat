@@ -209,6 +209,8 @@
       "prefilled": "已填入输入框，确认后发送",
       "prefillSkipped": "输入框里已有内容，组件的文字没有填入",
       "openInPanel": "在侧栏打开",
+      "chartData": "查看完整数据",
+      "chartCategory": "分类",
       "panelTitle": "交互组件",
       "closePanel": "关闭侧栏",
       "widgetGenerating": "正在绘制交互图解…",
@@ -426,7 +428,22 @@
       "sizeLimitExceeded": "当前文件超过 {limit} 上限。"
     }
   },
+  "cameraQuestion": {
+    "mode": "精讲模式",
+    "choose": "选择模式",
+    "standard": "通识",
+    "advanced": "推理",
+    "loading": "正在读取精讲模式和报价",
+    "loadFailed": "无法读取精讲模式和报价。",
+    "unavailable": "当前没有可用的精讲模式。你仍可查看已有讲解。",
+    "retry": "重试",
+    "free": "免费",
+    "callPrice": "每次 {price}",
+    "tokenPrice": "每百万 Token 输入 {input} · 输出 {output}"
+  },
   "submit": {
+    "selectCameraMode": "请选择一个精讲模式后再发送。",
+    "cameraQuoteChanged": "精讲模式或报价已更新，请重新选择后再发送。",
     "attachmentOnlyContent": "请参考附件",
     "noModel": "暂无可用模型",
     "selectModelFirst": "请先选择一个模型。",

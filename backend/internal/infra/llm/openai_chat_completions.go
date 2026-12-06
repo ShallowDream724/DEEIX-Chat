@@ -333,6 +333,12 @@ func applyChatStreamEvent(
 	allowTextEncodedToolCalls bool,
 ) error {
 	choice := firstMapItem(asSlice(parsed["choices"]))
+	if reason := getString(choice["finish_reason"]); reason != "" {
+		result.TerminalReason = reason
+	}
+	if getString(asMap(choice["delta"])["refusal"]) != "" || getString(asMap(choice["message"])["refusal"]) != "" || result.TerminalReason == "content_filter" {
+		result.ResponseRefused = true
+	}
 	captureDeepSeekChat(result, asMap(choice["delta"]))
 	if usage := parseServerSideToolUsage(parsed); usage != nil {
 		result.ServerSideToolUsage = usage
@@ -343,7 +349,11 @@ func applyChatStreamEvent(
 			if tool.Status == "" {
 				tool.Status = "in_progress"
 			}
+			previousTools := len(result.ServerToolCalls)
 			tool = appendResponsesServerToolCall(result, tool)
+			if len(result.ServerToolCalls) > previousTools {
+				result.FinalAnswer = ""
+			}
 			if onEvent != nil {
 				if err := onEvent(portllm.GenerateStreamEvent{ServerToolCall: &tool}); err != nil {
 					return err
@@ -356,6 +366,9 @@ func applyChatStreamEvent(
 	}
 
 	delta := extractChatStreamDelta(parsed)
+	if !allowTextEncodedToolCalls && !result.ResponseRefused {
+		result.FinalAnswer += delta
+	}
 	if delta != "" {
 		if allowTextEncodedToolCalls {
 			if err := bufferChatVisibleDelta(result, visibleTextBuffer, delta, onEvent); err != nil {

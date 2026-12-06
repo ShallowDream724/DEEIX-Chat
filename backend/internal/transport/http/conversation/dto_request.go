@@ -116,6 +116,8 @@ type SendMessageRequest struct {
 	ContentType string `json:"contentType" binding:"required,oneof=text markdown image file mixed"`
 	Content     string `json:"content" binding:"required"`
 	Model       string `json:"model,omitempty" binding:"omitempty,max=128"`
+	CameraMode  string `json:"cameraMode,omitempty" binding:"omitempty,oneof=standard advanced"`
+	CameraQuote string `json:"cameraQuote,omitempty" binding:"required_with=CameraMode,omitempty,len=64,hexadecimal"`
 	// Options 为高级参数 JSON：仅管理员生效；普通用户只保留原生工具选择（tools）。
 	Options map[string]any `json:"options,omitempty"`
 	// Controls 为模型控件选择 {控件 id: 取值}，取值为字符串、布尔或数值；未知控件与无效取值被忽略。

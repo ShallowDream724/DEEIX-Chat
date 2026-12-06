@@ -13,12 +13,12 @@ import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
 export function useChatLoadedConversation(
   conversationID: string | null | undefined,
   activeConversation: ConversationDTO | null,
-): ConversationDTO | null {
-  const [loadedConversation, setLoadedConversation] = React.useState<ConversationDTO | null>(null);
+) {
+  const [loaded, setLoaded] = React.useState<{ id: string; conversation: ConversationDTO | null }>();
   React.useEffect(() => {
     const normalizedConversationID = conversationID?.trim() || "";
     if (!normalizedConversationID || activeConversation?.publicID === normalizedConversationID) {
-      setLoadedConversation(null);
+      setLoaded(undefined);
       return;
     }
 
@@ -26,18 +26,19 @@ export function useChatLoadedConversation(
     async function loadConversation() {
       const token = await resolveAccessToken();
       if (!token) {
+        if (!cancelled) setLoaded({ id: normalizedConversationID, conversation: null });
         return;
       }
       const item = await getConversation(token, normalizedConversationID);
       if (cancelled) {
         return;
       }
-      setLoadedConversation(item);
+      setLoaded({ id: normalizedConversationID, conversation: item });
     }
 
     void loadConversation().catch(() => {
       if (!cancelled) {
-        setLoadedConversation(null);
+        setLoaded({ id: normalizedConversationID, conversation: null });
       }
     });
     return () => {
@@ -45,5 +46,6 @@ export function useChatLoadedConversation(
     };
   }, [activeConversation?.publicID, conversationID]);
 
-  return activeConversation ?? (loadedConversation?.publicID === conversationID ? loadedConversation : null);
+  const conversation = activeConversation ?? (loaded?.id === conversationID ? loaded?.conversation ?? null : null);
+  return { conversation, loading: Boolean(conversationID && !activeConversation && loaded?.id !== conversationID) };
 }

@@ -215,6 +215,9 @@ func (s *Service) sendMessageInternal(
 		return nil, ErrConversationNotFound
 	}
 
+	if err := s.PrepareCameraMessage(ctx, conversation, &input); err != nil {
+		return nil, err
+	}
 	branchPreparation, err := s.prepareMessageSendBranch(ctx, &input)
 	if err != nil {
 		retErr = err
@@ -389,6 +392,9 @@ func (s *Service) sendMessageInternal(
 	assistantMessage = pair.assistant
 	s.persistInitialConversationFallbackTitle(ctx, *conversation, *userMessage)
 	traceRecorder = newMessageTraceRecorder(s, ctx, assistantMessage, input.OnEvent)
+	if traceRecorder != nil {
+		traceRecorder.cameraPublicOnly = input.CameraMode != ""
+	}
 	runner.traceRecorder = traceRecorder
 	moderationCoord = s.startModerationRun(ctx, input, runID, userMessage, assistantMessage)
 
@@ -406,13 +412,31 @@ func (s *Service) sendMessageInternal(
 		RequestID:         strings.TrimSpace(input.RequestID),
 	}
 	latencyTiming.enter(sendPreparationRoute, time.Now())
+	excluded, err := s.cameraRouteCandidates(ctx, s.cfg.Snapshot(), routeResolveInput, input)
+	if err != nil {
+		return nil, err
+	}
+	routeResolveInput.ExcludedRouteIDs = excluded
 	route, err := s.routeResolver.ResolveRoute(ctx, routeResolveInput)
 	if err != nil {
 		retErr = mapRouteResolutionError(err)
 		return nil, retErr
 	}
+	originalCameraInput := input
+	input, err = s.configureCameraRoute(ctx, s.cfg.Snapshot(), route, input)
+	if err != nil {
+		return nil, err
+	}
 	runState.route = route
-	if modelChanged || strings.TrimSpace(conversation.Model) != strings.TrimSpace(route.PlatformModelName) {
+	if input.CameraMode != "" {
+		repo, ok := s.repo.(cameraChatRepository)
+		if !ok {
+			return nil, ErrModelRouteNotConfigured
+		}
+		if err = repo.SetCameraMode(ctx, input.UserID, input.ConversationID, input.CameraMode, route.PlatformModelName, inferProvider(route.PlatformModelName), input.CameraQuote); err != nil {
+			return nil, err
+		}
+	} else if modelChanged || strings.TrimSpace(conversation.Model) != strings.TrimSpace(route.PlatformModelName) {
 		conversation.Model = strings.TrimSpace(route.PlatformModelName)
 		conversation.Provider = inferProvider(conversation.Model)
 		if err = s.repo.UpdateConversationModel(ctx, input.ConversationID, conversation.Model, conversation.Provider); err != nil {
@@ -675,7 +699,9 @@ func (s *Service) sendMessageInternal(
 	routePromptInput := messageRoutePromptInput{
 		UIComponentIDs:          input.UIComponentIDs,
 		UserContent:             input.Content,
-		ProjectSystemPrompt:     conversation.ProjectSystemPrompt,
+		ProjectSystemPrompt:     cameraTeachingPrompt(conversation),
+		CameraQuestion:          input.CameraMode != "",
+		CameraEvidence:          cameraEvidence(conversation, contextMessages, userMessage),
 		HTMLVisualPromptEnabled: input.HTMLVisualPromptEnabled,
 		UIComponents:            uiComponents,
 		UIBlockVersion:          input.UIBlockVersion,
@@ -855,7 +881,7 @@ func (s *Service) sendMessageInternal(
 		s.routeResolver.MarkRouteFailure(ctx, failedRoute, failedErr)
 		routeFailureRecorded = true
 
-		routeResolveInput.ExcludedRouteIDs = append([]uint(nil), attemptedRouteIDs...)
+		routeResolveInput.ExcludedRouteIDs = append(append([]uint(nil), excluded...), attemptedRouteIDs...)
 		nextRoute, resolveErr := s.routeResolver.ResolveRoute(ctx, routeResolveInput)
 		if resolveErr != nil {
 			if s.logger != nil {
@@ -872,6 +898,14 @@ func (s *Service) sendMessageInternal(
 
 		previousLocalTools := promptPolicyForRoute(route).LocalTools
 		route = nextRoute
+		if input.CameraMode != "" {
+			gen.input, err = s.configureCameraRoute(ctx, cfg, route, originalCameraInput)
+			if err != nil {
+				return nil, err
+			}
+			previousLocalTools = false
+			input.SelectedToolIDs = gen.input.SelectedToolIDs
+		}
 		if !promptPolicyForRoute(route).LocalTools {
 			toolRuntime = selectedToolRuntime{}
 		} else if !previousLocalTools {

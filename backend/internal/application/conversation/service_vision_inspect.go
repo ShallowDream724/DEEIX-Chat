@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/channel"
+	domainbilling "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/billing"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/background"
@@ -90,23 +91,24 @@ type VisionInspection struct {
 
 const visionQuestionsPrompt = `Locate each worksheet question in reading order. Box the whole stem including its number, its choices, and each figure separately. Keep every line, caption and diagram inside its own box. Group pieces by question, including continuations across pages. Copy the printed number or leave it empty. Set continuesPrevious only for a fragment visibly continuing from an earlier page outside the set. Do not solve. Return only {"questions":[{"label":"第9题","printedLabel":"9","regions":[{"pageId":"1","kind":"stem","box":[10,25,60,900]}]}]}. kind is stem, option or figure. Each box is [top,left,bottom,right] in integers 0–1000 relative to its page. Use an empty questions array if there are no questions.`
 
-const visionSuggestionsPrompt = `Suggest up to three distinct things a person might want to do with these photos. Ground each action in visible content. Write a short action label and a ready-to-send user request for it, in the requested language. Do not perform the action or answer the image. Return only JSON {"suggestions":[{"label":"…","prompt":"…"}]}. Return an empty list if no meaningful action is apparent.`
-
 func (s *Service) InspectVision(ctx context.Context, userID uint, requestID, mode, locale string, pages []VisionPage) (*VisionInspection, error) {
+	return s.InspectVisionWithKey(ctx, userID, requestID, mode, locale, pages, "")
+}
+
+func (s *Service) InspectVisionWithKey(ctx context.Context, userID uint, requestID, mode, locale string, pages []VisionPage, requestKey string) (*VisionInspection, error) {
 	cfg := s.cfg.Snapshot()
 	caps := visionCapabilities(cfg)
-	var prompt string
+	prompt := visionQuestionsPrompt
+	var userPrompt string
 	switch mode {
 	case "questions":
 		if !caps.QuestionsEnabled {
 			return nil, ErrVisionDisabled
 		}
-		prompt = visionQuestionsPrompt
 	case "suggestions":
 		if !caps.SuggestionsEnabled {
 			return nil, ErrVisionDisabled
 		}
-		prompt = visionSuggestionsPrompt
 	default:
 		return nil, ErrVisionInvalidInput
 	}
@@ -116,11 +118,20 @@ func (s *Service) InspectVision(ctx context.Context, userID uint, requestID, mod
 	if len(pages) == 0 || len(pages) > VisionMaxPages || len(locale) > 35 || !visionLocale.MatchString(locale) {
 		return nil, ErrVisionInvalidInput
 	}
+	if mode == "suggestions" {
+		if len(pages) != 1 || (requestKey != "" && !visionPageID.MatchString(requestKey)) {
+			return nil, ErrVisionInvalidInput
+		}
+		locale, prompt, userPrompt = visionSuggestionLanguage(locale)
+	}
 	pageIDs := make(map[string]bool, len(pages))
 	// Keep capture IDs on the server. Short page references save output tokens on
 	// dense worksheets and avoid asking the model to copy client UUIDs verbatim.
 	pageRefs := make(map[string]string, len(pages))
-	parts := []llm.ContentPart{{Kind: "text", Text: "Display language: " + locale + ". Pages follow in order."}}
+	if mode == "questions" {
+		userPrompt = "Display language: " + locale + ". Pages follow in order."
+	}
+	parts := []llm.ContentPart{{Kind: "text", Text: userPrompt}}
 	total := 0
 	for index, page := range pages {
 		if !visionPageID.MatchString(page.ID) || pageIDs[page.ID] || len(page.Data) == 0 {
@@ -131,10 +142,24 @@ func (s *Service) InspectVision(ctx context.Context, userID uint, requestID, mod
 		if len(page.Data) > VisionMaxPageBytes || total > VisionMaxTotalBytes {
 			return nil, ErrFileTooLarge
 		}
-		ref := strconv.Itoa(index + 1)
-		pageRefs[ref] = page.ID
-		parts = append(parts, llm.ContentPart{Kind: "text", Text: "Page ID: " + ref}, llm.ContentPart{Kind: "image", MimeType: page.MIME, Data: page.Data})
+		if mode == "questions" {
+			ref := strconv.Itoa(index + 1)
+			pageRefs[ref] = page.ID
+			parts = append(parts, llm.ContentPart{Kind: "text", Text: "Page ID: " + ref})
+		}
+		parts = append(parts, llm.ContentPart{Kind: "image", MimeType: page.MIME, Data: page.Data})
 	}
+	inspect := func(refNo string) (*VisionInspection, error) {
+		return s.generateVisionInspection(ctx, cfg, userID, requestID, mode, locale, refNo, prompt, parts, pageRefs)
+	}
+	if mode == "suggestions" && requestKey != "" {
+		return s.visionSuggestionReplays.run(ctx, userID, requestKey, locale, pages[0], inspect)
+	}
+	return inspect("")
+}
+
+func (s *Service) generateVisionInspection(ctx context.Context, cfg config.Config, userID uint, requestID, mode, locale, refNo, prompt string,
+	parts []llm.ContentPart, pageRefs map[string]string) (*VisionInspection, error) {
 	if s.routeResolver == nil {
 		return nil, ErrModelRouteNotConfigured
 	}
@@ -150,11 +175,29 @@ func (s *Service) InspectVision(ctx context.Context, userID uint, requestID, mod
 	input := buildTextTaskGenerateInput(route, cfg, []llm.Message{{Role: "system", Content: prompt}, {Role: "user", Parts: parts}})
 	input.Ephemeral, input.DisableTools = true, true
 	input.UserID, input.RequestID = userID, requestID
-	routeConfig := routeConfigFromResolved(route, llm.DefaultEndpointForAdapter(route.Protocol), cfg.PublicWebBaseURL, cfg.AppName, cfg)
+	endpoint := llm.DefaultEndpointForAdapter(route.Protocol)
+	operation := "inspect"
+	if mode == "suggestions" {
+		operation = "suggestions"
+		if input.Options == nil {
+			input.Options = make(map[string]any)
+		}
+		if endpoint == llm.EndpointChatCompletions {
+			input.Options["max_completion_tokens"] = visionSuggestionMaxOutputTokens
+		} else {
+			input.Options["max_output_tokens"] = visionSuggestionMaxOutputTokens
+		}
+	}
+	routeConfig := routeConfigFromResolved(route, endpoint, cfg.PublicWebBaseURL, cfg.AppName, cfg)
 	if err = llm.ValidateInputMedia(llm.EffectiveInputMediaLimits(routeConfig), input); err != nil {
 		return nil, err
 	}
-	auth, err := s.authorizeBasicServiceUsage(ctx, userID, route.PlatformModelName, visionServiceCode)
+	var auth *domainbilling.UsageAuthorization
+	if refNo != "" && s.billingSvc != nil {
+		auth, err = s.billingSvc.AuthorizeUsage(ctx, userID, route.PlatformModelName, refNo)
+	} else {
+		auth, err = s.authorizeBasicServiceUsage(ctx, userID, route.PlatformModelName, visionServiceCode)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +217,7 @@ func (s *Service) InspectVision(ctx context.Context, userID uint, requestID, mod
 		return nil, wrapUpstreamRequestError(err)
 	}
 	err = s.recordBasicServiceUsage(ctx, basicServiceUsageInput{
-		Authorization: auth, UserID: userID, ServiceCode: visionServiceCode, ServiceName: "相机图像分析",
+		Authorization: auth, UserID: userID, ServiceCode: visionServiceCode, ServiceName: "相机图像分析", Operation: operation,
 		PlatformModelName: route.PlatformModelName, RoutedBindingCode: route.BindingCode, ProviderProtocol: route.Protocol,
 		UpstreamName: route.UpstreamName, UpstreamModelName: route.UpstreamModel, Usage: out.Usage,
 		FallbackMessages: input.Messages, FallbackOutput: out.Text, LatencyMS: time.Since(started).Milliseconds(),
@@ -182,7 +225,10 @@ func (s *Service) InspectVision(ctx context.Context, userID uint, requestID, mod
 	if err != nil {
 		return nil, fmt.Errorf("settle camera analysis: %w", err)
 	}
-	return parseVisionResult(mode, out.Text, pageRefs)
+	if mode == "suggestions" {
+		return parseVisionSuggestions(out.Text, locale)
+	}
+	return parseVisionResult(out.Text, pageRefs)
 }
 
 func visionText(value string, limit int) string {
@@ -206,48 +252,19 @@ func visionMarker(raw json.RawMessage) string {
 	return ""
 }
 
-func parseVisionResult(mode, raw string, pages map[string]string) (*VisionInspection, error) {
+func parseVisionResult(raw string, pages map[string]string) (*VisionInspection, error) {
 	// Accept common prose/code-fence wrappers. Never spend a second inference on malformed output.
 	start, end := strings.IndexByte(raw, '{'), strings.LastIndexByte(raw, '}')
 	if start < 0 || end < start || end-start > 128<<10 {
 		return nil, ErrVisionInvalidResult
 	}
 	var decoded struct {
-		Suggestions []json.RawMessage `json:"suggestions"`
-		Questions   []json.RawMessage `json:"questions"`
+		Questions []json.RawMessage `json:"questions"`
 	}
 	if err := json.Unmarshal([]byte(raw[start:end+1]), &decoded); err != nil {
 		return nil, ErrVisionInvalidResult
 	}
 	result := &VisionInspection{Suggestions: []VisionSuggestion{}, Questions: []VisionQuestion{}}
-	if mode == "suggestions" {
-		if decoded.Suggestions == nil {
-			return nil, ErrVisionInvalidResult
-		}
-		seen := map[string]bool{}
-		for _, item := range decoded.Suggestions {
-			var suggestion struct {
-				Label  string `json:"label"`
-				Prompt string `json:"prompt"`
-			}
-			if json.Unmarshal(item, &suggestion) != nil {
-				continue
-			}
-			action := VisionSuggestion{Label: visionText(suggestion.Label, 40), Prompt: visionText(suggestion.Prompt, 300)}
-			if action.Label == "" || action.Prompt == "" || seen[action.Label] {
-				continue
-			}
-			seen[action.Label] = true
-			result.Suggestions = append(result.Suggestions, action)
-			if len(result.Suggestions) == 3 {
-				break
-			}
-		}
-		if len(decoded.Suggestions) > 0 && len(result.Suggestions) == 0 {
-			return nil, ErrVisionInvalidResult
-		}
-		return result, nil
-	}
 	if decoded.Questions == nil {
 		return nil, ErrVisionInvalidResult
 	}

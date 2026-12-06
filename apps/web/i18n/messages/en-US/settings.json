@@ -29,6 +29,14 @@
   "language": "Language",
   "languageDescription": "Choose the interface language for this browser and your account.",
   "generalPage": {
+    "smartCamera": {
+      "title": "Smart camera",
+      "quickAnalysis": "Automatic quick explanations",
+      "description": "Automatically explain answer-only results. Actual model usage is charged to your balance.",
+      "disabled": "Your administrator hasn't enabled automatic quick explanations.",
+      "unavailable": "Automatic quick explanations are temporarily unavailable.",
+      "saveFailed": "Couldn't save your automatic quick explanations preference"
+    },
     "profile": {
       "avatar": "Avatar",
       "avatarAlt": "User avatar",
@@ -589,6 +597,22 @@
       "title": "Usage logs",
       "searchModel": "Search models",
       "type": "Type",
+      "source": "Source",
+      "operation": "Camera action",
+      "fundingSource": "Funding source",
+      "balanceOnly": "Charged to balance",
+      "sources": {
+        "all": "All sources",
+        "chat": "Chat",
+        "vision": "Vision",
+        "camera_search": "Camera search"
+      },
+      "operations": {
+        "all": "All camera actions",
+        "quick_analysis": "Quick analysis",
+        "explanation": "AI explanation",
+        "follow_up": "Follow-up"
+      },
       "filters": {
         "all": "All",
         "free": "Free models",

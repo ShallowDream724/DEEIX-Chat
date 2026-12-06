@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import type { UIComponentDTO } from "@/shared/api/ui-components-types";
+import type { UIBlockCatalogEntry } from "@/shared/api/ui-components-types";
 import { createRegistry, type RegisteredUIBlock, registerUIBlock, type UIBlockRegistry } from "./block";
 import { calculatorDefinition } from "./calculator";
 import { cardGridDefinition } from "./card-grid";
@@ -47,7 +47,7 @@ export function useUIBlockRegistry(): UIBlockRegistry {
 
 // Builds a registry from the visible catalog: builtin rows dispatch to the
 // React implementations, sandbox rows wrap their HTML source in an iframe.
-export function createCatalogRegistry(components: readonly UIComponentDTO[]): UIBlockRegistry {
+export function createCatalogRegistry(components: readonly UIBlockCatalogEntry[]): UIBlockRegistry {
   const definitions: RegisteredUIBlock[] = [];
   for (const component of components) {
     if (!component.enabled) {
@@ -60,7 +60,7 @@ export function createCatalogRegistry(components: readonly UIComponentDTO[]): UI
       }
       continue;
     }
-    definitions.push(sandboxDefinition(component));
+    if (component.rendererKind === "sandbox") definitions.push(sandboxDefinition(component));
   }
   return createRegistry(definitions);
 }
@@ -69,7 +69,7 @@ function SandboxSkeleton() {
   return <UIBlockFrame className="h-24 animate-pulse bg-muted/30" />;
 }
 
-function sandboxDefinition(component: UIComponentDTO): RegisteredUIBlock {
+function sandboxDefinition(component: UIBlockCatalogEntry): RegisteredUIBlock {
   return registerUIBlock<unknown>({
     name: component.name,
     version: component.version,
@@ -80,7 +80,7 @@ function sandboxDefinition(component: UIComponentDTO): RegisteredUIBlock {
   });
 }
 
-export function UIBlockRegistryProvider({ components, children }: { components: readonly UIComponentDTO[] | null; children: React.ReactNode }) {
+export function UIBlockRegistryProvider({ components, children }: { components: readonly UIBlockCatalogEntry[] | null; children: React.ReactNode }) {
   const registry = React.useMemo(() => (components ? createCatalogRegistry(components) : builtinUIBlockRegistry), [components]);
   return <UIBlockRegistryContext.Provider value={registry}>{children}</UIBlockRegistryContext.Provider>;
 }

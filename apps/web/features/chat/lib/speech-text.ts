@@ -22,7 +22,7 @@ const SPEECH_URL_PLACEHOLDER = "链接";
 const SPEECH_REPEATED_URLS = /链接(?:\s*[,，、]?\s*链接)+/gu;
 // Emoji have no useful spoken form and providers split them into odd fragments.
 // Keycap digits keep their digit once the keycap marks are gone.
-const SPEECH_EMOJI = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}‍️⃣]/gu;
+const SPEECH_EMOJI = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}]|\u200d|\ufe0f|\u20e3/gu;
 // CommonMark autolinks, including non-ASCII hosts such as <https://例子.中国>.
 const SPEECH_AUTOLINK = /<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>/g;
 // Fish S3 control syntax has no spoken form. It is removed last, so it cannot

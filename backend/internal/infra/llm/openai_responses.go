@@ -89,6 +89,12 @@ func buildResponsesRequestBody(request responsesRequestInput) map[string]any {
 		payload["stream_options"] = streamOptions
 	}
 	applyProviderOptions(payload, input.Options, responsesProtectedProviderOptionKeys(adapter, strings.TrimSpace(input.Instructions) != "")...)
+	if adapter == portllm.AdapterXAIResponses && input.Ephemeral {
+		payload["store"] = false
+	}
+	if adapter == portllm.AdapterOpenAIResponses && input.MaxServerToolCalls > 0 {
+		payload["max_tool_calls"] = input.MaxServerToolCalls
+	}
 	if supportsResponsesIncludeDefaults(adapter) {
 		defaultIncludes := responsesDefaultIncludeValues(adapter, request.Stream, nativeTools)
 		appendResponseInclude(payload, responseIncludeValues(input.Options, defaultIncludes...)...)
@@ -392,9 +398,13 @@ func applyResponsesStreamEvent(
 		return mergeResponsesStreamOutputItem(result, parsed, textState, true, onEvent)
 	case "response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
 		return mergeResponsesCustomToolInputEvent(result, parsed, onEvent)
-	case "response.output_text.delta", "response.refusal.delta":
-		return textState.emitText(result, parsed, getString(parsed["delta"]), false, onEvent)
-	case "response.output_text.done", "response.refusal.done":
+	case "response.refusal.delta", "response.refusal.done":
+		result.ResponseRefused = true
+		fallthrough
+	case "response.output_text.delta", "response.output_text.done":
+		if strings.HasSuffix(eventType, ".delta") {
+			return textState.emitText(result, parsed, getString(parsed["delta"]), false, onEvent)
+		}
 		text := getString(parsed["text"])
 		if eventType == "response.refusal.done" {
 			text = getString(parsed["refusal"])
@@ -436,6 +446,15 @@ func applyResponsesStreamEvent(
 		}
 	case "response.completed", "response.incomplete", "response.failed":
 		response := asMap(parsed["response"])
+		responseStatus := getString(response["status"])
+		if eventType == "response.completed" && (responseStatus == "" || responseStatus == "completed") {
+			result.ResponseCompleted = true
+			final, refused := responsesTerminalAnswer(response)
+			if final != "" {
+				result.FinalAnswer = final
+			}
+			result.ResponseRefused = result.ResponseRefused || refused
+		}
 		output := buildGenerateOutputFromParsedForAdapter(portllm.EndpointResponses, adapter, response, false)
 		// Preserve provider-confirmed counters before a cancellation callback can interrupt delivery.
 		if output.ServerSideToolUsage != nil {
@@ -483,6 +502,29 @@ func applyResponsesStreamEvent(
 	}
 
 	return nil
+}
+
+func responsesTerminalAnswer(response map[string]any) (string, bool) {
+	var final strings.Builder
+	for _, value := range asSlice(response["output"]) {
+		item := asMap(value)
+		if isResponsesServerToolCallItem(item) || isResponsesClientToolCallType(getString(item["type"])) {
+			final.Reset()
+		}
+		if getString(item["type"]) != "message" || getString(item["phase"]) == "commentary" {
+			continue
+		}
+		for _, raw := range asSlice(item["content"]) {
+			part := asMap(raw)
+			switch getString(part["type"]) {
+			case "refusal":
+				return "", true
+			case "output_text":
+				final.WriteString(getString(part["text"]))
+			}
+		}
+	}
+	return final.String(), false
 }
 
 func hasResponsesAnswerSnapshot(parsed map[string]any, ordered bool) bool {

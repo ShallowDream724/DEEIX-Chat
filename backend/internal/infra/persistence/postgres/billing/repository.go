@@ -625,7 +625,7 @@ func (r *Repo) AddPeriodUsageAndSettleOverage(
 		var usedBeforeNanousd int64
 		if err = tx.Model(&models.UsageLedger{}).
 			Select("COALESCE(SUM(billed_nanousd), 0)").
-			Where("user_id = ? AND is_free_model = ? AND billing_at >= ? AND billing_at < ?", usage.UserID, false, periodStart, periodEnd).
+			Where("user_id = ? AND is_free_model = ? AND funding_source <> ? AND billing_at >= ? AND billing_at < ?", usage.UserID, false, domainbilling.UsageFundingBalanceOnly, periodStart, periodEnd).
 			Scan(&usedBeforeNanousd).Error; err != nil {
 			return dberror.Translate(err)
 		}
@@ -1469,6 +1469,18 @@ func (r *Repo) ListUsageByUser(ctx context.Context, userID uint, filter reposito
 	items := make([]usageLedgerListRow, 0)
 	var total int64
 	query := r.db.WithContext(ctx).Model(&models.UsageLedger{}).Where("user_id = ?", userID)
+	const legacyVision = `%"service_code":"vision_inspect"%`
+	switch strings.TrimSpace(filter.Source) {
+	case "chat":
+		query = query.Where("(source = 'chat' OR (source = '' AND pricing_snapshot_json NOT LIKE ?))", legacyVision)
+	case domainbilling.UsageSourceVision:
+		query = query.Where("(source = ? OR (source = '' AND pricing_snapshot_json LIKE ?))", domainbilling.UsageSourceVision, legacyVision)
+	case domainbilling.UsageSourceCameraSearch:
+		query = query.Where("source = ?", domainbilling.UsageSourceCameraSearch)
+	}
+	if operation := strings.TrimSpace(filter.Operation); operation != "" {
+		query = query.Where("operation = ?", operation)
+	}
 	if search := strings.TrimSpace(filter.Query); search != "" {
 		like := "%" + strings.ToLower(search) + "%"
 		query = query.Where("LOWER(platform_model_name) LIKE ?", like)
@@ -2187,7 +2199,7 @@ func (r *Repo) SumBillableNanousd(ctx context.Context, userID uint, startAt time
 	err := r.db.WithContext(ctx).
 		Model(&models.UsageLedger{}).
 		Select("COALESCE(SUM(billed_nanousd), 0)").
-		Where("user_id = ? AND is_free_model = ? AND billing_at >= ? AND billing_at < ?", userID, false, startAt, endAt).
+		Where("user_id = ? AND is_free_model = ? AND funding_source <> ? AND billing_at >= ? AND billing_at < ?", userID, false, domainbilling.UsageFundingBalanceOnly, startAt, endAt).
 		Scan(&total).Error
 	if err != nil {
 		return 0, dberror.Translate(err)
@@ -2273,6 +2285,9 @@ func toModelUsageLedger(usage *domainbilling.UsageLedger) models.UsageLedger {
 	return models.UsageLedger{
 		UserID:              usage.UserID,
 		RefNo:               strings.TrimSpace(usage.RefNo),
+		Source:              usage.Source,
+		Operation:           usage.Operation,
+		FundingSource:       usage.FundingSource,
 		ConversationID:      usage.ConversationID,
 		ProviderProtocol:    usage.ProviderProtocol,
 		UpstreamName:        usage.UpstreamName,
@@ -2302,10 +2317,19 @@ func toModelUsageLedger(usage *domainbilling.UsageLedger) models.UsageLedger {
 }
 
 func toDomainUsageLedger(item models.UsageLedger) domainbilling.UsageLedger {
+	if item.Source == "" {
+		item.Source = "chat"
+		if strings.Contains(item.PricingSnapshotJSON, `"service_code":"vision_inspect"`) {
+			item.Source, item.Operation = domainbilling.UsageSourceVision, "inspect"
+		}
+	}
 	return domainbilling.UsageLedger{
 		ID:                  item.ID,
 		UserID:              item.UserID,
 		RefNo:               item.RefNo,
+		Source:              item.Source,
+		Operation:           item.Operation,
+		FundingSource:       item.FundingSource,
 		ConversationID:      item.ConversationID,
 		ProviderProtocol:    item.ProviderProtocol,
 		UpstreamName:        item.UpstreamName,

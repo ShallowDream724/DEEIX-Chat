@@ -14,6 +14,7 @@ import { useChatRunStream } from "@/features/chat/hooks/use-chat-run-stream";
 import { useChatStopMessage } from "@/features/chat/hooks/use-chat-stop-message";
 import { useChatSubmissionQueue } from "@/features/chat/hooks/use-chat-submission-queue";
 import { toBranchKey } from "@/features/chat/model/chat-thread";
+import type { ChatCameraBinding } from "@/features/chat/model/chat-camera-question";
 import {
   conversationTitleFromFirstUserMessage,
   isPlaceholderConversationTitle,
@@ -81,6 +82,8 @@ export function useChatMessageSubmit({
   conversationID,
   conversationScopeKey,
   activeConversation,
+  cameraBinding,
+  onCameraQuoteRejected,
   selectedPlatformModelName,
   modelOptions,
   selectedToolIDs,
@@ -138,6 +141,8 @@ export function useChatMessageSubmit({
   conversationID: string | null;
   conversationScopeKey: string;
   activeConversation: ConversationDTO | null;
+  cameraBinding?: ChatCameraBinding;
+  onCameraQuoteRejected?: (conversationID: string) => void;
   selectedPlatformModelName: string;
   modelOptions: ChatModelOption[];
   selectedToolIDs: number[];
@@ -315,6 +320,14 @@ export function useChatMessageSubmit({
       queuedSubmission?: QueuedChatSubmission;
       optionsOverride?: ConversationOptions;
     }) => {
+      const destination = queuedSubmission ? queuedSubmission.conversation : activeConversationRef.current;
+      const targetID = queuedSubmission ? queuedSubmission.conversationPublicID : conversationIDRef.current;
+      const attemptedBinding = queuedSubmission ? queuedSubmission.cameraBinding : cameraBinding;
+      const binding = attemptedBinding?.conversationID === targetID ? attemptedBinding : undefined;
+      if ((destination?.cameraMode || attemptedBinding) && !binding) {
+        toast.error(t("selectCameraMode"));
+        return false;
+      }
       const planResult = planChatSubmission({
         content,
         currentAttachments,
@@ -322,12 +335,12 @@ export function useChatMessageSubmit({
         sourceMessagePublicID,
         branchReason,
         queuedSubmission,
-        optionsOverride,
+        optionsOverride: binding ? undefined : optionsOverride,
         attachmentFallbackContent: t("attachmentOnlyContent"),
         uploading,
         modelOptions,
-        selectedPlatformModelName,
-        options,
+        selectedPlatformModelName: binding?.model ?? selectedPlatformModelName,
+        options: binding ? {} : options,
         selectedToolIDs,
         selectedSkills,
         selectedKnowledgeBaseIDs,
@@ -388,8 +401,8 @@ export function useChatMessageSubmit({
       let terminalResultReceived = false;
       let shouldKeepConversationLayout = false;
       const streamAbortController = new AbortController();
-      let targetConversationID = queuedSubmission?.conversationPublicID ?? conversationIDRef.current;
-      let targetConversation = queuedSubmission?.conversation ?? activeConversationRef.current;
+      let targetConversationID = targetID;
+      let targetConversation = destination;
       let metadataRefreshInFlight = false;
       let modelRunSequence = 0;
 
@@ -576,6 +589,7 @@ export function useChatMessageSubmit({
           options: plan.sanitizedOptions,
           effectiveAttachments,
           platformModelName,
+          cameraBinding: binding,
           selectedToolIDs: plan.selectedToolIDs,
           selectedSkills: plan.selectedSkills,
           selectedKnowledgeBaseIDs: plan.selectedKnowledgeBaseIDs,
@@ -640,7 +654,7 @@ export function useChatMessageSubmit({
           ) + (assistantOnlyBranch ? 1 : 2);
         optimisticMessageCountsRef.current.set(targetConversationScopeKey, optimisticMessageCount);
         const conversationPatch: Partial<ConversationDTO> = {
-          ...(shouldUpdateConversationModel ? { model: platformModelName } : {}),
+          ...(shouldUpdateConversationModel ? { model: platformModelName, ...(binding ? { cameraMode: binding.id } : {}) } : {}),
           updatedAt: new Date().toISOString(),
           messageCount: optimisticMessageCount,
         };
@@ -741,9 +755,11 @@ export function useChatMessageSubmit({
         // Rejections and explicit server failures are terminal; only transport
         // uncertainty above belongs to the detached reconciliation lifecycle.
         terminalResultReceived = true;
-        const errorMessage = resolveErrorReason(error, t("retryLater"));
+        const requote = Boolean(binding && error instanceof ApiError && error.errorCode === "camera.explanation_mode_unavailable");
+        if (requote && targetConversationID) onCameraQuoteRejected?.(targetConversationID);
+        const errorMessage = requote ? t("cameraQuoteChanged") : resolveErrorReason(error, t("retryLater"));
         const errorDetails = resolveErrorDetails(error);
-        const errorSummary = resolveErrorSummary(error, t("retryLater"));
+        const errorSummary = requote ? errorMessage : resolveErrorSummary(error, t("retryLater"));
         shouldKeepConversationLayout = true;
         const runVisible = branchRunIsVisible(
           targetBranchScope,
@@ -752,7 +768,7 @@ export function useChatMessageSubmit({
           visibleBranchScopePathRef.current,
           visibleMessagesRef.current,
         );
-        const restored = composerRevision !== undefined && restoreDraftOnFailure && runVisible
+        const restored = composerRevision !== undefined && (restoreDraftOnFailure || requote) && runVisible
           && restoreSubmittedDraft(composerRevision, originalDraft ?? queuedSubmission?.originalDraft ?? content, currentAttachments, targetConversationID);
         if (!restored) releaseAttachments(currentAttachments);
         updatePendingExchange(exchangeKey, (current) =>
@@ -825,6 +841,7 @@ export function useChatMessageSubmit({
       activeGenerationRunsRef,
       autoGenerateLabels,
       autoGenerateTitle,
+      cameraBinding,
       collectUIStates,
       combinedMessages,
       flushStreamTextNow,
@@ -835,6 +852,7 @@ export function useChatMessageSubmit({
       onInputLimit,
       modelOptions,
       onConversationCreated,
+      onCameraQuoteRejected,
       onConversationRunDetached,
       onConversationRunFinished,
       onConversationRunStarted,
@@ -884,6 +902,10 @@ export function useChatMessageSubmit({
     const targetConversationScopeKey = conversationScopeKeyRef.current;
     const targetConversationPublicID = conversationIDRef.current;
     const targetConversation = activeConversationRef.current;
+    if ((targetConversation?.cameraMode || cameraBinding) && cameraBinding?.conversationID !== targetConversationPublicID) {
+      toast.error(t("selectCameraMode"));
+      return false;
+    }
     const currentBranchScopePath = visibleBranchScopePathRef.current;
     const visibleRunID = currentLeafMessage?.runID?.trim() || "";
     const visibleRunPending = Boolean(
@@ -943,7 +965,8 @@ export function useChatMessageSubmit({
           originalDraft,
           attachments: currentAttachments,
           platformModelName: selectedPlatformModelName,
-          options: sanitizeConversationOptions(options),
+          cameraBinding,
+          options: cameraBinding ? {} : sanitizeConversationOptions(options),
           selectedToolIDs: selectedToolIDs.slice(),
           selectedSkills: selectedSkills.slice(),
           selectedKnowledgeBaseIDs: selectedKnowledgeBaseIDs.slice(),
@@ -955,6 +978,7 @@ export function useChatMessageSubmit({
     return true;
   }, [
     attachments,
+    cameraBinding,
     currentLeafMessage?.publicID,
     currentLeafMessage?.isPending,
     currentLeafMessage?.isStreaming,
@@ -972,6 +996,7 @@ export function useChatMessageSubmit({
     setAttachments,
     setDraft,
     transferAttachments,
+    t,
     uploading,
     visibleMessages,
     setQueuedSubmissions,

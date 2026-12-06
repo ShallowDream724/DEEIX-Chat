@@ -104,11 +104,36 @@ func (s *Service) runTemporaryGeneration(ctx context.Context, input temporaryGen
 		}
 		var observedUsage llm.Usage
 		var preambles streamedToolPreambles
+		var thinkingRouter thinkingDeltaRouter
+		emitVisible := func(delta string) error {
+			if delta == "" {
+				return nil
+			}
+			if firstTokenLatency == 0 {
+				firstTokenLatency = time.Since(startedAt).Milliseconds()
+			}
+			if traceRecorder != nil {
+				traceRecorder.completeProcess()
+				traceRecorder.completeUpstreamThink()
+			}
+			callText.WriteString(delta)
+			if onDelta != nil {
+				return onDelta(delta)
+			}
+			return nil
+		}
+		emitThinking := func(delta string) {
+			if traceRecorder != nil && delta != "" {
+				traceRecorder.appendUpstreamReasoning(messageTraceThinkKindContent, delta, nil)
+			}
+		}
 		llmCallCount++
 		output, err := s.llmClient.GenerateStream(ctx, routeConfig, currentInput, func(event llm.GenerateStreamEvent) error {
 			if event.ToolPreamble != "" {
+				emitEvent(request.OnEvent, "tool_turn_started", nil)
 				preambles.stage(traceRecorder, event)
 				callText.Reset()
+				thinkingRouter = thinkingDeltaRouter{}
 			}
 			if event.ServerToolCall != nil {
 				syncStreamingServerToolTrace(traceRecorder, *event.ServerToolCall, request.ClientRunID, observedServerTools)
@@ -125,26 +150,23 @@ func (s *Service) runTemporaryGeneration(ctx context.Context, input temporaryGen
 					traceRecorder.completeUpstreamThink()
 				}
 			}
-			if event.Delta == "" {
-				return nil
+			if event.ContentNormalized {
+				return emitVisible(event.Delta)
 			}
-			if firstTokenLatency == 0 {
-				firstTokenLatency = time.Since(startedAt).Milliseconds()
-			}
-			if traceRecorder != nil {
-				traceRecorder.completeProcess()
-				traceRecorder.completeUpstreamThink()
-			}
-			callText.WriteString(event.Delta)
-			if onDelta != nil {
-				return onDelta(event.Delta)
-			}
-			return nil
+			visible, thinking := thinkingRouter.consume(event.Delta)
+			emitThinking(thinking)
+			return emitVisible(visible)
 		})
 		if output == nil {
 			output = &llm.GenerateOutput{}
 		}
 		output.ProviderStateJSON = withDeepSeekURLContext(output.ProviderStateJSON, route.Protocol, nativeURLInput.parts)
+		if err == nil {
+			visible, thinking := thinkingRouter.flush()
+			emitThinking(thinking)
+			err = emitVisible(visible)
+		}
+		output.Text = visibleToolPreamble(output.Text, output.ContentNormalized)
 		if output.Text == "" && !output.HasToolPreambles() {
 			output.Text = callText.String()
 		}

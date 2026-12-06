@@ -13,6 +13,7 @@ import (
 
 // allowedKeys 是用户可配置的 key 集合及其默认值。
 var allowedKeys = map[string]string{
+	"camera.quick_analysis_enabled":             "true",
 	"chat.file_mode":                            "auto",
 	"chat.send_on_enter":                        "enter",
 	"chat.show_token_usage":                     "true",
@@ -43,6 +44,7 @@ var allowedKeys = map[string]string{
 
 // boolKeys 取值只能是 "true" / "false"。
 var boolKeys = map[string]bool{
+	"camera.quick_analysis_enabled":             true,
 	"chat.show_token_usage":                     true,
 	"chat.show_model_info":                      true,
 	"chat.show_latency":                         true,

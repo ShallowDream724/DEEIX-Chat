@@ -42,7 +42,7 @@ export type SettingsFieldDefinition = {
   description: string;
   type: SettingsFieldType;
   placeholder?: string;
-  valueUnit?: "mb";
+  valueUnit?: "mb" | "usd";
   valueSuffix?: string;
   zeroDisplayLabel?: string;
   options?: SettingsFieldOption[];
@@ -585,7 +585,7 @@ export function SettingsFieldEditor({
                       value={value}
                       onChange={(event) => onChange?.(event.target.value)}
                       placeholder={field.type === "password" && configured && !value ? t("input.configuredPasswordPlaceholder") : field.placeholder}
-                      inputMode={field.valueUnit === "mb" ? "decimal" : field.type === "int" ? "numeric" : "text"}
+                      inputMode={field.valueUnit ? "decimal" : field.type === "int" ? "numeric" : "text"}
                       disabled={disabled}
                       suffix={field.valueSuffix}
                       zeroDisplayLabel={field.type === "int" ? field.zeroDisplayLabel : undefined}

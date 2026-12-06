@@ -58,7 +58,8 @@ export async function streamSpeechSynthesis(accessToken: string, text: string, c
     if (!id) { void response.body?.cancel().catch(() => {}); throw new Error("synthesisFailed"); }
     return { result: { id, status: "pending", media_url: `/api/v1/speech/tts/${encodeURIComponent(id)}/audio`, cache_hit: false }, audio: response };
   }
-  const { data } = await response.json() as { data: SpeechSynthesis };
+  // Type assertion: the successful JSON alternative of the WAV response uses the generated POST contract.
+  const { data } = await response.json() as Speech.PostSpeech.ResponseBody;
   return { result: data };
 }
 export function getSpeechSynthesis(accessToken: string, id: string, signal?: AbortSignal) {
