@@ -15,8 +15,9 @@ import { createChatHistoryScrollAnchor } from "@/features/chat/model/chat-histor
 
 type Entry = {
   node: HTMLDivElement;
+  messageId: string;
   publicID: string;
-  show: (visible: boolean) => void;
+  show: (visible: boolean) => boolean;
   visible: boolean;
   pins: number;
   resize: () => void;
@@ -26,7 +27,8 @@ type HistoryWindow = {
   register: (entry: Entry) => () => void;
   viewport: () => HTMLDivElement | null;
   capturing: () => boolean;
-  atBottom: () => boolean;
+  isFollowingBottom: () => boolean;
+  adjustScroll: (delta: number) => void;
 };
 const HistoryWindowContext = React.createContext<HistoryWindow | null>(null);
 
@@ -72,32 +74,39 @@ function afterPaint(signal?: AbortSignal): Promise<void> {
 export function ChatHistoryWindow({
   viewportRef,
   contentRef,
+  liveUserScrollKey,
   children,
 }: {
   viewportRef: React.RefObject<HTMLDivElement | null>;
   contentRef: React.RefObject<HTMLDivElement | null>;
+  liveUserScrollKey: string;
   children: React.ReactNode;
 }) {
   const entriesRef = React.useRef(new Map<Element, Entry>());
+  const entriesByIDRef = React.useRef(new Map<string, Entry>());
   const observerRef = React.useRef<IntersectionObserver | null>(null);
   const resizeObserverRef = React.useRef<ResizeObserver | null>(null);
   const captureCountRef = React.useRef(0);
   const scrollAnchorRef = React.useRef<ReturnType<typeof createChatHistoryScrollAnchor> | null>(null);
+  const navigationControllerRef = React.useRef<AbortController | null>(null);
   const registerNavigation = useMessageScrollerNavigation();
   const window = React.useMemo<HistoryWindow>(() => ({
     register: (entry) => {
       entriesRef.current.set(entry.node, entry);
+      entriesByIDRef.current.set(entry.messageId, entry);
       observerRef.current?.observe(entry.node);
       resizeObserverRef.current?.observe(entry.node);
       return () => {
         observerRef.current?.unobserve(entry.node);
         resizeObserverRef.current?.unobserve(entry.node);
         entriesRef.current.delete(entry.node);
+        if (entriesByIDRef.current.get(entry.messageId) === entry) entriesByIDRef.current.delete(entry.messageId);
       };
     },
     viewport: () => viewportRef.current,
     capturing: () => captureCountRef.current > 0,
-    atBottom: () => scrollAnchorRef.current?.isAtBottom() ?? true,
+    isFollowingBottom: () => scrollAnchorRef.current?.isFollowingBottom() ?? true,
+    adjustScroll: (delta) => scrollAnchorRef.current?.adjustBy(delta),
   }), [viewportRef]);
 
   React.useEffect(() => {
@@ -111,18 +120,27 @@ export function ChatHistoryWindow({
     scrollAnchorRef.current = scrollAnchor;
     scrollAnchor.bottom();
     scrollAnchor.remember();
-    const rememberScroll = () => {
-      if (captureCountRef.current === 0) scrollAnchor.remember();
+    const cancelNavigation = () => navigationControllerRef.current?.abort();
+    const onScroll = () => {
+      if (captureCountRef.current === 0 && scrollAnchor.onScroll()) cancelNavigation();
     };
-    viewport.addEventListener("scroll", rememberScroll, { passive: true });
-    const mutations = new MutationObserver(() => {
-      if (captureCountRef.current === 0) scrollAnchor.restoreAfterChildrenChange();
+    const follow = () => {
+      if (scrollAnchor.isFollowingBottom()) scrollAnchor.bottom();
+    };
+    viewport.addEventListener("scroll", onScroll, { passive: true });
+    const mutations = new MutationObserver((changes) => {
+      if (captureCountRef.current > 0) return;
+      if (changes.some(({ target }) => target === content)) scrollAnchor.restoreAfterChildrenChange();
+      else follow();
     });
-    mutations.observe(content, { childList: true });
-    const update = (entry: Entry) => entry.show(entry.visible || entry.pins > 0);
-    const refreshVisibility = (entry: Entry) => {
+    mutations.observe(content, { childList: true, characterData: true, subtree: true });
+    const waitingForInteraction = new Set<Entry>();
+    const update = (entry: Entry) => {
+      if (entry.show(entry.visible || entry.pins > 0)) waitingForInteraction.delete(entry);
+      else waitingForInteraction.add(entry);
+    };
+    const refreshVisibility = (entry: Entry, viewportBounds: DOMRect) => {
       const bounds = entry.node.getBoundingClientRect();
-      const viewportBounds = viewport.getBoundingClientRect();
       entry.visible = bounds.bottom >= viewportBounds.top - CHAT_HISTORY_OVERSCAN_PX &&
         bounds.top <= viewportBounds.bottom + CHAT_HISTORY_OVERSCAN_PX;
       update(entry);
@@ -140,11 +158,13 @@ export function ChatHistoryWindow({
     const resizeObserver = new ResizeObserver((changes) => {
       for (const change of changes) entries.get(change.target)?.resize();
       if (captureCountRef.current === 0) {
-        if (scrollAnchor.isAtBottom()) scrollAnchor.bottom();
+        follow();
         scrollAnchor.remember();
       }
     });
     resizeObserverRef.current = resizeObserver;
+    resizeObserver.observe(viewport);
+    resizeObserver.observe(content);
     // The primitive establishes its initial bottom position during mount. Avoid
     // briefly mounting the start of the history before that position is set.
     const frame = requestAnimationFrame(() => {
@@ -156,32 +176,47 @@ export function ChatHistoryWindow({
     });
     const recheckInteractions = () => {
       if (captureCountRef.current > 0) return;
-      for (const entry of entries.values()) {
-        if (!entry.visible && entry.pins === 0) update(entry);
+      for (const entry of waitingForInteraction) {
+        if (entries.get(entry.node) === entry) update(entry);
+        else waitingForInteraction.delete(entry);
       }
     };
     document.addEventListener("selectionchange", recheckInteractions);
     document.addEventListener("focusin", recheckInteractions);
     content.addEventListener("focusout", recheckInteractions);
-    let navigationController: AbortController | null = null;
-    const cancelNavigation = () => navigationController?.abort();
-    viewport.addEventListener("wheel", cancelNavigation, { passive: true });
-    viewport.addEventListener("touchstart", cancelNavigation, { passive: true });
     viewport.addEventListener("pointerdown", cancelNavigation, { passive: true });
     const unregisterNavigation = registerNavigation(({ messageId, options, scrollToMessage }) => {
-      const target = Array.from(entries.values()).find((entry) => entry.node.parentElement?.dataset.chatMessageId === messageId);
+      const target = entriesByIDRef.current.get(messageId);
       if (!target || captureCountRef.current > 0) return false;
+      cancelNavigation();
       const bounds = target.node.getBoundingClientRect();
       const viewportBounds = viewport.getBoundingClientRect();
       const distant = Math.abs(bounds.top - viewportBounds.top) > viewport.clientHeight * 2;
-      if (target.node.dataset.chatHistoryMounted === "true" && !distant) return false;
-      navigationController?.abort();
+      if (target.node.dataset.chatHistoryMounted === "true" && !distant) {
+        const handled = scrollToMessage(messageId, options);
+        if (handled) {
+          scrollAnchor.syncAfterNavigation();
+          scrollAnchor.remember();
+        }
+        return handled;
+      }
       const controller = new AbortController();
-      navigationController = controller;
-      const nearby = Array.from(entries.values()).filter((entry) => {
-        const rect = entry.node.getBoundingClientRect();
-        return rect.bottom >= bounds.top - CHAT_HISTORY_OVERSCAN_PX && rect.top <= bounds.top + viewport.clientHeight + CHAT_HISTORY_OVERSCAN_PX;
-      });
+      navigationControllerRef.current = controller;
+      const nearby = [target];
+      const before = bounds.top - CHAT_HISTORY_OVERSCAN_PX;
+      const after = bounds.top + viewport.clientHeight + CHAT_HISTORY_OVERSCAN_PX;
+      const row = target.node.parentElement;
+      for (let sibling = row?.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+        if (sibling.getBoundingClientRect().bottom < before) break;
+        const entry = sibling.firstElementChild && entries.get(sibling.firstElementChild);
+        if (entry) nearby.push(entry);
+      }
+      for (let sibling = row?.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
+        if (sibling.getBoundingClientRect().top > after) break;
+        const entry = sibling.firstElementChild && entries.get(sibling.firstElementChild);
+        if (entry) nearby.push(entry);
+      }
+      scrollAnchor.stopFollowing();
       flushSync(() => {
         for (const entry of nearby) {
           entry.pins += 1;
@@ -192,14 +227,21 @@ export function ChatHistoryWindow({
       // stale. Land immediately, then let the primitive align once more after
       // materialization. Direct user scrolling cancels that final alignment.
       scrollToMessage(messageId, { ...options, behavior: "auto" });
+      scrollAnchor.syncAfterNavigation();
+      scrollAnchor.remember();
       void afterPaint(controller.signal).then(() => {
-        if (!controller.signal.aborted) scrollToMessage(messageId, { ...options, behavior: "auto" });
+        if (!controller.signal.aborted) {
+          scrollToMessage(messageId, { ...options, behavior: "auto" });
+          scrollAnchor.syncAfterNavigation();
+          scrollAnchor.remember();
+        }
       }).catch(() => {}).finally(() => {
+        const viewportBounds = viewport.getBoundingClientRect();
         for (const entry of nearby) {
           entry.pins -= 1;
-          if (entries.get(entry.node) === entry) refreshVisibility(entry);
+          if (entries.get(entry.node) === entry) refreshVisibility(entry, viewportBounds);
         }
-        if (navigationController === controller) navigationController = null;
+        if (navigationControllerRef.current === controller) navigationControllerRef.current = null;
       });
       return true;
     });
@@ -217,12 +259,15 @@ export function ChatHistoryWindow({
         if (stillCurrent) viewport.scrollTop = scrollTop;
         scrollAnchor.remember();
         flushSync(() => {
+          const viewportBounds = viewport.getBoundingClientRect();
           for (const entry of targets) {
             entry.pins -= 1;
-            if (entries.get(entry.node) === entry) refreshVisibility(entry);
+            if (entries.get(entry.node) === entry) refreshVisibility(entry, viewportBounds);
           }
         });
         if (stillCurrent) viewport.scrollTop = scrollTop;
+        scrollAnchor.syncPosition();
+        scrollAnchor.remember();
       };
       try {
         flushSync(() => {
@@ -241,12 +286,12 @@ export function ChatHistoryWindow({
     });
     return () => {
       cancelAnimationFrame(frame);
-      navigationController?.abort();
+      cancelNavigation();
       unregisterNavigation();
       observer?.disconnect();
       resizeObserver.disconnect();
       mutations.disconnect();
-      viewport.removeEventListener("scroll", rememberScroll);
+      viewport.removeEventListener("scroll", onScroll);
       scrollAnchorRef.current = null;
       observerRef.current = null;
       resizeObserverRef.current = null;
@@ -254,11 +299,16 @@ export function ChatHistoryWindow({
       document.removeEventListener("selectionchange", recheckInteractions);
       document.removeEventListener("focusin", recheckInteractions);
       content.removeEventListener("focusout", recheckInteractions);
-      viewport.removeEventListener("wheel", cancelNavigation);
-      viewport.removeEventListener("touchstart", cancelNavigation);
       viewport.removeEventListener("pointerdown", cancelNavigation);
     };
   }, [contentRef, viewportRef, registerNavigation]);
+
+  React.useEffect(() => {
+    if (liveUserScrollKey) {
+      navigationControllerRef.current?.abort();
+      scrollAnchorRef.current?.bottom();
+    }
+  }, [liveUserScrollKey]);
 
   return <HistoryWindowContext.Provider value={window}>{children}</HistoryWindowContext.Provider>;
 }
@@ -280,8 +330,10 @@ export function ChatHistoryWindowItem({
   const markdownViewStateRef = React.useRef<ReturnType<typeof createMarkdownViewStateStore> | null>(null);
   if (!markdownViewStateRef.current) markdownViewStateRef.current = createMarkdownViewStateStore();
   const [mounted, setMounted] = React.useState(initiallyMounted || forceMounted);
-  const heightRef = React.useRef(estimateChatHistoryHeight(message));
+  const heightRef = React.useRef<number | null>(null);
+  heightRef.current ??= estimateChatHistoryHeight(message);
   const widthRef = React.useRef(0);
+  const measuredRef = React.useRef(false);
   const visible = mounted || forceMounted;
   const previousVisibleRef = React.useRef(visible);
   const materializingRef = React.useRef(false);
@@ -294,35 +346,38 @@ export function ChatHistoryWindowItem({
   resizeRef.current = () => {
     const node = nodeRef.current;
     const viewport = window?.viewport();
-    if (!node || !viewport || window?.capturing()) return;
+    if (!node || !viewport || heightRef.current === null || window?.capturing()) return;
     const bounds = node.getBoundingClientRect();
     const markdownAdjusted = node.dataset.markdownAnchorAdjustment !== undefined;
     delete node.dataset.markdownAnchorAdjustment;
     const previous = heightRef.current;
-    const viewportTop = viewport.getBoundingClientRect().top;
-    const above = bounds.top + previous <= viewportTop;
+    const measuredWidth = widthRef.current > 0;
+    const wasMeasured = measuredRef.current;
     const materializing = materializingRef.current;
     materializingRef.current = false;
     if (visible) {
       heightRef.current = bounds.height;
       widthRef.current = bounds.width;
+      measuredRef.current = true;
     } else if (Math.abs(bounds.width - widthRef.current) >= 1) {
       heightRef.current = estimateChatHistoryHeight(messageRef.current, bounds.width);
       widthRef.current = bounds.width;
+      measuredRef.current = false;
       node.style.height = `${heightRef.current}px`;
     }
     // Preserve the visible reading position when an overscan row above it
     // acquires its actual height, or cached geometry is invalidated by width.
-    if (window?.atBottom()) {
-      viewport.scrollTop = viewport.scrollHeight;
-    } else if (!markdownAdjusted && above && Math.abs(heightRef.current - previous) > 0.5) {
-      viewport.scrollTop += heightRef.current - previous;
-    } else if (!markdownAdjusted && materializing && previous > 0 && bounds.top < viewportTop && bounds.top + previous > viewportTop) {
+    const delta = heightRef.current - previous;
+    if (!measuredWidth || Math.abs(delta) <= 0.5 || window?.isFollowingBottom() || markdownAdjusted) return;
+    const viewportTop = viewport.getBoundingClientRect().top;
+    if (bounds.top + previous <= viewportTop) {
+      window?.adjustScroll(delta);
+    } else if (materializing && !wasMeasured && previous > 0 && bounds.top < viewportTop && bounds.top + previous > viewportTop) {
       // A direct scrollbar jump can land inside an unmeasured placeholder. Keep
       // that row in view when its estimate is replaced, rather than shrinking
       // past it and repeatedly materializing the next unknown row. Real content
       // resizes retain exact pixel offsets; only this first estimate uses a ratio.
-      viewport.scrollTop += (heightRef.current - previous) * (viewportTop - bounds.top) / previous;
+      window?.adjustScroll(delta * (viewportTop - bounds.top) / previous);
     }
   };
 
@@ -331,15 +386,18 @@ export function ChatHistoryWindowItem({
     if (!node || !window) return;
     return window.register({
       node,
+      messageId: message.key,
       publicID: message.publicID.trim(),
       visible: initialMountedRef.current,
       pins: 0,
       resize: () => resizeRef.current(),
       show: (next) => {
-        if (next || !hasInteraction(node)) setMounted(next);
+        if (!next && node.dataset.chatHistoryMounted === "true" && hasInteraction(node)) return false;
+        setMounted(next);
+        return true;
       },
     });
-  }, [window, message.publicID]);
+  }, [window, message.key, message.publicID]);
 
   React.useLayoutEffect(() => {
     resizeRef.current();

@@ -3,6 +3,7 @@ package conversation
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	model "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/conversation"
@@ -103,8 +104,37 @@ func TestContextObservationResponsesContinuationUsesFullContext(t *testing.T) {
 	continued.Messages = full[2:]
 	want := describeContextInput("route", plain, nil)
 	got := describeContextInput("route", continued, full)
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("continuation must describe full upstream context: got %#v want %#v", got, want)
+	}
+}
+
+func TestContextObservationCalibratesGrowingNativeHistory(t *testing.T) {
+	first := llm.Message{Role: "assistant", NativeReplay: json.RawMessage(`{"entries":[{"type":"reasoning","encrypted_content":"first"}]}`), NativeContentTokens: 240}
+	second := llm.Message{Role: "assistant", NativeReplay: json.RawMessage(`{"entries":[{"type":"shell_call_output","output":"fresh log"}]}`), NativeContentTokens: 1600}
+	input := llm.GenerateInput{Messages: []llm.Message{
+		{Role: "user", Content: "check the checkout"},
+		first,
+		{Role: "user", Content: "read the log"},
+	}}
+	observed := describeContextInput("route", input, nil)
+	observed.InputTokens = 420
+	persisted, err := json.Marshal(observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed = contextInputObservation{}
+	if err := json.Unmarshal(persisted, &observed); err != nil {
+		t.Fatal(err)
+	}
+	input.Messages = append(input.Messages, second, llm.Message{Role: "user", Content: "interpret the result"})
+	current := describeContextInput("route", input, nil)
+	if got, ok := observed.estimate(current); !ok || got != 420+current.EstimatedTokens-observed.EstimatedTokens {
+		t.Fatalf("growing native history lost observed baseline, got %d match=%t", got, ok)
+	}
+	input.Messages[1].NativeReplay = nil
+	if _, ok := observed.estimate(describeContextInput("route", input, nil)); ok {
+		t.Fatal("a changed provider-state prefix reused observed input")
 	}
 }
 

@@ -159,8 +159,8 @@ func TestBuildOpenRouterResponsesAddsRequiredHistoryMessageFields(t *testing.T) 
 	if content[0]["type"] != "output_text" {
 		t.Fatalf("expected output_text content, got %#v", content[0])
 	}
-	if _, ok := payload["include"]; ok {
-		t.Fatalf("expected no openai-only default include for openrouter responses, got %#v", payload["include"])
+	if include, ok := payload["include"].([]string); !ok || len(include) != 1 || include[0] != "reasoning.encrypted_content" {
+		t.Fatalf("expected the supported encrypted reasoning include, got %#v", payload["include"])
 	}
 }
 

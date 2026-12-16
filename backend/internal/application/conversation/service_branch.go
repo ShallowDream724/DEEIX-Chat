@@ -23,12 +23,17 @@ const (
 var errContextAncestorSafetyLimit = errors.New("context ancestor safety limit exceeded")
 
 type messageBranchState struct {
+	stoppedParent    *model.Message
 	ExistingMessages []model.Message
 	ParentMessageID  *uint
 	ParentPublicID   string
 	SourceMessageID  *uint
 	SourcePublicID   string
 	ReuseUserMessage *model.Message
+}
+
+type replayBoundedAncestorReader interface {
+	ListMessageAncestorsWithReplayBudget(context.Context, uint, uint, int, int) ([]model.Message, error)
 }
 
 func (s *Service) resolveMessageBranch(
@@ -88,6 +93,10 @@ func (s *Service) resolveMessageBranch(
 		default:
 			return nil, ErrInvalidMessageBranch
 		}
+	} else if branchReason == "continue" {
+		if parentMessage == nil || !canContinueAssistant(*parentMessage) {
+			return nil, ErrInvalidMessageBranch
+		}
 	} else if branchReason != "default" {
 		return nil, ErrInvalidMessageBranch
 	}
@@ -118,6 +127,9 @@ func (s *Service) resolveMessageBranch(
 	if parentMessage != nil {
 		state.ParentMessageID = &parentMessage.ID
 		state.ParentPublicID = parentMessage.PublicID
+		if branchReason == "continue" {
+			state.stoppedParent = parentMessage
+		}
 	}
 	if sourceMessage != nil {
 		state.SourceMessageID = &sourceMessage.ID
@@ -149,9 +161,16 @@ func (s *Service) loadMessageBranchContext(
 	path := make([]model.Message, 0, contextAncestorPageSize)
 	loadedCount := 0
 	loadedBytes := 0
+	replayBudget := maxReplayHistoryBytes
 	boundaryFound := false
+	readPage := func(leafID uint) ([]model.Message, error) {
+		if reader, ok := s.repo.(replayBoundedAncestorReader); ok {
+			return reader.ListMessageAncestorsWithReplayBudget(ctx, conversationID, leafID, contextAncestorPageSize, replayBudget)
+		}
+		return s.repo.ListMessageAncestors(ctx, conversationID, leafID, contextAncestorPageSize)
+	}
 	for leafID > 0 {
-		page, err := s.repo.ListMessageAncestors(ctx, conversationID, leafID, contextAncestorPageSize)
+		page, err := readPage(leafID)
 		if err != nil {
 			return err
 		}
@@ -169,13 +188,23 @@ func (s *Service) loadMessageBranchContext(
 			}
 		}
 
-		segment := page
-		loadedCount += len(segment)
-		loadedBytes += contextMessagesPayloadBytes(segment)
+		for i := len(page) - 1; i >= 0; i-- {
+			size := len(page[i].ProviderStateJSON)
+			if size <= replayBudget {
+				replayBudget -= size
+				continue
+			}
+			if isNativeCheckpointState(page[i].ProviderStateJSON) {
+				page[i].ReasoningContent = ""
+			}
+			page[i].ProviderStateJSON = ""
+		}
+		loadedCount += len(page)
+		loadedBytes += contextMessagesPayloadBytes(page)
 		if loadedCount > contextAncestorMaxCount || loadedBytes > contextAncestorMaxBytes {
 			return errContextAncestorSafetyLimit
 		}
-		path = append(append(make([]model.Message, 0, len(segment)+len(path)), segment...), path...)
+		path = append(append(make([]model.Message, 0, len(page)+len(path)), page...), path...)
 		if len(page) < contextAncestorPageSize || page[0].ParentMessageID == nil {
 			break
 		}
@@ -238,7 +267,7 @@ func isRecoveredAssistantRetryUser(messages []model.Message, index int) bool {
 	if retryAssistant.Role != "assistant" ||
 		!strings.EqualFold(strings.TrimSpace(retryAssistant.BranchReason), "retry") ||
 		retryAssistant.SourceMessageID == nil ||
-		!isContextMessage(retryAssistant) {
+		(!isContextMessage(retryAssistant) && !isContinuedAssistant(messages, index+1)) {
 		return false
 	}
 	return retryAssistant.ParentMessageID != nil && *retryAssistant.ParentMessageID == userMessage.ID
@@ -289,13 +318,10 @@ func buildBranchMessagePath(branch *messageBranchState, userMessage *model.Messa
 // 不可用的行。将拓扑与提示词可用性分离，可防止
 // 已取消或失败的祖先打断父链并静默
 // 丢弃其余有效历史。
-func buildModelContextMessages(branch *messageBranchState, userMessage *model.Message, branchReason string) []model.Message {
+func buildModelContextMessages(branch *messageBranchState, userMessage *model.Message) []model.Message {
 	messages := buildBranchMessagePath(branch, userMessage)
 	messages = recoverAssistantRetryUserStates(messages)
 	messages = filterBlockedMessages(messages)
-	if !strings.EqualFold(strings.TrimSpace(branchReason), "default") {
-		return messages
-	}
 	currentMessageID := uint(0)
 	if userMessage != nil {
 		currentMessageID = userMessage.ID
@@ -318,7 +344,7 @@ func filterDefaultBranchContextMessages(messages []model.Message, currentMessage
 			filtered = append(filtered, item)
 			continue
 		}
-		if isContextMessage(&item) {
+		if isContextMessage(&item) || isContinuedAssistant(messages, index) {
 			filtered = append(filtered, item)
 		}
 	}

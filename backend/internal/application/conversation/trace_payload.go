@@ -96,8 +96,8 @@ type traceReasoning struct {
 	EventType        string `json:"event_type,omitempty"`
 	ItemID           string `json:"item_id,omitempty"`
 	Status           string `json:"status,omitempty"`
-	Signature        string `json:"signature,omitempty"`
-	EncryptedContent string `json:"encrypted_content,omitempty"`
+	Signature        string `json:"-"`
+	EncryptedContent string `json:"-"`
 }
 
 // promptTracePayload 与领域展示模型分离，使
@@ -236,8 +236,9 @@ func trimTraceReasoning(value *traceReasoning) *traceReasoning {
 	copy.EventType = strings.TrimSpace(copy.EventType)
 	copy.ItemID = strings.TrimSpace(copy.ItemID)
 	copy.Status = strings.TrimSpace(copy.Status)
-	copy.Signature = strings.TrimSpace(copy.Signature)
-	copy.EncryptedContent = strings.TrimSpace(copy.EncryptedContent)
+	// Provider signatures belong to the server-side replay, never to a UI trace.
+	copy.Signature = ""
+	copy.EncryptedContent = ""
 	if copy.Kind == "" && copy.EventType == "" && copy.ItemID == "" && copy.Status == "" && copy.Signature == "" && copy.EncryptedContent == "" {
 		return nil
 	}

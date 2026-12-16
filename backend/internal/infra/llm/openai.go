@@ -252,6 +252,7 @@ func (c *Client) fetchOpenAIResponse(ctx context.Context, route portllm.RouteCon
 	if err != nil {
 		return nil, attachUpstreamDebug(err, debug)
 	}
+	setNativeContentTokens(output, portllm.AdapterOpenAIResponses)
 	output.Debug = debug
 	return output, nil
 }
@@ -300,7 +301,7 @@ func buildOpenAIRequestBody(protocol string, model string, endpoint string, inpu
 	endpoint = normalizeEndpoint(endpoint)
 	adapter := portllm.NormalizeAdapter(protocol)
 	messages := mergeLeadingSystemMessages(
-		normalizeMessages(input.Messages),
+		normalizeMessages(pairOpenAIReplayToolResults(input.Messages)),
 		resolveOpenAIPromptCacheConfig(adapter, input).Explicit,
 	)
 	providerTools, toolDefinitions, toolsEnabled, err := toolDeclarationsForInput(input)
@@ -333,6 +334,57 @@ func buildOpenAIRequestBody(protocol string, model string, endpoint string, inpu
 			Stream:                stream,
 		}), nil
 	}
+}
+
+// Only complete tool steps can carry private replay. Keep any visible answer
+// if a tool result is missing, duplicated, or belongs to a different call.
+func pairOpenAIReplayToolResults(messages []portllm.Message) []portllm.Message {
+	var paired []portllm.Message
+	for index := 0; index < len(messages); index++ {
+		message := messages[index]
+		if normalizeRole(message.Role) != "assistant" || len(message.NativeReplay) == 0 {
+			if paired != nil {
+				paired = append(paired, message)
+			}
+			continue
+		}
+		var toolMessage portllm.Message
+		hasToolMessage := index+1 < len(messages) && normalizeRole(messages[index+1].Role) == "tool"
+		if hasToolMessage {
+			toolMessage = messages[index+1]
+		}
+		if paired == nil {
+			paired = make([]portllm.Message, 0, len(messages))
+			paired = append(paired, messages[:index]...)
+		}
+		if hasToolMessage {
+			index++
+		}
+		ordered, ok := orderNativeProviderResults(message.ToolCalls, toolMessage.ToolResults)
+		if ok {
+			paired = append(paired, message)
+			if len(ordered) > 0 {
+				toolMessage.ToolResults = ordered
+				paired = append(paired, toolMessage)
+			}
+			continue
+		}
+		message.ToolCalls = nil
+		message.ReasoningContent = ""
+		message.ProviderStateJSON = ""
+		message.NativeReplay = nil
+		paired = append(paired, message)
+	}
+	if paired != nil {
+		return paired
+	}
+	return messages
+}
+
+func sameOpenAIReplayToolCall(raw, selected portllm.ToolCall) bool {
+	return raw.ToolCallID != "" && raw.ToolName != "" &&
+		raw.ToolCallID == selected.ToolCallID && raw.ToolName == selected.ToolName && raw.ToolType == selected.ToolType &&
+		strings.TrimSpace(raw.ArgumentsJSON) == strings.TrimSpace(selected.ArgumentsJSON)
 }
 
 func buildOpenAITools(tools []portllm.ToolDefinition, chatCompletions bool) []map[string]any {
@@ -520,8 +572,22 @@ func consumeOpenAIGenerateStream(
 	var eventName string
 	// chatVisibleBuffer 承载 DSML 工具调用识别期间暂缓下发的可见文本。
 	var chatVisibleBuffer string
+	chatReplay := chatCompletionsStreamReplay{protocol: portllm.NormalizeAdapter(adapter)}
 	var responsesText responsesStreamText
 	dataLines := make([]string, 0, 4)
+	chatEndpoint := normalizeEndpoint(endpoint) == portllm.EndpointChatCompletions
+	finishChat := func(done bool) error {
+		if !chatEndpoint {
+			return nil
+		}
+		if allowTextEncodedToolCalls {
+			if err := flushChatVisibleBuffer(result, &chatVisibleBuffer, onEvent, true); err != nil {
+				return err
+			}
+		}
+		chatReplay.finish(result, done)
+		return nil
+	}
 
 	dispatch := func() error {
 		if len(dataLines) == 0 && strings.TrimSpace(eventName) == "" {
@@ -535,19 +601,17 @@ func consumeOpenAIGenerateStream(
 			return nil
 		}
 		if strings.TrimSpace(payloadText) == "[DONE]" {
-			if normalizeEndpoint(endpoint) == portllm.EndpointChatCompletions && allowTextEncodedToolCalls {
-				if err := flushChatVisibleBuffer(result, &chatVisibleBuffer, onEvent, true); err != nil {
-					return err
-				}
+			if err := finishChat(true); err != nil {
+				return err
 			}
-			if normalizeEndpoint(endpoint) == portllm.EndpointChatCompletions && result.TerminalReason == "stop" {
+			if chatEndpoint && result.TerminalReason == "stop" {
 				result.ResponseCompleted = true
 			}
 			return errStreamDone
 		}
 
 		parsed := make(map[string]any)
-		if err := json.Unmarshal([]byte(payloadText), &parsed); err != nil {
+		if err := decodeNativeProviderJSON([]byte(payloadText), &parsed); err != nil {
 			return err
 		}
 		// Terminal Responses failures can still report successful native operations.
@@ -562,18 +626,23 @@ func consumeOpenAIGenerateStream(
 				result.ServerSideToolUsage = usage
 			}
 		}
-		if normalizeEndpoint(endpoint) == portllm.EndpointChatCompletions && len(asMap(parsed["usage"])) > 0 {
+		if chatEndpoint && len(asMap(parsed["usage"])) > 0 {
 			result.Usage = parseOpenAICompatibleUsageForAdapter(adapter, parsed)
 			if usage := parseServerSideToolUsage(parsed); usage != nil {
 				result.ServerSideToolUsage = usage
 			}
 		}
-		if err := parseStreamUpstreamError(parsed, payloadText); err != nil {
-			return err
+		// A failed Responses envelope can still contain completed tool items.
+		// Let the Responses parser merge them before returning the failure.
+		if normalizeEndpoint(endpoint) != portllm.EndpointResponses || terminalType != "response.failed" {
+			if err := parseStreamUpstreamError(parsed, payloadText); err != nil {
+				return err
+			}
 		}
 
 		switch normalizeEndpoint(endpoint) {
 		case portllm.EndpointChatCompletions:
+			chatReplay.append(parsed, len(payloadText))
 			return applyChatStreamEvent(adapter, parsed, result, &chatVisibleBuffer, onEvent, allowTextEncodedToolCalls)
 		default:
 			return applyResponsesStreamEvent(adapter, currentEvent, parsed, payloadText, result, &responsesText, onEvent)
@@ -605,23 +674,22 @@ func consumeOpenAIGenerateStream(
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	if err := dispatch(); err != nil && !errors.Is(err, errStreamDone) {
+	if err := dispatch(); err != nil {
+		if errors.Is(err, errStreamDone) {
+			return nil
+		}
 		return err
 	}
-	if normalizeEndpoint(endpoint) == portllm.EndpointChatCompletions && allowTextEncodedToolCalls {
-		if err := flushChatVisibleBuffer(result, &chatVisibleBuffer, onEvent, true); err != nil {
-			return err
-		}
-	}
-	return nil
+	return finishChat(false)
 }
 
 func parseOpenAIGenerateOutput(endpoint string, adapter string, body []byte, allowTextEncodedToolCalls bool) (*portllm.GenerateOutput, error) {
 	if portllm.NormalizeAdapter(adapter) == portllm.AdapterChat01ChatCompletions {
 		return parseChat01Output(body)
 	}
+	endpoint = normalizeEndpoint(endpoint)
 	parsed := make(map[string]any)
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	if err := decodeNativeProviderJSON(body, &parsed); err != nil {
 		return nil, err
 	}
 
@@ -629,10 +697,20 @@ func parseOpenAIGenerateOutput(endpoint string, adapter string, body []byte, all
 	if len(asMap(parsed["error"])) > 0 || getString(parsed["status"]) == "failed" {
 		return result, parseUpstreamError(http.StatusBadGateway, body, nil)
 	}
-	if normalizeEndpoint(endpoint) == portllm.EndpointChatCompletions && allowTextEncodedToolCalls && maybeDSMLToolCallsPrefix(result.Text) {
+	if endpoint == portllm.EndpointChatCompletions && allowTextEncodedToolCalls && maybeDSMLToolCallsPrefix(result.Text) {
 		return nil, errDeepSeekDSMLToolCallsIncomplete
 	}
-	result.RawJSON = string(body)
+	if endpoint == portllm.EndpointResponses {
+		if responsesReplayCompleted(parsed) {
+			result.NativeReplay = captureResponsesNativeReplay(adapter, asSlice(parsed["output"]), result.ToolCalls)
+		}
+		if public, removed := responsesPublicValue(parsed); removed {
+			body, _ = json.Marshal(public)
+		}
+		result.RawJSON = string(body)
+	} else {
+		result.RawJSON = portllm.SanitizeUpstreamDebugBody(string(body))
+	}
 	return result, nil
 }
 
@@ -697,6 +775,10 @@ func mergeGenerateOutput(dst *portllm.GenerateOutput, src *portllm.GenerateOutpu
 	if src.ProviderStateJSON != "" {
 		dst.ProviderStateJSON = src.ProviderStateJSON
 	}
+	if len(src.NativeReplay) > 0 {
+		dst.NativeReplay = src.NativeReplay
+	}
+	dst.ReasoningRemoved = dst.ReasoningRemoved || src.ReasoningRemoved
 	if dst.Text == "" {
 		dst.Text = src.Text
 	}

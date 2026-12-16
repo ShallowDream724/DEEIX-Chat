@@ -31,6 +31,7 @@ type MaybeCompactConversationInput struct {
 	Messages            []domainconversation.Message
 	ExistingSnapshot    *domainconversation.ContextSnapshot
 	PromptTokenEstimate int64
+	InputTokenBudget    int64
 	PlatformModelName   string
 	ContextModelName    string
 	CapabilitiesJSON    string
@@ -284,11 +285,14 @@ func (s *Service) ContextBudgetExceeded(input MaybeCompactConversationInput) boo
 	}
 	observedTokens := compactionScopeTokenEstimate(input)
 	cfg := s.snapshot()
-	return observedTokens > int64(domainchannel.EffectiveContextBudgetFromCapabilitiesWithFallback(
-		contextModelName,
-		input.CapabilitiesJSON,
-		cfg.ContextWindowFallbackTokens,
-	))
+	return observedTokens > int64(compactionInputTokenBudget(cfg, input, contextModelName))
+}
+
+func compactionInputTokenBudget(cfg config.Config, input MaybeCompactConversationInput, contextModelName string) int {
+	if input.InputTokenBudget > 0 {
+		return int(input.InputTokenBudget)
+	}
+	return domainchannel.EffectiveContextBudgetFromCapabilitiesWithFallback(contextModelName, input.CapabilitiesJSON, cfg.ContextWindowFallbackTokens)
 }
 
 // ShouldCompactConversation 执行低成本的触发检查，不写入
@@ -315,13 +319,8 @@ func resolveCompactionDecision(cfg config.Config, input MaybeCompactConversation
 		contextModelName = strings.TrimSpace(input.PlatformModelName)
 	}
 	resolvedCaps := domainchannel.ResolveModelCapsFromCapabilitiesWithFallback(contextModelName, input.CapabilitiesJSON, cfg.ContextWindowFallbackTokens)
-	effectiveContextBudget := domainchannel.EffectiveContextBudgetFromCapabilitiesWithFallback(contextModelName, input.CapabilitiesJSON, cfg.ContextWindowFallbackTokens)
-	modelTriggerTokens := domainchannel.CompactionThresholdFromCapabilitiesWithFallback(
-		contextModelName,
-		input.CapabilitiesJSON,
-		cfg.ContextWindowFallbackTokens,
-		cfg.ContextCompactTriggerPercent,
-	)
+	effectiveContextBudget := compactionInputTokenBudget(cfg, input, contextModelName)
+	modelTriggerTokens := domainchannel.CompactionThresholdForInputBudget(int64(effectiveContextBudget), cfg.ContextCompactTriggerPercent)
 
 	activeMessages, _ := messagesAfterSnapshot(messages, input.ExistingSnapshot)
 	turns := countUserTurns(activeMessages)

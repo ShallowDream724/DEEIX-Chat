@@ -8,6 +8,7 @@ import (
 	"time"
 
 	domaincm "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/contentmoderation"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/chatreplay"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/dberror"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/models"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/repository"
@@ -353,6 +354,9 @@ func (r *Repo) ApplyRunBlock(ctx context.Context, runID string, includeUser bool
 			msgQ = msgQ.Where("role = ?", "assistant")
 		}
 		if err := msgQ.Updates(msgUpdates).Error; err != nil {
+			return err
+		}
+		if err := chatreplay.Clear(tx, tx.Model(&models.Message{}).Where("run_id = ? AND role = 'assistant'", runID)); err != nil {
 			return err
 		}
 		if err := tx.Model(&models.Message{}).

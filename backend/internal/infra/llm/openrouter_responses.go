@@ -69,16 +69,22 @@ func buildOpenRouterResponsesRequestBody(
 		payload["stream_options"] = streamOptions
 	}
 	applyProviderOptions(payload, input.Options, responsesProtectedProviderOptionKeys(portllm.AdapterOpenRouterResponses, false)...)
-	if include := responseIncludeValues(input.Options); len(include) > 0 {
-		appendResponseInclude(payload, include...)
-	}
+	appendResponseInclude(payload, responseIncludeValues(input.Options, "reasoning.encrypted_content")...)
 	return payload
 }
 
 // buildOpenRouterResponsesAPIInput 将内部消息转换为 OpenRouter Responses input items。
 func buildOpenRouterResponsesAPIInput(messages []portllm.Message) []map[string]any {
 	items := make([]map[string]any, 0, len(messages))
-	for _, msg := range messages {
+	for index := 0; index < len(messages); index++ {
+		msg := messages[index]
+		if replay, consumedResults := responsesNativeInput(portllm.AdapterOpenRouterResponses, messages, index, len(items)); len(replay) > 0 {
+			items = append(items, replay...)
+			if consumedResults {
+				index++
+			}
+			continue
+		}
 		if len(msg.ToolCalls) > 0 {
 			for _, item := range msg.ToolCalls {
 				index := len(items)

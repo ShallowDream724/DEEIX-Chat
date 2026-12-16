@@ -870,6 +870,8 @@ type MessageKnowledgeSourceResponse struct {
 
 // MessageResponse 消息响应 DTO。
 type MessageResponse struct {
+	// HasResumableWork indicates saved progress even when process details are hidden.
+	HasResumableWork bool   `json:"hasResumableWork,omitempty"`
 	ID               uint   `json:"id"`
 	ConversationID   uint   `json:"conversationID"`
 	UserID           uint   `json:"userID"`
@@ -1138,6 +1140,8 @@ func toMessageResponseWithRunAndFallback(m model.Message, run model.Run, fallbac
 		uiState = nil
 	}
 	return MessageResponse{
+		HasResumableWork: m.Role == "assistant" && (m.Status == "interrupted" || m.Status == "canceled") &&
+			(strings.TrimSpace(content) != "" || m.ProviderStateJSON != "" || run.ToolCallsCount > 0),
 		ID:                  m.ID,
 		ConversationID:      m.ConversationID,
 		UserID:              m.UserID,

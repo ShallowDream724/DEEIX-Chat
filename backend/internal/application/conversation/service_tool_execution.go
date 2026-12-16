@@ -30,6 +30,7 @@ type executeAssistantToolCallsInput struct {
 	Ledger            *toolExecutionLedger
 	ResultTokenBudget int64
 	Ephemeral         bool
+	Continuing        bool
 }
 
 type executeAssistantToolCallsResult struct {
@@ -54,11 +55,19 @@ type toolExecutionSlot struct {
 }
 
 type toolExecutionLedger struct {
-	records map[string]toolExecutionRecord
+	records             map[toolExecutionIdentity]toolExecutionRecord
+	lookupCompletedTool continuationToolLookup
+}
+
+type continuationToolLookup func(ctx context.Context, serverID uint, toolName, canonicalInput string) (*model.ToolCall, error)
+
+type toolExecutionIdentity struct {
+	serverID uint
+	key      string
 }
 
 func newToolExecutionLedger() *toolExecutionLedger {
-	return &toolExecutionLedger{records: map[string]toolExecutionRecord{}}
+	return &toolExecutionLedger{records: map[toolExecutionIdentity]toolExecutionRecord{}}
 }
 
 func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAssistantToolCallsInput) executeAssistantToolCallsResult {
@@ -104,11 +113,17 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 		if binding == nil {
 			row.Status = "error"
 			row.ErrorJSON = toolNotEnabledForRunMessage(modelToolName)
+			if input.Continuing {
+				row.ErrorJSON += ". Use the recorded results or explain what is still missing."
+			}
 			slots[i] = toolExecutionSlot{
 				row:    row,
 				result: buildToolResultForModel(row, modelToolName),
 			}
-			if fatalErr == nil {
+			// During a handoff, the current model may request a tool that only
+			// existed on the previous route. Return a paired error within this
+			// run's normal call budget. Never dispatch via a historical binding.
+			if !input.Continuing && fatalErr == nil {
 				fatalErr = fmt.Errorf("model requested tool %q, but it is not enabled for this run", modelToolName)
 			}
 			if input.Ledger != nil {
@@ -135,18 +150,19 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 		}
 		row.InputJSON = normalizedInput
 
-		if input.Ledger != nil {
-			if previous, ok := input.Ledger.lookup(row.ToolName, row.InputJSON); ok {
-				slot := buildRepeatedToolSlot(row, modelToolName, previous)
-				persisted := false
-				if !input.Ephemeral {
-					persisted = s.persistToolCallResult(ctx, &slot.row)
-				}
-				slot.result = buildToolResultForModel(slot.row, modelToolName)
-				slot.persisted = persisted
-				slots[i] = slot
-				continue
+		previous, repeated, lookupErr := input.Ledger.lookupForExecution(ctx, row)
+		if lookupErr != nil {
+			fatalErr = fmt.Errorf("check previous tool execution: %w", lookupErr)
+			slots, executedToolCalls = slots[:i], executedToolCalls[:i]
+			break
+		}
+		if repeated {
+			slot := buildRepeatedToolSlot(row, modelToolName, previous)
+			if !input.Ephemeral {
+				slot.persisted = s.persistToolCallResult(ctx, &slot.row)
 			}
+			slots[i] = slot
+			continue
 		}
 
 		toolStartedAt := time.Now()
@@ -207,7 +223,7 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 		}
 	}
 	if input.TraceRecorder != nil {
-		summary, markdown, payload := buildBoundToolTrace(rows, toolCalls, input.MCPBindings)
+		summary, markdown, payload := buildBoundToolTrace(rows, executedToolCalls, input.MCPBindings)
 		input.TraceRecorder.appendToolSection(summary, markdown, payload, messageTraceStatusCompleted)
 		input.TraceRecorder.completeTools()
 	}
@@ -260,31 +276,25 @@ func buildBoundToolTrace(rows []model.ToolCall, calls []llm.ToolCall, bindings m
 
 func buildRepeatedToolSlot(row model.ToolCall, modelToolName string, previous toolExecutionRecord) toolExecutionSlot {
 	row.LatencyMS = 0
-	switch previous.row.Status {
-	case "success", "reused":
+	if completedToolCall(previous.row) {
 		row.Status = "reused"
 		row.OutputJSON = previous.row.OutputJSON
+		row.OutputOmitted = previous.row.OutputOmitted
 		result := previous.result
 		result.ToolCallID = row.ToolCallID
 		result.ToolName = modelToolName
-		result.Status = "success"
+		result.Status = row.Status
+		if strings.TrimSpace(result.OutputJSON) == "" {
+			result.OutputJSON = `{"status":"completed","message":"This operation already completed. Its recorded output is unavailable in this context."}`
+		}
 		return toolExecutionSlot{
 			row:    row,
 			result: result,
 		}
-	default:
-		row.Status = "error"
-		row.ErrorJSON = "same tool call already failed in this run; adjust arguments, choose another source, or answer from available results"
-		return toolExecutionSlot{
-			row: row,
-			result: llm.ToolResult{
-				ToolCallID: row.ToolCallID,
-				ToolName:   modelToolName,
-				Status:     row.Status,
-				Error:      row.ErrorJSON,
-			},
-		}
 	}
+	row.Status = "error"
+	row.ErrorJSON = "same tool call already failed in this run; adjust arguments, choose another source, or answer from available results"
+	return toolExecutionSlot{row: row, result: buildToolResultForModel(row, modelToolName)}
 }
 
 func (s *Service) persistToolCallResult(ctx context.Context, row *model.ToolCall) bool {
@@ -295,6 +305,27 @@ func (s *Service) persistToolCallResult(ctx context.Context, row *model.ToolCall
 		return false
 	}
 	return row.ID > 0
+}
+
+// A signed batch cannot be shortened to the prefix allowed by the execution
+// limit. Tell the provider which requests were explicitly skipped. These
+// responses never enter the execution ledger, durable tool rows or billing.
+func toolFollowUpMessages(assistant llm.Message, requested []llm.ToolCall, execution executeAssistantToolCallsResult) (llm.Message, llm.Message) {
+	assistant.ToolCalls = execution.ExecutedToolCalls
+	results := llm.Message{Role: "tool", ToolResults: execution.ToolResults}
+	if len(assistant.NativeReplay) == 0 || len(requested) <= len(assistant.ToolCalls) {
+		return assistant, results
+	}
+	paired := make([]llm.ToolResult, len(results.ToolResults), len(requested))
+	copy(paired, results.ToolResults)
+	for _, call := range requested[len(assistant.ToolCalls):] {
+		paired = append(paired, llm.ToolResult{
+			ToolCallID: call.ToolCallID, ToolName: call.ToolName,
+			Status: "error", Error: "Not executed. The tool call limit for this run was reached.",
+		})
+	}
+	assistant.ToolCalls, results.ToolResults = requested, paired
+	return assistant, results
 }
 
 func buildToolResultForModel(row model.ToolCall, modelToolName string) llm.ToolResult {
@@ -503,23 +534,37 @@ func headTailToolOutput(value string, maxChars int) string {
 	return head + separator + tail
 }
 
-func (l *toolExecutionLedger) lookup(toolName string, argumentsJSON string) (toolExecutionRecord, bool) {
+func (l *toolExecutionLedger) lookup(serverID uint, toolName string, argumentsJSON string) (toolExecutionRecord, bool) {
 	if l == nil {
 		return toolExecutionRecord{}, false
 	}
-	record, ok := l.records[toolExecutionKey(toolName, argumentsJSON)]
+	record, ok := l.records[toolExecutionIdentity{serverID, toolExecutionKey(toolName, argumentsJSON)}]
 	return record, ok
+}
+
+func (l *toolExecutionLedger) lookupForExecution(ctx context.Context, row model.ToolCall) (toolExecutionRecord, bool, error) {
+	previous, ok := l.lookup(row.MCPServerID, row.ToolName, row.InputJSON)
+	if ok || l == nil || l.lookupCompletedTool == nil {
+		return previous, ok, nil
+	}
+	call, err := l.lookupCompletedTool(ctx, row.MCPServerID, row.ToolName, row.InputJSON)
+	if err != nil || call == nil {
+		return toolExecutionRecord{}, false, err
+	}
+	previous = toolExecutionRecord{row: *call, result: buildToolResultForModel(*call, row.ToolName)}
+	l.records[toolExecutionIdentity{row.MCPServerID, toolExecutionKey(row.ToolName, row.InputJSON)}] = previous
+	return previous, true, nil
 }
 
 func (l *toolExecutionLedger) store(toolName string, argumentsJSON string, record toolExecutionRecord) {
 	if l == nil {
 		return
 	}
-	l.records[toolExecutionKey(toolName, argumentsJSON)] = record
+	l.records[toolExecutionIdentity{record.row.MCPServerID, toolExecutionKey(toolName, argumentsJSON)}] = record
 }
 
 func toolExecutionKey(toolName string, argumentsJSON string) string {
-	return strings.ToLower(strings.TrimSpace(toolName)) + "\x00" + canonicalToolArguments(argumentsJSON)
+	return strings.TrimSpace(toolName) + "\x00" + canonicalToolArguments(argumentsJSON)
 }
 
 func toolCallPersistenceKey(row model.ToolCall) string {
@@ -549,7 +594,9 @@ func canonicalToolArguments(raw string) string {
 		return "{}"
 	}
 	var payload any
-	if err := json.Unmarshal([]byte(value), &payload); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(value))
+	decoder.UseNumber()
+	if err := decoder.Decode(&payload); err != nil || decoder.InputOffset() != int64(len(value)) {
 		return value
 	}
 	normalized, err := json.Marshal(payload)

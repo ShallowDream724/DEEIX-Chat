@@ -57,6 +57,7 @@ func resolvePreviousResponseID(route *channel.ResolvedRoute, branchReason string
 
 func supportsPreviousResponseIDRoute(route *channel.ResolvedRoute) bool {
 	return route != nil &&
+		(route.CredentialFingerprint != "" || strings.TrimSpace(route.HeadersJSON) == "" || strings.TrimSpace(route.HeadersJSON) == "{}") &&
 		llm.SupportsPreviousResponseID(route.Protocol) &&
 		isOfficialOpenAIBaseURL(route.BaseURL)
 }

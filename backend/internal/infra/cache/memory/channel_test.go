@@ -3,10 +3,35 @@ package memory
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	domainchannel "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/channel"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/repository"
 )
+
+func TestBlockedCredentialHonorsTheLongestCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := NewChannelCache(New())
+		credential := domainchannel.RouteCredential{UpstreamID: 1, CredentialFingerprint: "fingerprint"}
+		for _, ttl := range []time.Duration{time.Minute, 5 * time.Second} {
+			if err := cache.BlockRouteCredential(t.Context(), credential, ttl); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(5 * time.Second)
+		fingerprints := []string{credential.CredentialFingerprint, "sibling"}
+		blocked, err := cache.GetBlockedRouteCredentials(t.Context(), 1, fingerprints)
+		if err != nil || len(blocked) != 1 || !blocked[credential.CredentialFingerprint] {
+			t.Fatalf("got blocked credentials %v, error %v", blocked, err)
+		}
+		time.Sleep(55 * time.Second)
+		blocked, err = cache.GetBlockedRouteCredentials(t.Context(), 1, fingerprints)
+		if err != nil || len(blocked) != 0 {
+			t.Fatalf("got blocked credentials %v at expiry, error %v", blocked, err)
+		}
+	})
+}
 
 func TestRecordCircuitFailureTripsUpstreamByModelThresholdWithOR(t *testing.T) {
 	cache := New()

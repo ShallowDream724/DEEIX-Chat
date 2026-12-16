@@ -1,7 +1,7 @@
 import { toBranchKey } from "@/features/chat/model/chat-thread";
 import type { ChatCameraBinding } from "@/features/chat/model/chat-camera-question";
 import { resolvePersistedPublicID } from "@/features/chat/model/message-submit";
-import type { PendingAttachment, PendingExchange } from "@/features/chat/types/chat-runtime";
+import type { PendingAttachment, PendingExchange, PendingExchangeMap } from "@/features/chat/types/chat-runtime";
 import type { ChatAreaMessage } from "@/features/chat/types/messages";
 import type { ConversationDTO, ConversationOptions } from "@/shared/api/conversation-types";
 import type { SkillSummaryDTO } from "@/shared/api/skills-types";
@@ -83,6 +83,23 @@ export function replaceCompletedBranchSelection(
     changed = true;
   }
   return changed ? next : previous;
+}
+
+// The message list can publish persisted IDs before the streaming request settles.
+export function replacePersistedBranchSelections(
+  previous: Record<string, string>,
+  conversationScopeKey: string,
+  pendingExchanges: PendingExchangeMap,
+  persistedAssistantsByRun: ReadonlyMap<string, ChatAreaMessage>,
+): Record<string, string> {
+  let selections = previous;
+  for (const exchange of Object.values(pendingExchanges)) {
+    if (exchange.conversationScopeKey !== conversationScopeKey || !exchange.runID) continue;
+    const assistant = persistedAssistantsByRun.get(exchange.runID);
+    if (!assistant?.parentPublicID) continue;
+    selections = replaceCompletedBranchSelection(selections, exchange, assistant.parentPublicID, assistant.publicID);
+  }
+  return selections;
 }
 
 export function buildBranchScopePath(messages: ChatAreaMessage[]): string[] {

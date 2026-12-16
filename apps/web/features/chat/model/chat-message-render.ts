@@ -162,6 +162,8 @@ export function areChatAreaMessagesRenderEqual(
     previous.contentType === next.contentType &&
     previous.content === next.content &&
     previous.branchReason === next.branchReason &&
+    previous.status === next.status &&
+    previous.hasResumableWork === next.hasResumableWork &&
     previous.platformModelName === next.platformModelName &&
     previous.serverMessageID === next.serverMessageID &&
     previous.createdAt === next.createdAt &&

@@ -138,6 +138,7 @@ export function settleCompletedExchange(
           )
         : toPendingProcessTrace(completed.assistantMessage.processTrace),
     assistantStatus: assistantMessageStatus,
+    assistantHasResumableWork: completed.assistantMessage.hasResumableWork || undefined,
     assistantErrorCode: completed.assistantMessage.errorCode,
     assistantErrorMessage: completed.assistantMessage.errorMessage,
     assistantInlineAlert: assistantMessageBlocked

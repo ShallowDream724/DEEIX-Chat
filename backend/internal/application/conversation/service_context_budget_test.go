@@ -76,7 +76,7 @@ func TestToolFollowUpOverBudgetKeepsHistoryAndPriorUsage(t *testing.T) {
 }
 
 func TestTemporaryChatCalibratesOnlyMatchingAncestors(t *testing.T) {
-	gateway := &temporaryLLMGatewayStub{output: &llm.GenerateOutput{Text: "answer", Usage: llm.Usage{InputTokens: 3999}}}
+	gateway := &temporaryLLMGatewayStub{output: &llm.GenerateOutput{Text: "answer", Usage: llm.Usage{InputTokens: 4095}}}
 	route := &channel.ResolvedRoute{
 		RouteID: 1, Protocol: llm.AdapterOpenAIChatCompletions, UpstreamModel: "test",
 		ModelCapabilitiesJSON: `{"contextWindow":4096,"maxOutputTokens":1}`,

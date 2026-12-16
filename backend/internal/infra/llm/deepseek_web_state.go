@@ -24,7 +24,7 @@ func deepSeekStateBlocks(raw, protocol string) []map[string]any {
 		return nil
 	}
 	var state deepSeekWebState
-	if json.Unmarshal([]byte(raw), &state) != nil || state.Protocol != protocol {
+	if decodeNativeProviderJSON([]byte(raw), &state) != nil || state.Protocol != protocol {
 		return nil
 	}
 	return state.Blocks
@@ -73,7 +73,7 @@ func captureDeepSeekChat(result *portllm.GenerateOutput, message map[string]any)
 		state.Blocks = append(state.Blocks, step)
 		for _, rawCall := range asSlice(step["calls"]) {
 			call := asMap(rawCall)
-			tool := portllm.ToolCall{ToolCallID: getString(call["id"]), ToolType: getString(call["type"]), ToolName: getString(call["type"]), ArgumentsJSON: normalizeJSONString(call["action"]), OutputJSON: normalizeJSONString(call), Status: getString(call["status"]), ErrorJSON: normalizeJSONString(call["error"])}
+			tool := portllm.ToolCall{ToolCallID: getString(call["id"]), ToolType: getString(call["type"]), ToolName: getString(call["type"]), ArgumentsJSON: normalizeJSONString(call["action"]), OutputJSON: deepSeekChatToolOutput(call), Status: getString(call["status"]), ErrorJSON: normalizeJSONString(call["error"])}
 			appendResponsesServerToolCall(result, tool)
 		}
 	}
@@ -82,6 +82,11 @@ func captureDeepSeekChat(result *portllm.GenerateOutput, message map[string]any)
 		result.ProviderStateJSON = string(raw)
 	}
 	result.Citations = appendUniqueStrings(result.Citations, parseResponseCitations(message)...)
+}
+
+func deepSeekChatToolOutput(call map[string]any) string {
+	public, _ := responsesPublicValue(call)
+	return normalizeJSONString(public)
 }
 
 func isDeepSeekNativeBlock(block map[string]any) bool {

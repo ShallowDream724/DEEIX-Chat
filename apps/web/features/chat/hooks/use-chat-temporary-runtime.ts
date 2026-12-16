@@ -6,12 +6,15 @@ import * as React from "react";
 import { toast } from "sonner";
 
 import type { RestoreSubmittedDraft } from "@/features/chat/hooks/use-chat-composer-state";
+import type { ConfirmChatModelSwitch } from "@/features/chat/hooks/use-chat-model-switch-confirmation";
 import { getInputLimitReasons, type InputLimitReason } from "@/shared/lib/input-limit";
 import { mergeChatOptionsOverride, splitControlSelections } from "@/features/chat/model/chat-model-controls";
 import { mapServerMessage } from "@/features/chat/model/chat-thread";
 import { mergeProcessTraceSnapshot, toPendingProcessTrace } from "@/features/chat/model/message-submit";
 import {
   clearLiveUpstreamThinkTrace,
+  mergeLiveUpstreamThinkTrace,
+  readLiveUpstreamThinkTrace,
   upsertLiveUpstreamThinkTrace,
 } from "@/features/chat/model/upstream-think-store";
 import type { PendingAttachment } from "@/features/chat/types/chat-runtime";
@@ -61,6 +64,7 @@ type TemporaryMessage = TemporaryChatHistoryMessage & {
 
 type TemporaryHistoryMessage = TemporaryChatHistoryMessage & {
   attachments?: PendingAttachment[];
+  model?: string;
 };
 
 type TemporaryChatRuntimeInput = {
@@ -68,6 +72,7 @@ type TemporaryChatRuntimeInput = {
   scopeKey: string;
   draft: string;
   model: string;
+  confirmModelSwitch?: ConfirmChatModelSwitch;
   options: ConversationOptions;
   selectedToolIDs: number[];
   selectedSkillIDs: number[];
@@ -247,6 +252,7 @@ export function useChatTemporaryRuntime({
   scopeKey,
   draft,
   model,
+  confirmModelSwitch,
   options,
   selectedToolIDs,
   selectedSkillIDs,
@@ -431,6 +437,18 @@ export function useChatTemporaryRuntime({
     }
 
     const initialRevision = getComposerRevision();
+    const initialHistory = historyRef.current;
+    if (confirmModelSwitch) {
+      const approval = confirmModelSwitch({
+        model: selectedModel,
+        historyModel: baseHistory.findLast((item) => item.role === "assistant" && item.content.trim() && item.model)?.model,
+        draft: { text: content, attachments: localAttachments },
+      });
+      if (typeof approval !== "boolean") {
+        if (!await approval || sendingRef.current || initialHistory !== historyRef.current ||
+          (consumeComposer && initialRevision !== getComposerRevision())) return false;
+      } else if (!approval) return false;
+    }
     sendingRef.current = true;
     setSending(true);
     const controller = new AbortController();
@@ -512,6 +530,10 @@ export function useChatTemporaryRuntime({
       onDraftChange("");
     }
     const composerRevision = consumeComposer ? getComposerRevision() : undefined;
+    const replacedUserMessage = replaceFromIndex === undefined ? undefined : currentMessages[replaceFromIndex];
+    if (replacedUserMessage?.role === "user") {
+      branchesRef.current.archive(replacedUserMessage.parentID, replacedUserMessage.id, currentMessages, historyRef.current);
+    }
     replaceHistory(baseHistory);
     const replacements: TemporaryMessage[] = [
       userMessage,
@@ -534,6 +556,7 @@ export function useChatTemporaryRuntime({
         replacements,
         new Set(localAttachments.map((item) => item.fileID)),
       );
+      branchesRef.current.archive(userMessage.parentID, userMessage.id, messagesRef.current, baseHistory);
     }
 
     let streamedAssistantText = "";
@@ -609,7 +632,7 @@ export function useChatTemporaryRuntime({
       replaceHistory([
         ...baseHistory,
         userHistory,
-        { role: "assistant", content: completed.assistantMessage.content },
+        { role: "assistant", content: completed.assistantMessage.content, model: selectedModel },
       ]);
       updateMessage(assistantID, (message) => ({
         ...message,
@@ -641,7 +664,7 @@ export function useChatTemporaryRuntime({
         replaceHistory([
           ...baseHistory,
           userHistory,
-          { role: "assistant", content: streamedAssistantText },
+          { role: "assistant", content: streamedAssistantText, model: selectedModel },
         ]);
       }
       if (moderationBlocked) {
@@ -662,6 +685,7 @@ export function useChatTemporaryRuntime({
         streaming: false,
         failed: true,
         activityLabel: undefined,
+        processTrace: mergeLiveUpstreamThinkTrace(message.processTrace, readLiveUpstreamThinkTrace(clientRunID)),
         inlineAlert: aborted
           ? undefined
           : {
@@ -695,6 +719,7 @@ export function useChatTemporaryRuntime({
   }, [
     active,
     collectUIStates,
+    confirmModelSwitch,
     finishSending,
     getComposerRevision,
     htmlVisualPromptEnabled,
@@ -814,26 +839,21 @@ export function useChatTemporaryRuntime({
       retainedAttachmentsRef.current.set(owned.fileID, owned);
       return owned;
     });
-    archive(turn.message.id);
     if (mode === "save") {
+      archive(turn.message.id);
       const revised: TemporaryMessage = { ...turn.message, id: createSecureUUID(), content: content.trim(), localAttachments: ownedAttachments, attachments: ownedAttachments.map(toMessageAttachment) };
       replaceMessages([...messagesRef.current.slice(0, turn.index), revised]);
       replaceHistory([...historyRef.current.slice(0, turn.message.historyOffset), { role: "user", content: revised.content, attachments: ownedAttachments }]);
       archive(revised.id);
       return true;
     }
-    const ok = await submitTurn({
+    return submitTurn({
       content,
       localAttachments: ownedAttachments,
       baseHistory: historyRef.current.slice(0, turn.message.historyOffset),
       replaceFromIndex: turn.index,
       consumeComposer: false,
     });
-    if (ok) {
-      const revised = messagesRef.current[turn.index];
-      if (revised?.role === "user") archive(revised.id);
-    }
-    return ok;
   }, [replaceHistory, replaceMessages, resolveUserTurn, submitTurn, t, updateMessage]);
 
   const cycleMessageBranch = React.useCallback((parentID: string | null, direction: "previous" | "next") => {
@@ -874,7 +894,7 @@ export function useChatTemporaryRuntime({
         content: turn.message.content,
         attachments: turn.message.localAttachments ?? [],
       },
-      { role: "assistant", content: nextContent },
+      { role: "assistant", content: nextContent, model: assistant.model },
     ]);
     return true;
   }, [replaceHistory, replaceMessageTail, resolveUserTurn, t, updateMessage]);

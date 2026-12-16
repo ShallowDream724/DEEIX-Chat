@@ -27791,6 +27791,10 @@ const docTemplate = `{
                     "description": "FirstTokenLatencyMS comes from this assistant message's run; zero means no timing was recorded.",
                     "type": "integer"
                 },
+                "hasResumableWork": {
+                    "description": "HasResumableWork indicates saved progress even when process details are hidden.",
+                    "type": "boolean"
+                },
                 "id": {
                     "type": "integer"
                 },
@@ -33039,7 +33043,8 @@ const docTemplate = `{
                     "enum": [
                         "default",
                         "retry",
-                        "edit"
+                        "edit",
+                        "continue"
                     ]
                 },
                 "cameraMode": {
@@ -33066,7 +33071,8 @@ const docTemplate = `{
                         "markdown",
                         "image",
                         "file",
-                        "mixed"
+                        "mixed",
+                        "continuation"
                     ]
                 },
                 "controls": {

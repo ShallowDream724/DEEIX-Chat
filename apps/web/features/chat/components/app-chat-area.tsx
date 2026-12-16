@@ -24,6 +24,7 @@ import { ChatFilePreview } from "@/features/chat/components/sections/chat-file-p
 import { ChatUIBlockPanel } from "@/features/chat/components/sections/chat-ui-block-panel";
 import { ChatEmptyState } from "@/features/chat/components/sections/chat-empty";
 import { ChatInput } from "@/features/chat/components/sections/chat-input";
+import { ChatModelSwitchDialog } from "@/features/chat/components/sections/chat-model-switch-dialog";
 import { ChatCameraModePicker } from "@/features/chat/components/sections/chat-camera-mode-picker";
 import { ChatScreenshotPreviewDialog } from "@/features/chat/components/sections/chat-screenshot-preview-dialog";
 import { TemporaryChatModeControl } from "@/features/chat/components/sections/chat-temporary-mode-control";
@@ -42,6 +43,7 @@ import { UIBlockActionsProvider, UIBlockRegistryProvider } from "@/shared/compon
 import { useChatMediaAttachmentActions } from "@/features/chat/hooks/use-chat-media-attachment-actions";
 import { useChatModelControlState } from "@/features/chat/hooks/use-chat-model-control-state";
 import { useChatModelOptionState } from "@/features/chat/hooks/use-chat-model-option-state";
+import { useChatModelSwitchConfirmation } from "@/features/chat/hooks/use-chat-model-switch-confirmation";
 import { withControlSelections } from "@/features/chat/model/chat-model-controls";
 import { useChatScreenshotPreview } from "@/features/chat/hooks/use-chat-screenshot-preview";
 import {
@@ -70,6 +72,7 @@ import {
 } from "@/features/chat/model/conversation-metadata-refresh";
 import { InputLimitDialog } from "@/shared/components/input-limit-dialog";
 import type { InputLimitReason } from "@/shared/lib/input-limit";
+import { createSecureUUID } from "@/shared/lib/secure-id";
 import type { ChatAreaMessage, } from "@/features/chat/types/messages";
 import { useSettingsChatPreferences } from "@/features/settings";
 import { cn } from "@/lib/utils";
@@ -95,6 +98,8 @@ export function AppChatArea() {
   const temporaryMode = searchParams.get("temporary") === "true";
   const routeConversationID = temporaryMode ? null : searchParams.get("conversation_id")?.trim() || null;
   const routeProjectID = temporaryMode ? null : searchParams.get("project_id")?.trim() || null;
+  const routeDraftID = searchParams.get("draft_id") ?? "";
+  const newDraftID = !temporaryMode && !routeConversationID && /^[0-9a-f-]{36}$/i.test(routeDraftID) ? routeDraftID : undefined;
   const {
     detachConversationRun,
     finishConversationRun,
@@ -269,9 +274,12 @@ export function AppChatArea() {
     mcpMaxSelectedTools,
     selectedPlatformModelName: conversationPlatformModelName,
     setSelectedPlatformModelName,
+    hasManualModelSelection,
+    carryModelToNewConversation,
   } = useChatModelOptions({
     conversationPublicID: conversationID,
     conversationModel: currentConversation?.model ?? null,
+    newConversationDraftModel: newDraftID ? searchParams.get("draft_model") ?? "" : "",
     newConversationDefaultModel: newConversationProject?.defaultModel ?? "",
     newConversationDefaultsPending,
     resetToken: newConversationRevision,
@@ -293,9 +301,15 @@ export function AppChatArea() {
     preserveDrafts: preserveConversationDrafts,
     storageScope: user?.publicID ?? "",
     transient: temporaryMode,
+    newDraftID,
   });
   const selectionConversationKey = resolveConversationComposerKey(conversationID);
   const speechScopeKey = `${temporaryMode ? "temporary" : "draft"}:${conversationKey}:${newConversationRevision}`;
+  const { request: modelSwitch, confirmModelSwitch, finishModelSwitch } = useChatModelSwitchConfirmation(
+    `${user?.publicID ?? ""}:${speechScopeKey}`,
+    selectedPlatformModelName,
+    hasManualModelSelection,
+  );
   useChatSpeechPlayback(conversationID, speechScopeKey);
   const selectedModel = React.useMemo(
     () => modelOptions.find((item) => item.platformModelName === selectedPlatformModelName) ?? null,
@@ -521,6 +535,7 @@ export function AppChatArea() {
     activeConversation: currentConversation,
     cameraBinding: cameraQuestion.state.active,
     onCameraQuoteRejected: invalidateCameraQuote,
+    confirmModelSwitch,
     selectedPlatformModelName,
     modelOptions,
     selectedToolIDs: localToolsDisabled ? EMPTY_LIST : selectedToolIDs,
@@ -750,6 +765,7 @@ export function AppChatArea() {
     scopeKey: speechScopeKey,
     draft,
     model: selectedPlatformModelName,
+    confirmModelSwitch,
     options: requestOptions,
     selectedToolIDs: localToolsDisabled ? EMPTY_LIST : temporarySelectedToolIDs,
     selectedSkillIDs: temporarySelectedSkillIDs,
@@ -863,7 +879,7 @@ export function AppChatArea() {
     ? `minmax(0, ${1 - artifactWorkspace.artifactRatio}fr) minmax(0, ${artifactWorkspace.artifactRatio}fr)`
     : "minmax(0, 1fr) minmax(0, 0fr)";
   const { closeFile, closeBlock, closeArtifact } = artifactWorkspace;
-  const startNewFromInputLimit = React.useCallback(() => {
+  const openNewConversation = React.useCallback((draftForModel?: { id: string; model: string }) => {
     closeFile();
     closeBlock();
     closeArtifact();
@@ -871,12 +887,39 @@ export function AppChatArea() {
       startNewTemporary();
       return;
     }
-    carryDraftToNewConversation();
     const projectID = currentConversation?.projectID ?? routeProjectID ?? "";
+    const query = new URLSearchParams();
+    if (projectID) query.set("project_id", projectID);
+    if (draftForModel) {
+      query.set("draft_id", draftForModel.id);
+      query.set("draft_model", draftForModel.model);
+    }
     requestNewConversation({ projectID });
-    router.push(projectID ? `/chat?project_id=${encodeURIComponent(projectID)}` : "/chat");
-  }, [closeFile, closeBlock, closeArtifact, carryDraftToNewConversation, currentConversation?.projectID, requestNewConversation, routeProjectID,
+    router.push(query.size ? `/chat?${query}` : "/chat");
+  }, [closeFile, closeBlock, closeArtifact, currentConversation?.projectID, requestNewConversation, routeProjectID,
     router, startNewTemporary, temporaryMode]);
+  const startNewFromInputLimit = React.useCallback(() => {
+    if (!temporaryMode) carryDraftToNewConversation();
+    openNewConversation();
+  }, [carryDraftToNewConversation, openNewConversation, temporaryMode]);
+  const startNewFromModelSwitch = React.useCallback(() => {
+    const request = finishModelSwitch(false);
+    if (!request?.draft) return;
+    if (temporaryMode) {
+      const nextAttachments = request.draft.attachments.map((item) => attachments.includes(item) ? item : {
+        ...item, previewURL: item.previewURL && item.localFile ? URL.createObjectURL(item.localFile) : undefined,
+      });
+      releaseAttachments(attachments.filter((item) => !nextAttachments.includes(item)));
+      setDraft(request.draft.text);
+      setAttachments(nextAttachments);
+      openNewConversation();
+      return;
+    }
+    const id = createSecureUUID();
+    carryDraftToNewConversation({ id, ...request.draft });
+    carryModelToNewConversation(request.model);
+    openNewConversation({ id, model: request.model });
+  }, [attachments, carryDraftToNewConversation, carryModelToNewConversation, finishModelSwitch, openNewConversation, releaseAttachments, setAttachments, setDraft, temporaryMode]);
 
   const selectedModelDefaultOptions = modelOptionPolicyDisabled
     ? EMPTY_CONVERSATION_OPTIONS
@@ -1240,6 +1283,12 @@ export function AppChatArea() {
           </AlertDialog>
         </>
       ) : null}
+      <ChatModelSwitchDialog
+        request={modelSwitch}
+        onDismiss={() => finishModelSwitch(false)}
+        onConfirm={() => finishModelSwitch(true)}
+        onNewConversation={modelSwitch?.draft ? startNewFromModelSwitch : undefined}
+      />
     </div>
     </ChatFilePreviewContext.Provider>
     </UIBlockActionsProvider>

@@ -2610,6 +2610,8 @@ export interface MessageResponse {
   errorRequestID: string;
   /** FirstTokenLatencyMS comes from this assistant message's run; zero means no timing was recorded. */
   firstTokenLatencyMS?: number;
+  /** HasResumableWork indicates saved progress even when process details are hidden. */
+  hasResumableWork?: boolean;
   id: number;
   inputTokens: number;
   knowledgeSources?: MessageKnowledgeSourceResponse[];
@@ -4308,13 +4310,19 @@ export interface SecurityVerificationStartRequest {
 }
 
 export interface SendMessageRequest {
-  branchReason?: "default" | "retry" | "edit";
+  branchReason?: "default" | "retry" | "edit" | "continue";
   cameraMode?: "standard" | "advanced";
   cameraQuote?: string;
   /** @maxLength 64 */
   clientRunID?: string;
   content: string;
-  contentType: "text" | "markdown" | "image" | "file" | "mixed";
+  contentType:
+    | "text"
+    | "markdown"
+    | "image"
+    | "file"
+    | "mixed"
+    | "continuation";
   /** Controls 为模型控件选择 {控件 id: 取值}，取值为字符串、布尔或数值；未知控件与无效取值被忽略。 */
   controls?: Record<string, any>;
   fileIDs?: string[];

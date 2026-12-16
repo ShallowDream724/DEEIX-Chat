@@ -53,8 +53,10 @@ type PromptTrace struct {
 
 // PromptPlan 是对话请求发送前的唯一上下文规划结果。
 type PromptPlan struct {
-	Messages []llm.Message
-	Trace    PromptTrace
+	Messages    []llm.Message
+	Trace       PromptTrace
+	replay      *replayHistory
+	toolServers map[string]uint
 }
 
 type promptPlanInput struct {

@@ -51,7 +51,11 @@ func buildResponsesRequestBody(request responsesRequestInput) map[string]any {
 	model := request.Model
 	input := request.Generate
 	promptCache := resolveOpenAIPromptCacheConfig(adapter, input)
-	items := buildResponsesAPIInput(request.Messages, &promptCache)
+	previousResponseID := ""
+	if portllm.SupportsPreviousResponseID(adapter) && !input.Ephemeral {
+		previousResponseID = strings.TrimSpace(input.PreviousResponseID)
+	}
+	items := buildResponsesAPIInput(request.Messages, &promptCache, adapter, previousResponseID == "")
 	payload := map[string]any{
 		"model":  strings.TrimSpace(model),
 		"input":  items,
@@ -82,8 +86,8 @@ func buildResponsesRequestBody(request responsesRequestInput) map[string]any {
 	appendToolDeclarations(payload, request.ProviderTools, webSearchTools, buildOpenAITools(request.ToolDefinitions, false))
 	// 有状态会话：提供 previous_response_id 时服务端续接存储的历史，
 	// input 仅包含本轮新消息，避免全量重传。
-	if prevID := strings.TrimSpace(input.PreviousResponseID); portllm.SupportsPreviousResponseID(adapter) && !input.Ephemeral && prevID != "" {
-		payload["previous_response_id"] = prevID
+	if previousResponseID != "" {
+		payload["previous_response_id"] = previousResponseID
 	}
 	if streamOptions := responsesStreamOptions(request.ProviderStreamOptions); request.Stream && len(streamOptions) > 0 {
 		payload["stream_options"] = streamOptions
@@ -232,11 +236,21 @@ func responsesToolsIncludeType(tools []map[string]any, toolType string) bool {
 	return false
 }
 
-func buildResponsesAPIInput(messages []portllm.Message, promptCache *openAIPromptCacheConfig) []map[string]any {
+func buildResponsesAPIInput(messages []portllm.Message, promptCache *openAIPromptCacheConfig, adapter string, replayHistory bool) []map[string]any {
 	items := make([]map[string]any, 0, len(messages))
-	for _, msg := range messages {
-		if normalizeRole(msg.Role) == "assistant" {
-			items = append(items, deepSeekStateBlocks(msg.ProviderStateJSON, portllm.AdapterOpenAIResponses)...)
+	for index := 0; index < len(messages); index++ {
+		msg := messages[index]
+		if replayHistory && normalizeRole(msg.Role) == "assistant" {
+			if replay, consumedResults := responsesNativeInput(adapter, messages, index, len(items)); len(replay) > 0 {
+				items = append(items, replay...)
+				if consumedResults {
+					index++
+				}
+				continue
+			}
+			if len(msg.NativeReplay) == 0 && (adapter == portllm.AdapterOpenAIResponses || adapter == portllm.AdapterDeepSeekResponses) {
+				items = append(items, deepSeekStateBlocks(msg.ProviderStateJSON, portllm.AdapterOpenAIResponses)...)
+			}
 		}
 		if len(msg.ToolCalls) > 0 {
 			for _, item := range msg.ToolCalls {
@@ -366,6 +380,7 @@ func applyResponsesStreamEvent(
 	if eventType == "" {
 		eventType = strings.TrimSpace(eventName)
 	}
+	textState.recordResponsesReplayItem(eventType, parsed)
 	if adapter == portllm.AdapterOpenAIResponses {
 		switch eventType {
 		case "response.output_item.added", "response.output_item.in_progress", "response.output_item.done":
@@ -393,9 +408,9 @@ func applyResponsesStreamEvent(
 		}
 		return eventErr
 	case "response.output_item.added", "response.output_item.in_progress":
-		return mergeResponsesStreamOutputItem(result, parsed, textState, false, onEvent)
+		return mergeResponsesStreamOutputItem(adapter, result, parsed, textState, false, onEvent)
 	case "response.output_item.done":
-		return mergeResponsesStreamOutputItem(result, parsed, textState, true, onEvent)
+		return mergeResponsesStreamOutputItem(adapter, result, parsed, textState, true, onEvent)
 	case "response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
 		return mergeResponsesCustomToolInputEvent(result, parsed, onEvent)
 	case "response.refusal.delta", "response.refusal.done":
@@ -446,8 +461,8 @@ func applyResponsesStreamEvent(
 		}
 	case "response.completed", "response.incomplete", "response.failed":
 		response := asMap(parsed["response"])
-		responseStatus := getString(response["status"])
-		if eventType == "response.completed" && (responseStatus == "" || responseStatus == "completed") {
+		completed := eventType == "response.completed" && responsesReplayCompleted(response)
+		if completed {
 			result.ResponseCompleted = true
 			final, refused := responsesTerminalAnswer(response)
 			if final != "" {
@@ -460,23 +475,7 @@ func applyResponsesStreamEvent(
 		if output.ServerSideToolUsage != nil {
 			result.ServerSideToolUsage = cloneInt64Map(output.ServerSideToolUsage)
 		}
-		if result.Reasoning == nil && output.Reasoning != nil && onEvent != nil {
-			if text := textutil.FirstNonEmpty(output.Reasoning.Text, output.Reasoning.Summary); text != "" {
-				if err := onEvent(portllm.GenerateStreamEvent{
-					Reasoning: &portllm.ReasoningDelta{
-						EventType:        eventType,
-						ItemID:           output.Reasoning.ItemID,
-						Status:           output.Reasoning.Status,
-						Kind:             "content_text",
-						Text:             text,
-						EncryptedContent: output.Reasoning.EncryptedContent,
-					},
-					ResponseID: textutil.FirstNonEmpty(result.ResponseID, output.ResponseID),
-				}); err != nil {
-					return err
-				}
-			}
-		}
+		emitReasoning := result.Reasoning == nil && output.Reasoning != nil && onEvent != nil
 		if output.HasToolPreambles() || (result.HasToolPreambles() && hasResponsesAnswerSnapshot(response, len(output.ProcessOrder) > 0)) {
 			result.Text = output.Text
 			if output.HasToolPreambles() {
@@ -487,9 +486,32 @@ func applyResponsesStreamEvent(
 			// observed tool boundary. The ordered stream owns the answer here.
 			output.Text = ""
 		}
+		// The terminal snapshot can omit data carried by output_item.done. Only
+		// the merged stream can establish which complete steps may be replayed.
 		mergeGenerateOutput(result, output)
+		result.NativeReplay = nil
+		if completed && !result.ResponseRefused {
+			items := textState.responsesReplayItems(asSlice(response["output"]))
+			result.NativeReplay = captureResponsesNativeReplay(adapter, items, result.ToolCalls)
+		}
 		if eventType == "response.failed" {
 			return parseResponsesStreamErrorEvent(parsed, rawBody)
+		}
+		if emitReasoning {
+			if text := textutil.FirstNonEmpty(output.Reasoning.Text, output.Reasoning.Summary); text != "" {
+				if err := onEvent(portllm.GenerateStreamEvent{
+					Reasoning: &portllm.ReasoningDelta{
+						EventType: eventType,
+						ItemID:    output.Reasoning.ItemID,
+						Status:    output.Reasoning.Status,
+						Kind:      "content_text",
+						Text:      text,
+					},
+					ResponseID: textutil.FirstNonEmpty(result.ResponseID, output.ResponseID),
+				}); err != nil {
+					return err
+				}
+			}
 		}
 		if output.Usage != (portllm.Usage{}) && onEvent != nil {
 			return onEvent(portllm.GenerateStreamEvent{
@@ -580,6 +602,7 @@ func responseServerToolIdentifierKeys() []string {
 }
 
 func mergeResponsesStreamOutputItem(
+	adapter string,
 	result *portllm.GenerateOutput,
 	parsed map[string]any,
 	textState *responsesStreamText,
@@ -591,11 +614,14 @@ func mergeResponsesStreamOutputItem(
 		return nil
 	}
 	if !isResponsesServerToolCallItem(item) {
-		mergeResponsesOutputItem(result, item, false)
+		mergeResponsesOutputItem(adapter, result, item, false)
 		return textState.observeMessage(result, item, responsesOutputIndex(parsed), done, onEvent)
 	}
 	call := parseResponseServerToolCall(item)
-	if getString(item["type"]) == "web_search_call" && getString(item["kind"]) != "" {
+	if !done && strings.TrimSpace(getString(item["status"])) == "" {
+		call.Status = "in_progress"
+	}
+	if done && (adapter == portllm.AdapterOpenAIResponses || adapter == portllm.AdapterDeepSeekResponses) && getString(item["type"]) == "web_search_call" && getString(item["kind"]) != "" {
 		appendDeepSeekState(result, portllm.AdapterOpenAIResponses, item)
 	}
 	result.Citations = appendUniqueStrings(result.Citations, parseResponseCitations(item)...)
@@ -658,7 +684,7 @@ func parseResponsesOutput(adapter string, parsed map[string]any, result *portllm
 	for _, raw := range outputItems {
 		item := asMap(raw)
 		toolCount := len(result.ServerToolCalls)
-		if chunk := mergeResponsesOutputItem(result, item, true); chunk != "" {
+		if chunk := mergeResponsesOutputItem(adapter, result, item, true); chunk != "" {
 			orderedText = true
 			result.Text += chunk
 			if getString(item["phase"]) == "commentary" {
@@ -679,6 +705,7 @@ func parseResponsesOutput(adapter string, parsed map[string]any, result *portllm
 	mergeResponsesTopLevelToolCalls(result, parsed["tool_calls"])
 
 	result.Usage = parseOpenAICompatibleUsageForAdapter(adapter, parsed)
+	result.ReasoningRemoved = responsesReasoningRemoved(adapter, parsed)
 	result.ServerSideToolUsage = parseServerSideToolUsage(parsed)
 	result.Citations = appendUniqueStrings(result.Citations, parseResponseCitations(parsed)...)
 }
@@ -743,12 +770,11 @@ func parseResponsesReasoningDelta(eventType string, parsed map[string]any) *port
 	}
 
 	return &portllm.ReasoningDelta{
-		EventType:        eventType,
-		ItemID:           textutil.FirstNonEmpty(getString(parsed["item_id"]), getStringFromPath(parsed, "item", "id")),
-		Status:           textutil.FirstNonEmpty(getString(parsed["status"]), getStringFromPath(parsed, "item", "status")),
-		Kind:             kind,
-		Text:             text,
-		EncryptedContent: textutil.FirstNonEmpty(getString(parsed["encrypted_content"]), getStringFromPath(parsed, "item", "encrypted_content")),
+		EventType: eventType,
+		ItemID:    textutil.FirstNonEmpty(getString(parsed["item_id"]), getStringFromPath(parsed, "item", "id")),
+		Status:    textutil.FirstNonEmpty(getString(parsed["status"]), getStringFromPath(parsed, "item", "status")),
+		Kind:      kind,
+		Text:      text,
 	}
 }
 
@@ -768,12 +794,11 @@ func parseResponsesReasoningDone(eventType string, parsed map[string]any) *portl
 	}
 
 	return &portllm.ReasoningDelta{
-		EventType:        eventType,
-		ItemID:           textutil.FirstNonEmpty(getString(parsed["item_id"]), getStringFromPath(parsed, "item", "id")),
-		Status:           textutil.FirstNonEmpty(getString(parsed["status"]), getStringFromPath(parsed, "item", "status")),
-		Kind:             kind,
-		Text:             text,
-		EncryptedContent: textutil.FirstNonEmpty(getString(parsed["encrypted_content"]), getStringFromPath(parsed, "item", "encrypted_content")),
+		EventType: eventType,
+		ItemID:    textutil.FirstNonEmpty(getString(parsed["item_id"]), getStringFromPath(parsed, "item", "id")),
+		Status:    textutil.FirstNonEmpty(getString(parsed["status"]), getStringFromPath(parsed, "item", "status")),
+		Kind:      kind,
+		Text:      text,
 	}
 }
 
@@ -809,17 +834,15 @@ func parseReasoningOutputItem(item map[string]any) *portllm.ReasoningOutput {
 	}
 
 	result := &portllm.ReasoningOutput{
-		ItemID:           getString(item["id"]),
-		Status:           getString(item["status"]),
-		Summary:          strings.Join(summaryParts, ""),
-		Text:             text,
-		EncryptedContent: getString(item["encrypted_content"]),
+		ItemID:  getString(item["id"]),
+		Status:  getString(item["status"]),
+		Summary: strings.Join(summaryParts, ""),
+		Text:    text,
 	}
 	if strings.TrimSpace(result.ItemID) == "" &&
 		strings.TrimSpace(result.Status) == "" &&
 		strings.TrimSpace(result.Summary) == "" &&
-		strings.TrimSpace(result.Text) == "" &&
-		strings.TrimSpace(result.EncryptedContent) == "" {
+		strings.TrimSpace(result.Text) == "" {
 		return nil
 	}
 	return result
@@ -854,17 +877,18 @@ func mergeReasoningOutput(dst **portllm.ReasoningOutput, src *portllm.ReasoningO
 	}
 }
 
-func mergeResponsesOutputItem(result *portllm.GenerateOutput, item map[string]any, collectText bool) string {
+func mergeResponsesOutputItem(adapter string, result *portllm.GenerateOutput, item map[string]any, collectText bool) string {
 	if result == nil || len(item) == 0 {
 		return ""
 	}
 	itemType := strings.TrimSpace(getString(item["type"]))
-	if itemType == "web_search_call" && getString(item["kind"]) != "" {
+	if (adapter == portllm.AdapterOpenAIResponses || adapter == portllm.AdapterDeepSeekResponses) && itemType == "web_search_call" && getString(item["kind"]) != "" {
 		appendDeepSeekState(result, portllm.AdapterOpenAIResponses, item)
 	}
 	switch {
 	case itemType == "reasoning":
-		mergeReasoningOutput(&result.Reasoning, parseReasoningOutputItem(item))
+		reasoning := parseReasoningOutputItem(item)
+		mergeReasoningOutput(&result.Reasoning, reasoning)
 	case isResponsesServerToolCallItem(item):
 		if image, ok := parseResponsesGeneratedImage(item); ok {
 			result.GeneratedImages = appendUniqueGeneratedImage(result.GeneratedImages, image)
@@ -921,6 +945,9 @@ func parseResponseToolCall(item map[string]any) portllm.ToolCall {
 }
 
 func parseResponseServerToolCall(item map[string]any) portllm.ToolCall {
+	// Encrypted tool results and signed web contents belong to replay storage.
+	public, _ := responsesPublicValue(item)
+	item = asMap(public)
 	itemType := strings.TrimSpace(getString(item["type"]))
 	if itemType == "" {
 		itemType = "server_tool_call"
@@ -977,6 +1004,19 @@ func appendResponsesServerToolCall(result *portllm.GenerateOutput, incoming port
 				incoming.ToolCallID = existing.ToolCallID
 			}
 			merged := mergeToolCall(existing, incoming)
+			// Keep live output in streaming records. A later status-only
+			// completion does not confirm previously observed previews.
+			existingRank := toolCallStatusRank(existing.Status)
+			incomingRank := toolCallStatusRank(incoming.Status)
+			terminalRank := toolCallStatusRank("completed")
+			switch {
+			case existingRank >= terminalRank && existingRank > incomingRank:
+				merged.OutputJSON = existing.OutputJSON
+				merged.ErrorJSON = existing.ErrorJSON
+			case incomingRank >= terminalRank && incomingRank > existingRank:
+				merged.OutputJSON = incoming.OutputJSON
+				merged.ErrorJSON = incoming.ErrorJSON
+			}
 			if merged.ProviderItemID == "" {
 				merged.ProviderItemID = incoming.ProviderItemID
 			}

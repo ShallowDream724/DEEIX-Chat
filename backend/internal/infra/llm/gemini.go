@@ -132,16 +132,21 @@ func buildGeminiRequestBody(input portllm.GenerateInput) (map[string]any, error)
 	contents := make([]map[string]any, 0, len(messages))
 	generationConfig := map[string]any{}
 
-	for _, msg := range messages {
+	for _, resolved := range resolveNativeProviderMessagesWithCalls(messages, portllm.AdapterGoogleGenerateContent, inspectGeminiReplayWithCalls) {
+		msg := resolved.Message
 		if msg.Role == "system" {
 			if text := extractMessageText(msg); text != "" {
 				systemTextParts = append(systemTextParts, text)
 			}
 			continue
 		}
+		parts := resolved.entries
+		if len(parts) == 0 {
+			parts = buildGeminiParts(msg)
+		}
 		contents = append(contents, map[string]any{
 			"role":  toGeminiRole(msg.Role),
-			"parts": buildGeminiParts(msg),
+			"parts": parts,
 		})
 	}
 
@@ -633,18 +638,18 @@ func buildGeminiParts(msg portllm.Message) []map[string]any {
 			args = "{}"
 		}
 		arguments := make(map[string]any)
-		if err := json.Unmarshal([]byte(args), &arguments); err != nil {
+		if err := decodeNativeProviderJSON([]byte(args), &arguments); err != nil {
 			arguments = map[string]any{"arguments": args}
 		}
-		parts = append(parts, map[string]any{
-			"functionCall": map[string]any{
-				"name": strings.TrimSpace(item.ToolName),
-				"args": arguments,
-			},
-		})
-		if signature := strings.TrimSpace(item.ThoughtSignature); signature != "" {
-			parts[len(parts)-1]["thoughtSignature"] = signature
+		call := map[string]any{"name": strings.TrimSpace(item.ToolName), "args": arguments}
+		if id := geminiProviderToolCallID(item.ToolCallID); id != "" {
+			call["id"] = id
 		}
+		part := map[string]any{"functionCall": call}
+		if signature := strings.TrimSpace(item.ThoughtSignature); signature != "" {
+			part["thoughtSignature"] = signature
+		}
+		parts = append(parts, part)
 	}
 	for _, item := range msg.ToolResults {
 		response := map[string]any{
@@ -655,6 +660,9 @@ func buildGeminiParts(msg portllm.Message) []map[string]any {
 		}
 		if strings.TrimSpace(item.Error) != "" {
 			response["response"].(map[string]any)["error"] = strings.TrimSpace(item.Error)
+		}
+		if id := geminiProviderToolCallID(item.ToolCallID); id != "" {
+			response["id"] = id
 		}
 		parts = append(parts, map[string]any{"functionResponse": response})
 	}
@@ -761,13 +769,19 @@ func (c *Client) generateGemini(
 		return nil, portllm.MarkRequestAccepted(attachUpstreamDebug(err, debug))
 	}
 	output.Debug = debug
+	if geminiMissingRequiredSignature(output, route.UpstreamModel) {
+		output.NativeReplay = nil
+	}
 	return output, nil
 }
 
 // parseGeminiResponse 解析 GenerateContentResponse（非流式）。
 func parseGeminiResponse(body []byte) (*portllm.GenerateOutput, error) {
 	parsed := make(map[string]any)
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	if err := decodeNativeProviderJSON(body, &parsed); err != nil {
+		return nil, err
+	}
+	if err := parseStreamUpstreamError(parsed, string(body)); err != nil {
 		return nil, err
 	}
 
@@ -790,6 +804,11 @@ func parseGeminiResponse(body []byte) (*portllm.GenerateOutput, error) {
 		}
 	}
 	result.GeneratedImages = extractGeminiGeneratedImages(parsed, result.Text)
+	candidate := firstMapItem(asSlice(parsed["candidates"]))
+	setGeminiTerminal(result, parsed, candidate)
+	if result.TerminalReason == "STOP" || result.TerminalReason == "" {
+		saveGeminiReplay(result, nativeReplayObjects(asMap(candidate["content"])["parts"]))
+	}
 	return result, nil
 }
 
@@ -853,17 +872,14 @@ func parseGeminiFunctionCalls(parsed map[string]any) []portllm.ToolCall {
 	for _, raw := range asSlice(content["parts"]) {
 		part := asMap(raw)
 		fc := asMap(part["functionCall"])
-		if len(fc) == 0 {
+		if getString(fc["name"]) == "" || geminiHasPartialFunctionArguments(fc) {
 			continue
 		}
-		arguments := normalizeJSONString(fc["args"])
-		if arguments == "" {
-			arguments = "{}"
-		}
 		result = append(result, portllm.ToolCall{
+			ToolCallID:       geminiLocalToolCallID(strings.TrimSpace(getString(fc["id"]))),
 			ToolType:         "function",
 			ToolName:         strings.TrimSpace(getString(fc["name"])),
-			ArgumentsJSON:    arguments,
+			ArgumentsJSON:    geminiFunctionArgumentsJSON(fc),
 			ThoughtSignature: strings.TrimSpace(getString(part["thoughtSignature"])),
 			Status:           "requested",
 		})
@@ -1343,8 +1359,15 @@ func (c *Client) generateGeminiStream(
 
 	idleReader := newIdleTimeoutReader(resp.Body, resolveStreamIdleTimeout(route.StreamIdleTimeoutMS))
 	streamBody := newUpstreamBodyRecorder(idleReader)
-	if err = consumeGeminiStream(streamBody, result, onEvent); err != nil {
+	err = consumeGeminiStream(streamBody, result, onEvent)
+	if err == nil && result.TerminalReason == "" {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil {
 		return result, portllm.MarkRequestAccepted(attachUpstreamDebug(err, upstreamDebugSnapshot(req, payload, resp, streamErrorBody(streamBody, err))))
+	}
+	if geminiMissingRequiredSignature(result, route.UpstreamModel) {
+		result.NativeReplay = nil
 	}
 	return result, nil
 }
@@ -1365,6 +1388,8 @@ func consumeGeminiStream(
 	scanner.Buffer(make([]byte, 0, 64*1024), maxUpstreamBodyBytes)
 
 	var dataLines []string
+	var parts []map[string]any
+	var invalidReplay, partialFunctionArguments bool
 
 	flush := func() error {
 		data := strings.Join(dataLines, "\n")
@@ -1374,12 +1399,21 @@ func consumeGeminiStream(
 			return nil
 		}
 		parsed := make(map[string]any)
-		if err := json.Unmarshal([]byte(data), &parsed); err != nil {
+		if err := decodeNativeProviderJSON([]byte(data), &parsed); err != nil {
+			invalidReplay = true
 			return nil // 单个异常事件不应中断后续流式输出。
 		}
 		if err := parseStreamUpstreamError(parsed, data); err != nil {
 			return err
 		}
+		candidate := firstMapItem(asSlice(parsed["candidates"]))
+		// Chunks containing only another candidate cannot extend candidate zero.
+		invalidReplay = invalidReplay || toInt64(candidate["index"]) != 0
+		chunkParts := nativeReplayObjects(asMap(candidate["content"])["parts"])
+		for _, part := range chunkParts {
+			partialFunctionArguments = partialFunctionArguments || geminiHasPartialFunctionArguments(asMap(part["functionCall"]))
+		}
+		parts = append(parts, chunkParts...)
 		return applyGeminiStreamChunk(parsed, result, onEvent)
 	}
 
@@ -1401,7 +1435,17 @@ func consumeGeminiStream(
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	return flush()
+	if err := flush(); err != nil {
+		return err
+	}
+	if partialFunctionArguments {
+		result.ToolCalls = nil
+		return &portllm.UpstreamError{StatusCode: http.StatusBadGateway, Message: "Gemini returned streamed function arguments without complete function calls"}
+	}
+	if !invalidReplay && result.TerminalReason == "STOP" {
+		saveGeminiReplay(result, parts)
+	}
+	return nil
 }
 
 // applyGeminiStreamChunk 将单个 GenerateContentResponse 片段合并到 result。
@@ -1477,6 +1521,8 @@ func applyGeminiStreamChunk(
 	// 函数调用（流式最后一帧可能包含）
 	result.ToolCalls = append(result.ToolCalls, parseGeminiFunctionCalls(parsed)...)
 
+	candidate := firstMapItem(asSlice(parsed["candidates"]))
+	setGeminiTerminal(result, parsed, candidate)
 	// usageMetadata（最后一帧携带完整统计）
 	if usage := parseGeminiUsage(parsed); usage != (portllm.Usage{}) {
 		result.Usage = usage
@@ -1487,7 +1533,11 @@ func applyGeminiStreamChunk(
 			})
 		}
 	}
-	candidate := firstMapItem(asSlice(parsed["candidates"]))
+
+	return nil
+}
+
+func setGeminiTerminal(result *portllm.GenerateOutput, parsed, candidate map[string]any) {
 	switch reason := getString(candidate["finishReason"]); reason {
 	case "STOP":
 		result.TerminalReason, result.ResponseCompleted, result.FinalAnswer = reason, true, result.Text
@@ -1500,8 +1550,6 @@ func applyGeminiStreamChunk(
 	if reason := getStringFromPath(parsed, "promptFeedback", "blockReason"); reason != "" {
 		result.TerminalReason, result.ResponseRefused = reason, true
 	}
-
-	return nil
 }
 
 func recordGeminiServerToolPart(result *portllm.GenerateOutput, part geminiResponsePart, streaming bool) (portllm.ToolCall, string) {

@@ -93,6 +93,9 @@ export type ConversationProjectDTO = Omit<ConversationProjectResponse, "mcpDefau
   mcpDefaultMode: ConversationProjectMCPDefaultMode;
 };
 
+type MediaMessageBranchReason = NonNullable<ContractMediaVideoExtensionRequest["branchReason"]>;
+export type MessageBranchReason = NonNullable<ContractSendMessageRequest["branchReason"]>;
+
 export type MessageDTO = Omit<
   MessageResponse,
   | "billingCost"
@@ -102,7 +105,7 @@ export type MessageDTO = Omit<
   | "processTrace"
   | "upstreamModelName"
 > & {
-  branchReason: "default" | "retry" | "edit";
+  branchReason: MessageBranchReason;
   platformModelName?: string;
   upstreamModelName?: string;
   modelVendor?: string;
@@ -263,7 +266,7 @@ export type MediaImageRequest = {
   maskFileID?: string;
   parentMessagePublicID?: string;
   sourceMessagePublicID?: string;
-  branchReason?: "default" | "retry" | "edit";
+  branchReason?: MediaMessageBranchReason;
 };
 
 export type MediaVideoRequest = {
@@ -274,7 +277,7 @@ export type MediaVideoRequest = {
   fileIDs?: string[];
   parentMessagePublicID?: string;
   sourceMessagePublicID?: string;
-  branchReason?: "default" | "retry" | "edit";
+  branchReason?: MediaMessageBranchReason;
 };
 
 export type MediaVideoExtensionRequest = Omit<ContractMediaVideoExtensionRequest, "options"> & {

@@ -24,6 +24,7 @@ type persistMessageGenerationInput struct {
 	AssistantText              string
 	AssistantReasoningContent  string
 	AssistantProviderStateJSON string
+	ReplayAppend               *repository.AssistantReplayAppend
 	GeneratedImages            []llm.GeneratedImage
 	GeneratedFiles             []llm.GeneratedFile
 	ArtifactRoute              llm.RouteConfig
@@ -138,6 +139,7 @@ func (s *Service) persistSuccessfulMessageGeneration(ctx context.Context, input 
 			Content:           input.AssistantText,
 			ReasoningContent:  input.AssistantReasoningContent,
 			ProviderStateJSON: input.AssistantProviderStateJSON,
+			ReplayAppend:      input.ReplayAppend,
 			KnowledgeSources:  input.AssistantMessage.KnowledgeSources,
 			InputTokens:       assistantCompletionInputTokens(input),
 			OutputTokens:      input.OutputTokens,
@@ -266,6 +268,7 @@ func (s *Service) persistAssistantAttachmentsIfPresent(ctx context.Context, inpu
 				Content:           content,
 				ReasoningContent:  input.AssistantReasoningContent,
 				ProviderStateJSON: input.AssistantProviderStateJSON,
+				ReplayAppend:      input.ReplayAppend,
 				KnowledgeSources:  input.AssistantMessage.KnowledgeSources,
 				InputTokens:       input.InputTokens,
 				OutputTokens:      input.OutputTokens,
@@ -295,6 +298,7 @@ func (s *Service) persistAssistantAttachmentsIfPresent(ctx context.Context, inpu
 				Content:           content,
 				ReasoningContent:  input.AssistantReasoningContent,
 				ProviderStateJSON: input.AssistantProviderStateJSON,
+				ReplayAppend:      input.ReplayAppend,
 				KnowledgeSources:  input.AssistantMessage.KnowledgeSources,
 				OutputTokens:      input.OutputTokens,
 				ReasoningTokens:   input.ReasoningTokens,
@@ -410,19 +414,20 @@ func (s *Service) persistInterruptedMessageGeneration(ctx context.Context, input
 		persistCtx,
 		input.AssistantMessage.ID,
 		repository.AssistantMessageCompletionUpdate{
-			Content:          input.AssistantText,
-			ReasoningContent: strings.TrimSpace(input.AssistantReasoningText),
-			KnowledgeSources: input.AssistantMessage.KnowledgeSources,
-			InputTokens:      interruptedCompletionInputTokens(input, metrics),
-			OutputTokens:     metrics.OutputTokens,
-			CacheReadTokens:  interruptedCompletionCacheReadTokens(input, metrics),
-			CacheWriteTokens: interruptedCompletionCacheWriteTokens(input, metrics),
-			ReasoningTokens:  metrics.ReasoningTokens,
-			LatencyMS:        metrics.LatencyMS,
-			ReasoningEffort:  input.AssistantMessage.ReasoningEffort,
-			Status:           retainedGenerationStatus(input.Error),
-			ErrorCode:        metrics.ErrorCode,
-			ErrorMessage:     metrics.ErrorMessage,
+			Content:           input.AssistantText,
+			ReasoningContent:  strings.TrimSpace(input.AssistantReasoningText),
+			ProviderStateJSON: input.AssistantMessage.ProviderStateJSON,
+			KnowledgeSources:  input.AssistantMessage.KnowledgeSources,
+			InputTokens:       interruptedCompletionInputTokens(input, metrics),
+			OutputTokens:      metrics.OutputTokens,
+			CacheReadTokens:   interruptedCompletionCacheReadTokens(input, metrics),
+			CacheWriteTokens:  interruptedCompletionCacheWriteTokens(input, metrics),
+			ReasoningTokens:   metrics.ReasoningTokens,
+			LatencyMS:         metrics.LatencyMS,
+			ReasoningEffort:   input.AssistantMessage.ReasoningEffort,
+			Status:            retainedGenerationStatus(input.Error),
+			ErrorCode:         metrics.ErrorCode,
+			ErrorMessage:      metrics.ErrorMessage,
 		},
 	); err != nil {
 		s.logger.Error("persist_interrupted_assistant_completion_failed",

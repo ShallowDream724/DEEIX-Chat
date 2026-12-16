@@ -78,12 +78,6 @@ func reasoningPayload(delta *llm.ReasoningDelta) *tracePayload {
 		return nil
 	}
 	payload := &tracePayload{Reasoning: &traceReasoning{EventType: delta.EventType, ItemID: delta.ItemID, Status: delta.Status}}
-	if strings.TrimSpace(delta.Signature) != "" {
-		payload.Reasoning.Signature = strings.TrimSpace(delta.Signature)
-	}
-	if strings.TrimSpace(delta.EncryptedContent) != "" {
-		payload.Reasoning.EncryptedContent = strings.TrimSpace(delta.EncryptedContent)
-	}
 	return payload
 }
 

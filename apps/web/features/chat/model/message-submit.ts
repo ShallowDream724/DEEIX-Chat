@@ -43,6 +43,32 @@ export function resolvePersistedPublicID(value: string | null | undefined): stri
   return normalized;
 }
 
+type ReplyWork = Partial<Pick<ChatAreaMessage, "content" | "attachments" | "processTrace" | "hasResumableWork">>;
+
+function hasReplyWork(message: ReplyWork): boolean {
+  return Boolean(message.hasResumableWork || message.content?.trim() || message.attachments?.length ||
+    message.processTrace?.tools || message.processTrace?.events?.some(
+      (event) => event.eventType === "tool" || event.stage === "tool" || event.phase === "tools",
+    ));
+}
+
+export function canContinueChatReply(message: ReplyWork & Pick<ChatAreaMessage, "contentType" | "status">): boolean {
+  const status = message.status?.trim().toLowerCase();
+  return (status === "interrupted" || status === "canceled") &&
+    message.contentType !== "image" && message.contentType !== "video" && hasReplyWork(message);
+}
+
+export function isOriginalUserMessage(message: ChatAreaMessage): boolean {
+  return message.role === "user" && message.branchReason !== "continue";
+}
+
+export function isReplyWithHistoryModel(message: ChatAreaMessage, childIsContinuation: boolean): boolean {
+  const status = message.status?.trim().toLowerCase() || "success";
+  return message.role === "assistant" && Boolean(message.platformModelName?.trim()) && hasReplyWork(message) && (
+    status === "success" || status === "interrupted" || (status === "canceled" && childIsContinuation)
+  );
+}
+
 export function resolveAssistantInputSideUsageValue(
   assistantOwnsUsage: boolean,
   assistantValue: number | null | undefined,

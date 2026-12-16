@@ -28,6 +28,7 @@ const (
 
 // routeGenerationContext 汇集与具体路由无关、整条消息共享的请求形状输入。
 type routeGenerationContext struct {
+	parentPublicID          string
 	input                   SendMessageInput
 	conversation            *model.Conversation
 	cfg                     config.Config
@@ -53,6 +54,8 @@ type routeGenerationPreparationInput struct {
 
 // routeGenerationPlan 是一条路由上首次上游调用的完整请求形状。
 type routeGenerationPlan struct {
+	replayPrefix             string
+	portable                 *routeGenerationPreparationInput
 	route                    *channel.ResolvedRoute
 	routeConfig              llm.RouteConfig
 	promptPlan               PromptPlan
@@ -145,6 +148,40 @@ func (s *Service) prepareRouteGeneration(ctx context.Context, input routeGenerat
 	}
 	generateInput.NativeFiles, _ = deepSeekNativeFilesPolicy(route)
 	generateInput = enforceRouteGeneratePolicy(route.Protocol, generateInput)
+	if h := promptPlan.replay; h != nil {
+		// Defer planning the fallback until it is needed. In the usual case
+		// there is no second budget or database lookup.
+		plain := input
+		plain.PromptPlan.replay = nil
+		plain.PromptPlan.Messages = portableReplayMessages(promptPlan.Messages)
+		plain.TraceRecorder = nil
+		plain.Mode = routeGenerationFailover
+		if h.withoutEvidence != nil {
+			current := withDeepSeekRequestDate(h.withoutEvidence, route, gen.requestDateContext)
+			_, _, generateInput.Messages = configureOpenAIPromptCacheRequestForRoute(route, gen.promptCacheSessionKey, filteredOptions, current)
+		}
+		projected, prefix, ok := h.project(generateInput, promptPlan.toolServers)
+		if !ok {
+			plain.TraceRecorder = traceRecorder
+			plain.Mode = mode
+			return s.prepareRouteGeneration(ctx, plain)
+		}
+		plan.portable = &plain
+		plan.replayPrefix = prefix
+		llmMessages = projected
+		if deepseekmodel.IsFlash(route.UpstreamModel) {
+			llmMessages = restoreDeepSeekURLContext(llmMessages)
+		}
+		generateInput.Messages = cloneLLMMessages(llmMessages)
+		generateInput.Options = withMessageRouteReasoningPassbackOptions(filteredOptions, messageInput.Options, route, reasoningContentPassback, llmMessages)
+		filteredOptions = generateInput.Options
+	} else if route.Protocol != llm.AdapterChat01ChatCompletions {
+		digest := newNativeDigest(generateInput, promptPlan.toolServers)
+		for _, m := range generateInput.Messages {
+			digest.add(m)
+		}
+		plan.replayPrefix = digest.hex()
+	}
 	plan.contextMeter = contextInputMeter{
 		identity: contextObservationRouteIdentity(route, gen.statefulContextConfig),
 		prior:    s.contextInputBaselines(ctx, gen.contextObservationScope),
@@ -155,9 +192,17 @@ func (s *Service) prepareRouteGeneration(ctx context.Context, input routeGenerat
 	fullLLMMessages := cloneLLMMessages(llmMessages)
 	applyOpenAIResponsesInstructions(route, plan.routeConfig.Endpoint, &generateInput)
 	plan.estimatedPromptTokens = plan.contextMeter.estimate(generateInput)
-	plan.contextBudget = resolveContextBudgetPolicy(cfg, route.UpstreamModel, route.ModelCapabilitiesJSON)
+	plan.contextBudget = resolveContextBudgetPolicy(cfg, route.UpstreamModel, route.ModelCapabilitiesJSON, generateInput.Options)
 	plan.budgetDecision = plan.contextBudget.evaluate(generateInput, plan.estimatedPromptTokens)
+	if plan.portable != nil && plan.budgetDecision.err() != nil {
+		plain := s.prepareRouteGeneration(ctx, *plan.portable)
+		if plain.budgetDecision.err() == nil {
+			return plain
+		}
+	}
 	plan.statefulPrefixFingerprint = buildPromptStateFingerprint(promptStateFingerprintInput{
+		AssistantPublicID: gen.parentPublicID,
+		RouteIdentity:     plan.contextMeter.identity,
 		Protocol:          route.Protocol,
 		Endpoint:          plan.routeConfig.Endpoint,
 		UpstreamID:        route.UpstreamID,
@@ -243,6 +288,8 @@ type messageGenerationRunner struct {
 	contextBudget               contextBudgetPolicy
 	contextMeter                contextInputMeter
 	contextObservation          contextInputObservation
+	interruptedNativeToolRows   []model.ToolCall
+	replayRetried               bool
 }
 
 // emitVisibleDelta 把一段可见增量交给客户端回调，并记录首字延迟与累计可见文本。
@@ -296,6 +343,7 @@ type generationCall struct {
 	thinkingRouter      *thinkingDeltaRouter
 	streamUsage         llm.Usage
 	observedServerTools map[string]string
+	streamedServerTools interruptedServerTools
 	preambles           streamedToolPreambles
 	firstEventTiming    *upstreamFirstEventTiming
 }
@@ -352,11 +400,17 @@ func (c *generationCall) handleStreamEvent(generationCtx context.Context, curren
 			r.responsesBackgroundRecovery.ResponseID = responseID
 		}
 	}
+	if event.ServerToolCall != nil {
+		r.attemptHadSideEffect = true
+		c.observation.markObservable()
+		c.streamedServerTools.observe(*event.ServerToolCall)
+	}
 	if r.service.isMessageGenerationCanceled(generationCtx, r.runID) {
 		return ErrMessageGenerationCanceled
 	}
 	if event.Usage != (llm.Usage{}) {
 		r.attemptHadSideEffect = true
+		c.observation.markObservable()
 		// 上游流式 usage 通常是“本次 LLM 调用累计值”，但一条消息可能包含多轮 LLM 调用。
 		// 这里先换算成本次调用内增量，再累加成本轮消息总量，保证实时展示和最终账单口径一致。
 		usageDelta := diffLLMUsage(event.Usage, c.streamUsage)
@@ -369,7 +423,6 @@ func (c *generationCall) handleStreamEvent(generationCtx context.Context, curren
 		}
 		currentUsage := r.usage.addObservedUsage(usageDelta)
 		if r.input.OnEvent != nil {
-			c.observation.markObservable()
 			if err := emitLLMUsageEvent(r.input.OnEvent, currentUsage); err != nil {
 				return err
 			}
@@ -377,41 +430,33 @@ func (c *generationCall) handleStreamEvent(generationCtx context.Context, curren
 	}
 	if event.GeneratedImage != nil {
 		r.attemptHadSideEffect = true
-		if r.input.OnEvent != nil && strings.TrimSpace(event.GeneratedImage.B64JSON) != "" {
-			c.observation.markObservable()
-		}
+		c.observation.markObservable()
 		if err := emitMediaImageDelta(r.input.OnEvent, event); err != nil {
 			return err
 		}
 	}
 	if event.Reasoning != nil && event.Reasoning.Text != "" {
 		r.attemptHadSideEffect = true
+		c.observation.markObservable()
 		if event.Reasoning.Kind != messageTraceThinkKindSignature {
 			r.usage.recordCallReasoningText(event.Reasoning.Text)
 		}
 	}
 	if r.traceRecorder != nil && event.Reasoning != nil && event.Reasoning.Text != "" {
-		if r.traceRecorder.enabled() && r.traceRecorder.onEvent != nil {
-			c.observation.markObservable()
-		}
 		r.traceRecorder.appendUpstreamReasoning(event.Reasoning.Kind, event.Reasoning.Text, reasoningPayload(event.Reasoning))
 		if strings.EqualFold(strings.TrimSpace(event.Reasoning.Status), "completed") {
 			r.traceRecorder.completeUpstreamThink()
 		}
 	}
-	if event.ServerToolCall != nil {
-		r.attemptHadSideEffect = true
-	}
 	if event.ToolPreamble != "" {
+		r.attemptHadSideEffect = true
+		c.observation.markObservable()
 		emitEvent(r.input.OnEvent, "tool_turn_started", nil)
 		c.preambles.stage(r.traceRecorder, event)
 		c.visibleText.Reset()
 		c.thinkingRouter = &thinkingDeltaRouter{}
 	}
 	if r.traceRecorder != nil && event.ServerToolCall != nil {
-		if r.traceRecorder.enabled() && r.traceRecorder.onEvent != nil {
-			c.observation.markObservable()
-		}
 		syncStreamingServerToolTrace(r.traceRecorder, *event.ServerToolCall, r.runID, c.observedServerTools)
 	}
 	if r.input.CameraMode != "" && !event.FinalAnswer {
@@ -427,6 +472,7 @@ func (c *generationCall) handleStreamEvent(generationCtx context.Context, curren
 	visibleDelta, thinkDelta := c.thinkingRouter.consume(event.Delta)
 	if thinkDelta != "" {
 		r.attemptHadSideEffect = true
+		c.observation.markObservable()
 		r.usage.recordCallReasoningText(thinkDelta)
 	}
 	if r.traceRecorder != nil && thinkDelta != "" {
@@ -581,6 +627,10 @@ func (r *messageGenerationRunner) generate(ctx context.Context, currentInput llm
 	}
 	if generateErr != nil {
 		call.recordPartialUsage(output)
+		if output != nil && len(output.ServerToolCalls) > 0 {
+			r.attemptHadSideEffect = true
+			call.observation.markObservable()
+		}
 	}
 	if generateErr == nil {
 		visibleTail, thinkTail := call.thinkingRouter.flush()
@@ -634,6 +684,10 @@ func (r *messageGenerationRunner) generate(ctx context.Context, currentInput llm
 			call.streamUsage.HasObservedInput() || (output != nil && output.Usage.HasObservedInput()),
 			call.streamUsage.HasObservedOutput() || (output != nil && output.Usage.HasObservedOutput()),
 		)
+	} else if rows := call.streamedServerTools.rows(output, r.runID); len(rows) > 0 {
+		r.attemptHadSideEffect = true
+		call.observation.markObservable()
+		r.interruptedNativeToolRows = append(r.interruptedNativeToolRows, rows...)
 	}
 	return output, generateErr
 }
@@ -668,7 +722,7 @@ func (c *generationCall) recordPartialUsage(output *llm.GenerateOutput) {
 }
 
 // runRouteAttempt 在当前路由上发起首次调用，并按上游拒绝原因就地降级重试：
-// 先放弃后台 Responses 模式，再放弃 previous_response_id 续传改发完整上下文。
+// 按具体错误放弃后台模式、远端引用或原生条目，一次请求只降级重发一次。
 // 降级会写回 plan，使后续工具回灌沿用降级后的请求形状。
 func (r *messageGenerationRunner) runRouteAttempt(ctx context.Context, plan *routeGenerationPlan, sendSpan trace.Span) (*llm.GenerateOutput, error) {
 	r.contextBudget = plan.contextBudget
@@ -679,7 +733,7 @@ func (r *messageGenerationRunner) runRouteAttempt(ctx context.Context, plan *rou
 		r.warn(ctx, "openai_responses_background_rejected_retry_standard", plan.route, attemptErr)
 		plan.generateInput.ResponsesBackground = false
 		r.responsesBackgroundRecovery = openAIResponsesBackgroundRecoveryState{}
-		output, attemptErr = r.generate(ctx, plan.generateInput, plan.fullLLMMessages)
+		return r.generate(ctx, plan.generateInput, plan.fullLLMMessages)
 	}
 	if !r.attemptHadSideEffect && r.llmRequestCount < r.maxLLMCalls && strings.TrimSpace(plan.generateInput.PreviousResponseID) != "" &&
 		r.lastAttemptObservation.canRetry(attemptErr, shouldRetryWithoutPreviousResponseID) {
@@ -702,12 +756,20 @@ func (r *messageGenerationRunner) runRouteAttempt(ctx context.Context, plan *rou
 			}))
 		}
 		sendSpan.SetAttributes(promptShapeTraceAttributes("conversation.prompt_retry", plan.promptShape)...)
-		output, attemptErr = r.generate(ctx, plan.generateInput, plan.fullLLMMessages)
+		return r.generate(ctx, plan.generateInput, plan.fullLLMMessages)
+	}
+	if plan.portable != nil && plan.generateInput.PreviousResponseID == "" &&
+		!r.attemptHadSideEffect && r.visibleDeltaCount == 0 && ctx.Err() == nil && r.canRecoverReplay(attemptErr) {
+		return r.retryPortable(ctx, plan)
 	}
 	return output, attemptErr
 }
 
 func (c *generationCall) recordContextObservation(output *llm.GenerateOutput) {
+	if output != nil && output.ReasoningRemoved && c.runner.service.logger != nil {
+		c.runner.service.logger.Info("chat_upstream_removed_reasoning",
+			zap.Uint("conversation_id", c.runner.input.ConversationID), zap.String("protocol", c.runner.routeConfig.Protocol))
+	}
 	usage := c.streamUsage
 	if output != nil && output.Usage.HasObservedInput() {
 		usage = output.Usage

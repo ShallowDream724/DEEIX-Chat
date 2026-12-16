@@ -8,11 +8,14 @@ import * as React from "react";
 import { toast } from "sonner";
 import { useChatExchangeSync } from "@/features/chat/hooks/use-chat-exchange-sync";
 import { useChatHiddenRuns } from "@/features/chat/hooks/use-chat-hidden-runs";
-import { useChatMessageActions } from "@/features/chat/hooks/use-chat-message-actions";
+import { type SubmitChatMessageInput, useChatMessageActions } from "@/features/chat/hooks/use-chat-message-actions";
+import type { ConfirmChatModelSwitch } from "@/features/chat/hooks/use-chat-model-switch-confirmation";
 import { useChatQueueDispatch } from "@/features/chat/hooks/use-chat-queue-dispatch";
 import { useChatRunStream } from "@/features/chat/hooks/use-chat-run-stream";
 import { useChatStopMessage } from "@/features/chat/hooks/use-chat-stop-message";
 import { useChatSubmissionQueue } from "@/features/chat/hooks/use-chat-submission-queue";
+import { resolveChatSubmitDecision } from "@/features/chat/model/chat-task";
+import { createChatMessageAncestry } from "@/features/chat/model/chat-message-ancestry";
 import { toBranchKey } from "@/features/chat/model/chat-thread";
 import type { ChatCameraBinding } from "@/features/chat/model/chat-camera-question";
 import {
@@ -26,6 +29,7 @@ import {
   resolveDefaultSubmissionParentMessage,
   resolvePersistedPublicID,
 } from "@/features/chat/model/message-submit";
+import { captureMessageActionScope } from "@/features/chat/model/message-action-scope";
 import {
   type ActiveStream,
   type BranchScope,
@@ -38,6 +42,7 @@ import {
   createClientRunID,
   findLastVisibleActiveStream,
   findVisibleActiveStreamByRunID,
+  isFailedBranchParentStatus,
   MAX_CONCURRENT_RUNS,
   type QueuedChatSubmission,
   replaceCompletedBranchSelection,
@@ -76,6 +81,7 @@ import type {
 import { ApiError } from "@/shared/api/http-client";
 import type { SkillSummaryDTO } from "@/shared/api/skills-types";
 import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
+import { readSessionID } from "@/shared/auth/session";
 import { notifyResponseCompletion } from "@/shared/lib/system-notifications";
 
 export function useChatMessageSubmit({
@@ -84,6 +90,7 @@ export function useChatMessageSubmit({
   activeConversation,
   cameraBinding,
   onCameraQuoteRejected,
+  confirmModelSwitch,
   selectedPlatformModelName,
   modelOptions,
   selectedToolIDs,
@@ -143,6 +150,7 @@ export function useChatMessageSubmit({
   activeConversation: ConversationDTO | null;
   cameraBinding?: ChatCameraBinding;
   onCameraQuoteRejected?: (conversationID: string) => void;
+  confirmModelSwitch?: ConfirmChatModelSwitch;
   selectedPlatformModelName: string;
   modelOptions: ChatModelOption[];
   selectedToolIDs: number[];
@@ -232,8 +240,10 @@ export function useChatMessageSubmit({
   );
   const visibleBranchScopePathRef = React.useRef(visibleBranchScopePath);
   const visibleMessagesRef = React.useRef(visibleMessages);
+  const combinedMessagesRef = React.useRef(combinedMessages);
   visibleBranchScopePathRef.current = visibleBranchScopePath;
   visibleMessagesRef.current = visibleMessages;
+  combinedMessagesRef.current = combinedMessages;
   const sending = React.useMemo(
     () =>
       Array.from(activeStreamsRef.current.values()).some((active) =>
@@ -309,17 +319,9 @@ export function useChatMessageSubmit({
       queuedSubmission,
       optionsOverride,
       originalDraft,
-    }: {
-      content: string;
-      originalDraft?: string;
-      currentAttachments: PendingAttachment[];
-      resetComposer: boolean;
-      parentMessagePublicID?: string | null;
-      sourceMessagePublicID?: string | null;
-      branchReason?: "default" | "retry" | "edit";
-      queuedSubmission?: QueuedChatSubmission;
-      optionsOverride?: ConversationOptions;
-    }) => {
+      newConversationDraft,
+      ancestry,
+    }: SubmitChatMessageInput & { originalDraft?: string }) => {
       const destination = queuedSubmission ? queuedSubmission.conversation : activeConversationRef.current;
       const targetID = queuedSubmission ? queuedSubmission.conversationPublicID : conversationIDRef.current;
       const attemptedBinding = queuedSubmission ? queuedSubmission.cameraBinding : cameraBinding;
@@ -349,7 +351,7 @@ export function useChatMessageSubmit({
         visibleConversationScopeKey: conversationScopeKeyRef.current,
         visibleBranchScopePath: visibleBranchScopePathRef.current,
         visibleMessages: visibleMessagesRef.current,
-        combinedMessages,
+        combinedMessages: ancestry?.loadedMessages.length ? [...ancestry.loadedMessages, ...combinedMessages] : combinedMessages,
         activeStreams: Array.from(activeStreamsRef.current.values()),
       });
       if (!planResult.ok) {
@@ -369,6 +371,8 @@ export function useChatMessageSubmit({
         }
         if (block.kind === "concurrent_limit") {
           toast.error(t("concurrentGenerationLimit", { count: MAX_CONCURRENT_RUNS }));
+        } else if (block.kind === "continue_requires_chat_model") {
+          toast.error(t("continueReplyFailed"), { description: t("continueRequiresChatModel") });
         } else if (block.kind === "media_unsupported" && queuedVisible) {
           onInputLimit([{ dimension: "modelTaskUnsupported", description: resolveSubmitBlockDescription(block.reason, t) }]);
         } else if (block.kind === "no_model") {
@@ -377,6 +381,30 @@ export function useChatMessageSubmit({
         return false;
       }
       const { plan } = planResult;
+      if (confirmModelSwitch && !queuedSubmission && !binding && plan.submitTask === "chat") {
+        const revision = getComposerRevision();
+        const leafID = visibleBranchScopePathRef.current.at(-1);
+        const isCurrentScope = captureMessageActionScope(() => conversationScopeKeyRef.current, readSessionID);
+        const isCurrent = () => isCurrentScope() && leafID === visibleBranchScopePathRef.current.at(-1) &&
+          (!resetComposer || revision === getComposerRevision());
+        const approval = confirmModelSwitch({
+          model: plan.platformModelName,
+          historyModel: () => (ancestry ?? createChatMessageAncestry(combinedMessagesRef.current, targetID, isCurrent)).historyModel(
+            plan.resolvedParentPublicID,
+            plan.continuing,
+            plan.resolvedSourcePublicID,
+          ),
+          continuing: plan.continuing,
+          isCurrent,
+          draft: plan.continuing ? newConversationDraft ?? undefined : {
+            text: originalDraft ?? content,
+            attachments: currentAttachments,
+          },
+        });
+        if (typeof approval !== "boolean") {
+          if (!await approval || !isCurrent()) return false;
+        } else if (!approval) return false;
+      }
       // Snapshot before the optimistic exchange joins the branch: the server keeps
       // only blocks on the new message's own ancestor chain, so retries and edits
       // can send the whole visible branch.
@@ -844,6 +872,7 @@ export function useChatMessageSubmit({
       cameraBinding,
       collectUIStates,
       combinedMessages,
+      confirmModelSwitch,
       flushStreamTextNow,
       flushUpstreamThinkNow,
       htmlVisualPromptEnabled,
@@ -888,17 +917,13 @@ export function useChatMessageSubmit({
     ],
   );
 
-  const enqueueSubmission = React.useCallback((draftOverride?: string) => {
+  const enqueueSubmission = React.useCallback(async (draftOverride?: string) => {
     const originalDraft = draftOverride ?? draft;
     const content = originalDraft.trim();
     const currentAttachments = attachments.slice();
     if ((!content && currentAttachments.length === 0) || uploading) {
       return false;
     }
-    const parentMessagePublicID =
-      resolvePersistedPublicID(currentLeafMessage?.publicID) ??
-      resolveDefaultSubmissionParentMessage(visibleMessages)?.publicID ??
-      null;
     const targetConversationScopeKey = conversationScopeKeyRef.current;
     const targetConversationPublicID = conversationIDRef.current;
     const targetConversation = activeConversationRef.current;
@@ -906,38 +931,70 @@ export function useChatMessageSubmit({
       toast.error(t("selectCameraMode"));
       return false;
     }
-    const currentBranchScopePath = visibleBranchScopePathRef.current;
-    const visibleRunID = currentLeafMessage?.runID?.trim() || "";
-    const visibleRunPending = Boolean(
-      visibleRunID &&
-        (currentLeafMessage?.isPending ||
-          currentLeafMessage?.isStreaming ||
-          currentLeafMessage?.status?.trim().toLowerCase() === "pending"),
-    );
-    const visibleActive =
-      findVisibleActiveStreamByRunID(
+    const getQueueTarget = () => {
+      const visibleMessages = visibleMessagesRef.current;
+      const leaf = visibleMessages.at(-1);
+      const currentBranchScopePath = visibleBranchScopePathRef.current;
+      const visibleRunID = leaf?.runID?.trim() || "";
+      const visibleRunPending = Boolean(visibleRunID &&
+        (leaf?.isPending || leaf?.isStreaming || leaf?.status?.trim().toLowerCase() === "pending"));
+      const visibleActive = findVisibleActiveStreamByRunID(
         activeStreamsRef.current,
         visibleRunID,
         targetConversationScopeKey,
         currentBranchScopePath,
-        visibleMessagesRef.current,
-      ) ??
-      findLastVisibleActiveStream(
+        visibleMessages,
+      ) ?? findLastVisibleActiveStream(
         activeStreamsRef.current,
         targetConversationScopeKey,
         currentBranchScopePath,
-        visibleMessagesRef.current,
+        visibleMessages,
       );
-    const targetBranchScopePath = visibleActive?.branchScopePath.slice() ?? currentBranchScopePath.slice();
-    const targetBranchScopeRunID = visibleActive?.branchScopeRunID ?? visibleRunID;
-    if (!targetBranchScopeRunID) {
-      return false;
-    }
-    const targetBranchScope: BranchScope = {
-      conversationScopeKey: targetConversationScopeKey,
-      branchScopePath: targetBranchScopePath,
-      branchScopeRunID: targetBranchScopeRunID,
+      const parentMessagePublicID = resolvePersistedPublicID(leaf?.publicID) ??
+        resolveDefaultSubmissionParentMessage(visibleMessages)?.publicID ?? null;
+      const parentRunID = visibleRunPending ? visibleRunID : visibleActive?.runID;
+      const scope: BranchScope | null = parentRunID ? {
+        conversationScopeKey: targetConversationScopeKey,
+        branchScopePath: (visibleActive?.branchScopePath ?? currentBranchScopePath).slice(),
+        branchScopeRunID: visibleActive?.branchScopeRunID ?? parentRunID,
+      } : null;
+      return { scope, parentRunID, parentMessagePublicID };
     };
+    let target = getQueueTarget();
+    const selectedModel = modelOptions.find((item) => item.platformModelName === selectedPlatformModelName) ?? null;
+    const decision = resolveChatSubmitDecision(selectedModel, currentAttachments, options);
+    if (target.scope && confirmModelSwitch && !cameraBinding && decision.task === "chat" && !decision.blockedReason) {
+      const scope = target.scope;
+      const pendingReply = combinedMessagesRef.current.find(
+        (message) => message.role === "assistant" && message.runID === target.parentRunID,
+      );
+      const previousQueuedSubmission = queuedSubmissionsRef.current.findLast((item) => branchScopesEqual(item, scope));
+      const revision = getComposerRevision();
+      const parentPublicID = target.parentMessagePublicID;
+      const isCurrentScope = captureMessageActionScope(() => conversationScopeKeyRef.current, readSessionID);
+      const isCurrent = () => isCurrentScope() && revision === getComposerRevision();
+      const approval = confirmModelSwitch({
+        model: selectedPlatformModelName,
+        historyModel: previousQueuedSubmission?.platformModelName || pendingReply?.platformModelName ||
+          (() => createChatMessageAncestry(combinedMessagesRef.current, targetConversationPublicID, isCurrent).historyModel(parentPublicID, false)),
+        isCurrent,
+        draft: { text: originalDraft, attachments: currentAttachments },
+      });
+      if (typeof approval !== "boolean") {
+        if (!await approval || targetConversationScopeKey !== conversationScopeKeyRef.current ||
+          revision !== getComposerRevision()) return false;
+        const parent = visibleMessagesRef.current.find(
+          (message) => message.role === "assistant" && message.runID === target.parentRunID,
+        );
+        const nextTarget = getQueueTarget();
+        if (nextTarget.parentRunID !== target.parentRunID && (!parent || isFailedBranchParentStatus(parent.status))) return false;
+        target = nextTarget;
+      } else if (!approval) return false;
+    }
+    const { scope: targetBranchScope, parentMessagePublicID, parentRunID } = target;
+    if (!targetBranchScope) {
+      return submitMessage({ content, originalDraft, currentAttachments, resetComposer: true, parentMessagePublicID, branchReason: "default" });
+    }
     const clientRunID = createClientRunID();
     setDraft("");
     transferAttachments(currentAttachments);
@@ -954,7 +1011,7 @@ export function useChatMessageSubmit({
           clientRunID,
           parentRunID:
             previousQueuedSubmission?.clientRunID ??
-            (visibleRunPending ? visibleRunID : visibleActive?.runID) ??
+            parentRunID ??
             null,
           ...targetBranchScope,
           conversationPublicID: targetConversationPublicID,
@@ -979,15 +1036,13 @@ export function useChatMessageSubmit({
   }, [
     attachments,
     cameraBinding,
-    currentLeafMessage?.publicID,
-    currentLeafMessage?.isPending,
-    currentLeafMessage?.isStreaming,
-    currentLeafMessage?.runID,
-    currentLeafMessage?.status,
+    confirmModelSwitch,
     draft,
     getComposerRevision,
     htmlVisualPromptEnabled,
+    modelOptions,
     options,
+    queuedSubmissionsRef,
     selectedPlatformModelName,
     selectedSkills,
     selectedKnowledgeBaseIDs,
@@ -995,10 +1050,10 @@ export function useChatMessageSubmit({
     selectedToolIDs,
     setAttachments,
     setDraft,
+    submitMessage,
     transferAttachments,
     t,
     uploading,
-    visibleMessages,
     setQueuedSubmissions,
   ]);
 
@@ -1013,7 +1068,7 @@ export function useChatMessageSubmit({
 
   const onSendMessage = React.useCallback(async (draftOverride?: string) => {
     if (sending || resumeGenerationActive) {
-      enqueueSubmission(draftOverride);
+      await enqueueSubmission(draftOverride);
       return;
     }
     const originalDraft = draftOverride ?? draft;
@@ -1046,14 +1101,13 @@ export function useChatMessageSubmit({
         resolvePersistedPublicID(currentLeafMessage?.publicID) ??
         resolveDefaultSubmissionParentMessage(visibleMessages)?.publicID ??
         null;
-      await submitMessage({
+      return submitMessage({
         content,
         currentAttachments: [],
         resetComposer: false,
         parentMessagePublicID,
         branchReason: "default",
       });
-      return true;
     },
     [currentLeafMessage?.publicID, resumeGenerationActive, sending, submitMessage, visibleMessages],
   );

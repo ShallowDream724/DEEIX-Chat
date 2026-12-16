@@ -37,6 +37,7 @@ func Models() []any {
 		&models.CameraHistoryPage{},
 		&models.ConversationShare{},
 		&models.Message{},
+		&models.AssistantReplayStep{},
 		&models.ConversationMessageFeedback{},
 		&models.ConversationMessageUIState{},
 		&models.Attachment{},

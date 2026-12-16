@@ -96,7 +96,7 @@ func TestDeepSeekResponsesRetainsLegacySignatureStateOnExplicitRoute(t *testing.
 	input := portllm.GenerateInput{Messages: []portllm.Message{{Role: "assistant", Content: "answer", ProviderStateJSON: output.ProviderStateJSON}}}
 	route := portllm.RouteConfig{Protocol: portllm.AdapterDeepSeekResponses, BaseURL: "https://relay.example", UpstreamModel: "deepseek-flash"}
 	input = retainDeepSeekStateForRoute(route, input)
-	items := buildResponsesAPIInput(input.Messages, nil)
+	items := buildResponsesAPIInput(input.Messages, nil, portllm.AdapterDeepSeekResponses, true)
 	if len(items) != 2 || items[0]["signature"] != "opaque-secret" || items[0]["kind"] != "read_link" {
 		t.Fatalf("explicit DeepSeek route lost compatible signed history: %#v", items)
 	}

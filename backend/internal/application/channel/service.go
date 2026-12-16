@@ -168,6 +168,7 @@ type ResolvedRoute struct {
 	Protocol                        string
 	BaseURL                         string
 	APIKey                          string
+	CredentialFingerprint           string
 	ConnectTimeoutMS                int
 	ReadTimeoutMS                   int
 	StreamIdleTimeoutMS             int
@@ -200,7 +201,21 @@ type ResolvedRoute struct {
 	ModelProbeGranted               bool
 	// UntrustedEndpoint 为 true 表示端点由普通用户配置（自带 Key）：调用方必须把它原样传入
 	// llm.RouteConfig，使请求只走强制 SSRF 防护、不跟随重定向的客户端。
-	UntrustedEndpoint bool
+	UntrustedEndpoint  bool
+	routeAffinityScope domainchannel.RouteAffinityScope
+}
+
+type RouteBinding = domainchannel.RouteBinding
+type RouteCredential = domainchannel.RouteCredential
+
+func (r *ResolvedRoute) Binding() RouteBinding {
+	if r == nil {
+		return RouteBinding{}
+	}
+	return RouteBinding{
+		RouteID: r.RouteID, UpstreamID: r.UpstreamID, UpstreamModelID: r.UpstreamModelID,
+		Protocol: r.Protocol, CredentialFingerprint: r.CredentialFingerprint,
+	}
 }
 
 // ResolveRouteInput 路由解析输入。
@@ -212,11 +227,15 @@ type ResolveRouteInput struct {
 	ConversationID    uint
 	RequestID         string
 	ExcludedRouteIDs  []uint
+	// ChatRouting opts chat generation into credential isolation and, for a
+	// persistent conversation, preference for its last successful selection.
+	ChatRouting         bool
+	PreferredBinding    *RouteBinding
+	ExcludedCredentials []RouteCredential
 }
 
 type routeCandidate struct {
-	row    repository.ChannelUpstreamRouteRow
-	apiKey string
+	row repository.ChannelUpstreamRouteRow
 }
 
 type routeFailureClass string

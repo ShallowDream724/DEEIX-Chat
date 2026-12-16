@@ -113,7 +113,7 @@ type GetConversationRunStatusesRequest struct {
 
 // SendMessageRequest 发送消息请求。
 type SendMessageRequest struct {
-	ContentType string `json:"contentType" binding:"required,oneof=text markdown image file mixed"`
+	ContentType string `json:"contentType" binding:"required,oneof=text markdown image file mixed continuation"`
 	Content     string `json:"content" binding:"required"`
 	Model       string `json:"model,omitempty" binding:"omitempty,max=128"`
 	CameraMode  string `json:"cameraMode,omitempty" binding:"omitempty,oneof=standard advanced"`
@@ -130,7 +130,7 @@ type SendMessageRequest struct {
 	HTMLVisualPromptEnabled bool           `json:"htmlVisualPrompt,omitempty"`
 	ParentMessagePublicID   string         `json:"parentMessagePublicID,omitempty" binding:"omitempty,max=32"`
 	SourceMessagePublicID   string         `json:"sourceMessagePublicID,omitempty" binding:"omitempty,max=32"`
-	BranchReason            string         `json:"branchReason,omitempty" binding:"omitempty,oneof=default retry edit"`
+	BranchReason            string         `json:"branchReason,omitempty" binding:"omitempty,oneof=default retry edit continue"`
 
 	// UIComponentIDs 是本次会话勾选的交互式组件；后端据此注入组件目录提示词，不可见的 ID 被忽略。
 	UIComponentIDs []uint `json:"uiComponentIDs,omitempty" binding:"max=32"`

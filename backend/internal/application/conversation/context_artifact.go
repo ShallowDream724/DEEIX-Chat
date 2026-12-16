@@ -442,6 +442,19 @@ func selectHistoricalContextArtifacts(input historicalContextArtifactInput) []do
 		if input.HasCurrentSnapshot && item.Kind == domainconversation.ContextArtifactSummary {
 			continue
 		}
+		if item.SourceType == "tool_call" {
+			// Persisted artifacts may predate the separation of provider state
+			// from portable evidence. Do not surface failed calls as evidence.
+			var meta struct {
+				Status string `json:"status"`
+			}
+			if json.Unmarshal([]byte(item.MetadataJSON), &meta) != nil || !completedToolCall(domainconversation.ToolCall{Status: meta.Status}) {
+				continue
+			}
+			if item.Kind == domainconversation.ContextArtifactNativeTool {
+				item.Content = nativeResultData(strings.TrimSpace(item.Content))
+			}
+		}
 		content := strings.TrimSpace(item.Content)
 		if content == "" || item.MessageID == input.CurrentMessageID {
 			continue
@@ -562,17 +575,18 @@ func ragFallbackEvidenceAttachments(items []ragFallbackEvidence) []AttachmentInp
 }
 
 func toolArtifactContent(row domainconversation.ToolCall) string {
+	if !completedToolCall(row) {
+		return ""
+	}
 	if strings.EqualFold(strings.TrimSpace(row.ToolType), "mcp_attachment") {
 		if content := imageAttachmentAnalysisText(row.OutputJSON); content != "" {
 			return content
 		}
 	}
-	switch strings.TrimSpace(row.Status) {
-	case "error", "failed":
-		return textutil.FirstNonEmpty(row.ErrorJSON, row.OutputJSON)
-	default:
-		return textutil.FirstNonEmpty(row.OutputJSON, row.ErrorJSON)
+	if toolContextArtifactKind(row) == domainconversation.ContextArtifactNativeTool {
+		return portableToolOutput(row)
 	}
+	return strings.TrimSpace(row.OutputJSON)
 }
 
 func toolArtifactEvidenceContent(raw string, maxChars int) (string, bool) {

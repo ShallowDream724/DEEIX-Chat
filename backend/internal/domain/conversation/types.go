@@ -605,6 +605,9 @@ type ToolCall struct {
 	ErrorJSON     string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	// InputOmitted and OutputOmitted distinguish oversized continuation payloads from empty payloads.
+	InputOmitted  bool
+	OutputOmitted bool
 }
 
 // ContextSnapshot 表示上下文压缩快照。

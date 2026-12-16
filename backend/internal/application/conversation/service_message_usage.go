@@ -251,7 +251,7 @@ func resolveToolResultTokenBudget(
 		pendingAssistant,
 		llm.Message{Role: "tool", ToolResults: placeholderResults},
 	)
-	available := int64(domainchannel.EffectiveContextBudgetFromCapabilitiesWithFallback(modelName, capabilitiesJSON, fallbackContextWindow)) -
+	available := int64(domainchannel.EffectiveContextBudgetWithOutputLimit(modelName, capabilitiesJSON, fallbackContextWindow, messageRequestMaxOutputTokens(generateInput.Options))) -
 		estimateToolBudgetInput(generateInput, budgetMessages, estimators...)
 	if available < 0 {
 		return 0
@@ -268,7 +268,7 @@ func rebalanceToolFollowUpResults(
 	fallbackContextWindow int,
 	estimators ...func(llm.GenerateInput) int64,
 ) ([]llm.Message, bool) {
-	effectiveBudget := int64(domainchannel.EffectiveContextBudgetFromCapabilitiesWithFallback(modelName, capabilitiesJSON, fallbackContextWindow))
+	effectiveBudget := int64(domainchannel.EffectiveContextBudgetWithOutputLimit(modelName, capabilitiesJSON, fallbackContextWindow, messageRequestMaxOutputTokens(generateInput.Options)))
 	if estimateToolBudgetInput(generateInput, messages, estimators...) <= effectiveBudget {
 		return messages, false
 	}
@@ -318,10 +318,11 @@ func rebalanceToolFollowUpResults(
 	return result, true
 }
 
-// toolResultPayloadPlaceholders 保留工具结果的协议结构，但移除可变正文以计算固定上下文开销。
+// toolResultPayloadPlaceholders 仅移除当前轮可以重新分配预算的工具结果正文。历史结果仍占用上下文。
 func toolResultPayloadPlaceholders(messages []llm.Message) []llm.Message {
 	result := append([]llm.Message(nil), messages...)
-	for messageIndex := range result {
+	_, currentUserIndex := toolHistoryBounds(messages)
+	for messageIndex := currentUserIndex + 1; messageIndex < len(result); messageIndex++ {
 		if len(result[messageIndex].ToolResults) == 0 {
 			continue
 		}

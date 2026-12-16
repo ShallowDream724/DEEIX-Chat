@@ -18,6 +18,7 @@ function harness() {
   let queued = [];
   let conversation = "a";
   let scope = "user:1";
+  let draftID;
   let result;
   const memo = (factory, deps) => {
     const index = cursor++;
@@ -43,13 +44,13 @@ function harness() {
     throw Error(`Unexpected dependency ${name}`);
   }, module, module.exports);
   const flushEffects = () => { const pending = pendingEffects; pendingEffects = []; for (const callback of pending) callback(); };
-  const render = (id = conversation, storageScope = scope, deferEffects = false) => {
+  const render = (id = conversation, storageScope = scope, deferEffects = false, nextDraftID = draftID) => {
     flushEffects();
-    conversation = id; scope = storageScope;
+    conversation = id; scope = storageScope; draftID = nextDraftID;
     const pending = queued; queued = []; for (const update of pending) update();
     cursor = 0; effects = []; layoutEffects = [];
     // biome-ignore lint/correctness/useHookAtTopLevel: This harness supplies the complete hook dispatcher.
-    result = module.exports.useChatComposerState(conversation, { storageScope: scope });
+    result = module.exports.useChatComposerState(conversation, { storageScope: scope, newDraftID: draftID });
     for (const callback of layoutEffects) callback();
     pendingEffects = effects;
     if (!deferEffects) flushEffects();
@@ -178,5 +179,36 @@ test("speech finalization and pagehide flush the authoritative draft before Reac
     outgoingFlush("Final draft A");
     assert.equal(saved().a.draft, "Final draft A"); assert.equal(saved().b.draft, "Draft B");
     h.render("a"); h.settle(); assert.equal(h.current().draft, "Final draft A");
+  } finally { globalThis.window = previousWindow; globalThis.document = previousDocument; }
+});
+
+test("starting a new chat from a continuation keeps the original question and leaves the source draft intact", () => {
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  const storage = new Map();
+  globalThis.document = new EventTarget();
+  globalThis.window = Object.assign(new EventTarget(), {
+    localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
+    setTimeout: () => 1,
+    clearTimeout() {},
+  });
+  try {
+    const h = harness();
+    h.render(null); h.settle();
+    h.current().setDraft("An older new-chat draft");
+    h.current().setAttachments([attachment("old-file")]);
+    h.render("a"); h.settle();
+    h.current().setDraft("An unsent follow-up");
+    h.current().setAttachments([attachment("follow-up-file")]);
+    h.current().carryDraftToNewConversation({ id: "model-switch", text: "Original task", attachments: [attachment("task-file")] });
+    h.render(null, "user:1", false, "model-switch"); h.settle();
+    assert.equal(h.current().draft, "Original task");
+    assert.deepEqual(h.current().attachments.map((item) => [item.fileID, item.previewURL]), [["task-file", undefined]]);
+    h.render("a"); h.settle();
+    assert.equal(h.current().draft, "An unsent follow-up");
+    assert.deepEqual(h.current().attachments.map((item) => item.fileID), ["follow-up-file"]);
+    h.render(null, "user:1", false, ""); h.settle();
+    assert.equal(h.current().draft, "An older new-chat draft");
+    assert.deepEqual(h.current().attachments.map((item) => item.fileID), ["old-file"]);
   } finally { globalThis.window = previousWindow; globalThis.document = previousDocument; }
 });

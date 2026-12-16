@@ -269,27 +269,29 @@ const ComposerStorageOps = {
   },
 };
 
-export function resolveConversationComposerKey(conversationID: string | null): string {
-  return conversationID?.trim() || NEW_CONVERSATION_COMPOSER_KEY;
+export function resolveConversationComposerKey(conversationID: string | null, newDraftID?: string): string {
+  return conversationID?.trim() || (newDraftID ? `${NEW_CONVERSATION_COMPOSER_KEY}:${newDraftID}` : NEW_CONVERSATION_COMPOSER_KEY);
 }
 
-// New-chat and existing-conversation drafts share one store (key __new__); the "New chat" button only switches the conversation key
-// and doesn't delete persisted entries. Switching back to a new chat restores via hydration from storage; submit clears it with setDraft("").
+// New-chat and existing-conversation drafts share one store, keyed by the active composer.
+// Switching composers restores the destination draft from storage.
 export function useChatComposerState(
   conversationID: string | null,
   {
     preserveDrafts = true,
     storageScope = "",
     transient = false,
+    newDraftID,
   }: {
     preserveDrafts?: boolean;
     storageScope?: string;
     transient?: boolean;
+    newDraftID?: string;
   } = {},
 ) {
   const conversationKey = React.useMemo(
-    () => transient ? TRANSIENT_COMPOSER_KEY : resolveConversationComposerKey(conversationID),
-    [conversationID, transient],
+    () => transient ? TRANSIENT_COMPOSER_KEY : resolveConversationComposerKey(conversationID, newDraftID),
+    [conversationID, newDraftID, transient],
   );
   const storageKey = React.useMemo(() => resolveComposerStorageKey(storageScope), [storageScope]);
   const persistenceEnabled = preserveDrafts && !transient && Boolean(storageKey);
@@ -299,7 +301,7 @@ export function useChatComposerState(
   const activeStorageKeyRef = React.useRef(storageKey);
   const persistenceTimerRef = React.useRef<number | null>(null);
   const pendingPersistenceRef = React.useRef<PendingComposerPersistence | null>(null);
-  const carryDraftRef = React.useRef<PendingComposerPersistence | null>(null);
+  const carryDraftRef = React.useRef<(PendingComposerPersistence & { targetKey: string }) | null>(null);
   // A committed render's passive save may not have run when an upload finishes.
   // Retain only the additions to that exact snapshot, without making later
   // explicit removals merge with storage. Weak keys release retired snapshots.
@@ -358,8 +360,8 @@ export function useChatComposerState(
     activeStorageKeyRef.current = storageKey;
     const candidate = carryDraftRef.current;
     if (candidate && (candidate.storageKey !== storageKey || transient
-      || conversationKey === NEW_CONVERSATION_COMPOSER_KEY)) carryDraftRef.current = null;
-    const carriedDraft = candidate?.storageKey === storageKey && conversationKey === NEW_CONVERSATION_COMPOSER_KEY
+      || conversationKey === candidate.targetKey)) carryDraftRef.current = null;
+    const carriedDraft = candidate?.storageKey === storageKey && conversationKey === candidate.targetKey
       ? { conversationKey, draft: candidate.draft, attachments: candidate.attachments }
       : null;
     if (!persistenceEnabled) {
@@ -470,19 +472,22 @@ export function useChatComposerState(
     document.addEventListener("visibilitychange", hidden);
     return () => { window.removeEventListener("pagehide", leaving); window.removeEventListener("beforeunload", leaving); document.removeEventListener("visibilitychange", hidden); };
   }, [flushDraft]);
-  const carryDraftToNewConversation = React.useCallback(() => {
+  const carryDraftToNewConversation = React.useCallback((submission?: { id: string; text: string; attachments: PendingAttachment[] }) => {
     const current = latestStateRef.current;
-    if (current.conversationKey === NEW_CONVERSATION_COMPOSER_KEY || !hasComposerContent(current)) return;
+    const targetKey = resolveConversationComposerKey(null, submission?.id);
+    if (current.conversationKey === targetKey || (!submission && !hasComposerContent(current))) return;
     carryDraftRef.current = {
       storageKey,
       conversationKey: current.conversationKey,
-      draft: current.draft,
+      targetKey,
+      draft: submission?.text ?? current.draft,
       // The old composer owns its preview URLs; the new draft uses saved files.
-      attachments: current.attachments.map((item) => ({ ...item, previewURL: undefined })),
+      attachments: (submission?.attachments ?? current.attachments).map((item) => ({ ...item, previewURL: undefined })),
     };
     if (persistenceEnabled) {
       flushPendingPersistence();
       ComposerStorageOps.writeEntry(storageKey, current.conversationKey, current.draft, current.attachments);
+      if (submission) ComposerStorageOps.writeEntry(storageKey, targetKey, carryDraftRef.current.draft, carryDraftRef.current.attachments);
     }
   }, [flushPendingPersistence, persistenceEnabled, storageKey]);
 
@@ -490,7 +495,7 @@ export function useChatComposerState(
     if (revision !== composerRevisionRef.current) return false;
     const targetKey = targetConversationID === undefined
       ? conversationKey
-      : resolveConversationComposerKey(targetConversationID);
+      : resolveConversationComposerKey(targetConversationID, newDraftID);
     const latest = latestStateRef.current;
     if (targetKey !== conversationKey && latest.conversationKey === targetKey
       && (latest.draft || latest.attachments.length > 0)) return false;
@@ -501,7 +506,7 @@ export function useChatComposerState(
     if (persistenceEnabled) pendingPersistenceRef.current = { ...latestStateRef.current, storageKey };
     setState({ conversationKey: targetKey, draft, attachments });
     return true;
-  }, [conversationKey, persistenceEnabled, storageKey]);
+  }, [conversationKey, newDraftID, persistenceEnabled, storageKey]);
 
   const setDraft = React.useCallback((value: React.SetStateAction<string>) => {
     composerRevisionRef.current++;

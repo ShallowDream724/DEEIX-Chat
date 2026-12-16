@@ -466,6 +466,48 @@ func TestEstimateGenerateInputTokensIncludesToolCallsAndResults(t *testing.T) {
 	}
 }
 
+func TestNativeAssistantEstimateCountsAdjacentLocalToolResultOnce(t *testing.T) {
+	call := llm.ToolCall{ToolCallID: "call_1", ToolName: "read_notes", ArgumentsJSON: `{"project":"work"}`}
+	assistant := llm.Message{
+		Role:                  "assistant",
+		NativeReplay:          []byte(`{"entries":[{"type":"function_call","name":"read_notes"}]}`),
+		NativeContentTokens:   150,
+		NativeReasoningTokens: 100,
+		Content:               "I'll read the notes",
+		ToolCalls:             []llm.ToolCall{call},
+	}
+	result := llm.Message{Role: "tool", ToolResults: []llm.ToolResult{
+		{ToolCallID: call.ToolCallID, ToolName: call.ToolName, OutputJSON: `{"notes":"notes from the prior turn"}`},
+	}}
+	emptyAssistant := llm.Message{Role: "assistant"}
+	want := estimatePromptTokens([]llm.Message{emptyAssistant, result}) + assistant.NativeContentTokens
+	if got := estimatePromptTokens([]llm.Message{assistant, result}); got != want {
+		t.Fatalf("native assistant and adjacent tool result estimated %d tokens, want %d", got, want)
+	}
+}
+
+func TestToolResultBudgetKeepsPriorNativeToolResultPayload(t *testing.T) {
+	const capabilities = `{"contextWindow":8192,"maxOutputTokens":1024}`
+	call := llm.ToolCall{ToolCallID: "call_1", ToolName: "read_notes", ArgumentsJSON: `{}`}
+	pending := llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}}
+	short := []llm.Message{
+		{Role: "user", Content: "read the earlier notes"},
+		{Role: "assistant", NativeReplay: []byte(`{"entries":[{"type":"function_call","name":"read_notes"}]}`), NativeContentTokens: 25, ToolCalls: []llm.ToolCall{call}},
+		{Role: "tool", ToolResults: []llm.ToolResult{{ToolCallID: call.ToolCallID, ToolName: call.ToolName, OutputJSON: "{}"}}},
+		{Role: "assistant", Content: "I read the earlier notes"},
+		{Role: "user", Content: "read the new notes"},
+	}
+	shortBudget := resolveToolResultTokenBudget(llm.GenerateInput{}, short, pending, "custom-model", capabilities, 128_000)
+	long := cloneLLMMessages(short)
+	long[2].ToolResults = append([]llm.ToolResult(nil), short[2].ToolResults...)
+	long[2].ToolResults[0].OutputJSON = strings.Repeat("project notes ", 1000)
+	longBudget := resolveToolResultTokenBudget(llm.GenerateInput{}, long, pending, "custom-model", capabilities, 128_000)
+	want := estimatePromptTokens(long) - estimatePromptTokens(short)
+	if got := shortBudget - longBudget; want <= 0 || got != want {
+		t.Fatalf("historical tool payload used %d tokens from current result budget, want %d", got, want)
+	}
+}
+
 func TestResolveToolResultTokenBudgetUsesRemainingModelContext(t *testing.T) {
 	generateInput := llm.GenerateInput{
 		Tools: []llm.ToolDefinition{{

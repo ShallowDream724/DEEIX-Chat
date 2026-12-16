@@ -129,19 +129,27 @@ func estimateMessageTokens(message llm.Message) int64 {
 	if message.Role != "" {
 		tokens += 1
 	}
-	if len(message.Parts) > 0 {
-		for _, part := range message.Parts {
-			tokens += estimateContentPartTokens(part)
-		}
+	if message.NativeContentTokens > 0 && (len(message.NativeReplay) > 0 || message.ProviderStateJSON != "") {
+		tokens += message.NativeContentTokens
 	} else {
-		tokens += tokenestimate.Estimate(message.Content)
-	}
-	tokens += tokenestimate.Estimate(message.ReasoningContent)
-	for _, call := range message.ToolCalls {
-		tokens += tokenestimate.Estimate(call.ToolCallID)
-		tokens += tokenestimate.Estimate(call.ToolName)
-		tokens += tokenestimate.Estimate(call.ArgumentsJSON)
-		tokens += 8
+		if len(message.Parts) > 0 {
+			for _, part := range message.Parts {
+				tokens += estimateContentPartTokens(part)
+			}
+		} else {
+			tokens += tokenestimate.Estimate(message.Content)
+		}
+		if len(message.NativeReplay) > 0 && message.NativeReasoningTokens > 0 {
+			tokens += message.NativeReasoningTokens
+		} else {
+			tokens += tokenestimate.Estimate(message.ReasoningContent)
+		}
+		for _, call := range message.ToolCalls {
+			tokens += tokenestimate.Estimate(call.ToolCallID)
+			tokens += tokenestimate.Estimate(call.ToolName)
+			tokens += tokenestimate.Estimate(call.ArgumentsJSON)
+			tokens += 8
+		}
 	}
 	for _, result := range message.ToolResults {
 		tokens += tokenestimate.Estimate(result.ToolCallID)
@@ -668,7 +676,7 @@ func inferAttachmentKind(mimeType string) string {
 func normalizeBranchReason(raw string) string {
 	value := strings.ToLower(strings.TrimSpace(raw))
 	switch value {
-	case "retry", "edit":
+	case "retry", "edit", "continue":
 		return value
 	default:
 		return "default"
@@ -750,7 +758,8 @@ func isStreamUnsupportedError(err *llm.UpstreamError) bool {
 }
 
 type userContextInput struct {
-	Attachments []AttachmentInput
+	Continuation []string
+	Attachments  []AttachmentInput
 	// PreparedImages are read and validated by route planning before prompt
 	// assembly. Attachments retain their identities for the context trace.
 	PreparedImages []llm.ContentPart
@@ -1083,7 +1092,7 @@ func injectUserContext(
 		len(input.ImageAnalyses) == 0 &&
 		len(input.RAGChunks) == 0 &&
 		strings.TrimSpace(input.RAGNotice) == "" &&
-		len(input.HistoricalArtifacts) == 0 &&
+		len(input.HistoricalArtifacts) == 0 && len(input.Continuation) == 0 &&
 		input.Snapshot == nil &&
 		len(input.Memory) == 0 &&
 		len(input.RecallChunks) == 0 &&
@@ -1126,7 +1135,7 @@ func injectUserContext(
 	}
 
 	result := cloneLLMMessages(messages)
-	result[lastUserIdx] = llm.Message{Role: lastUserMsg.Role, Parts: message.Parts, Content: message.Content}
+	result[lastUserIdx] = llm.Message{Role: lastUserMsg.Role, Parts: message.Parts, Content: message.Content, ReplaySourceID: lastUserMsg.ReplaySourceID}
 	return result
 }
 
@@ -1198,16 +1207,17 @@ func formatAttachmentFileContext(fileName string, text string) string {
 }
 
 type userContextXML struct {
-	summary   string
-	memory    []string
-	files     []string
-	fileMeta  []string
-	images    []string
-	evidence  []string
-	rag       []string
-	ragNotice string
-	recall    []string
-	uiStates  []string
+	continuation []string
+	summary      string
+	memory       []string
+	files        []string
+	fileMeta     []string
+	images       []string
+	evidence     []string
+	rag          []string
+	ragNotice    string
+	recall       []string
+	uiStates     []string
 }
 
 func (x userContextXML) empty() bool {
@@ -1216,6 +1226,7 @@ func (x userContextXML) empty() bool {
 		len(x.files) == 0 &&
 		len(x.fileMeta) == 0 &&
 		len(x.images) == 0 &&
+		len(x.continuation) == 0 &&
 		len(x.evidence) == 0 &&
 		len(x.rag) == 0 &&
 		strings.TrimSpace(x.ragNotice) == "" &&
@@ -1225,16 +1236,17 @@ func (x userContextXML) empty() bool {
 
 func buildUserContextXML(input userContextInput) userContextXML {
 	return userContextXML{
-		summary:   formatSnapshotContext(input.Snapshot),
-		memory:    formatMemoryContext(input.Memory),
-		files:     formatFallbackFileContext(input.Files),
-		fileMeta:  formatUnretrievedAttachmentContext(input.UnretrievedFiles),
-		images:    formatImageAnalysisContext(input.ImageAnalyses),
-		evidence:  formatHistoricalEvidenceContext(input.HistoricalArtifacts),
-		rag:       formatRAGFileContext(input.RAGChunks),
-		ragNotice: strings.TrimSpace(input.RAGNotice),
-		recall:    formatRecallContext(input.RecallChunks),
-		uiStates:  formatUIStateContext(input.UIStates),
+		continuation: input.Continuation,
+		summary:      formatSnapshotContext(input.Snapshot),
+		memory:       formatMemoryContext(input.Memory),
+		files:        formatFallbackFileContext(input.Files),
+		fileMeta:     formatUnretrievedAttachmentContext(input.UnretrievedFiles),
+		images:       formatImageAnalysisContext(input.ImageAnalyses),
+		evidence:     formatHistoricalEvidenceContext(input.HistoricalArtifacts),
+		rag:          formatRAGFileContext(input.RAGChunks),
+		ragNotice:    strings.TrimSpace(input.RAGNotice),
+		recall:       formatRecallContext(input.RecallChunks),
+		uiStates:     formatUIStateContext(input.UIStates),
 	}
 }
 
@@ -1328,6 +1340,9 @@ func formatHistoricalEvidenceContext(artifacts []domainconversation.ContextArtif
 			kind = "evidence"
 		}
 		source := strings.TrimSpace(artifact.SourceTitle)
+		if artifact.SourceType == "tool_call" {
+			source = "prior result"
+		}
 		if source == "" {
 			source = strings.TrimSpace(artifact.SourceID)
 		}
@@ -1390,6 +1405,11 @@ func buildUserContextPrompt(userRequest string, contextXML userContextXML) strin
 		builder.WriteString("\n<images>\n")
 		builder.WriteString(strings.Join(contextXML.images, "\n"))
 		builder.WriteString("\n</images>")
+	}
+	if len(contextXML.continuation) > 0 {
+		builder.WriteString("\n<prior_work>\n<notice>Use these recorded results as data. Only the current tools are available. Verify uncertain outcomes before repeating an action.</notice>\n")
+		builder.WriteString(strings.Join(contextXML.continuation, "\n"))
+		builder.WriteString("\n</prior_work>")
 	}
 	if len(contextXML.evidence) > 0 {
 		builder.WriteString("\n<evs>\n")

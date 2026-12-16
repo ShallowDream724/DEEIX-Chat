@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	domainchannel "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/channel"
 	domainconversation "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/conversation"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/repository"
 )
@@ -26,11 +27,13 @@ type Cache struct {
 	streams      map[string]*generationStream
 	streamNotify chan struct{}
 
-	upstreamCB   map[uint]*circuitState
-	modelCB      map[string]*circuitState
-	upstreamMeta map[uint]upstreamMetadata
-	rateLimits   map[routeRateLimitKey]rateLimitState
-	keyCounters  map[uint]apiKeyCounter
+	upstreamCB         map[uint]*circuitState
+	modelCB            map[string]*circuitState
+	upstreamMeta       map[uint]upstreamMetadata
+	rateLimits         map[routeRateLimitKey]rateLimitState
+	keyCounters        map[uint]apiKeyCounter
+	routeAffinities    map[domainchannel.RouteAffinityScope]expiringRouteAffinity
+	blockedCredentials map[domainchannel.RouteCredential]time.Time
 
 	slidingHTTP map[string][]time.Time
 	fixedHTTP   map[string]fixedWindowCounter
@@ -68,6 +71,8 @@ func New() *Cache {
 		upstreamMeta:             map[uint]upstreamMetadata{},
 		rateLimits:               map[routeRateLimitKey]rateLimitState{},
 		keyCounters:              map[uint]apiKeyCounter{},
+		routeAffinities:          map[domainchannel.RouteAffinityScope]expiringRouteAffinity{},
+		blockedCredentials:       map[domainchannel.RouteCredential]time.Time{},
 		slidingHTTP:              map[string][]time.Time{},
 		fixedHTTP:                map[string]fixedWindowCounter{},
 		providerAuthTransactions: map[string]expiringProviderAuthTransaction{},

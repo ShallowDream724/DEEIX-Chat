@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -118,6 +119,7 @@ func (s *Service) resolveAuthorizedRoute(ctx context.Context, input ResolveRoute
 	if len(available) == 0 {
 		return nil, ErrAllRoutesUnavailable
 	}
+	preferences := s.chatRoutePreferences(ctx, input, available[0].PlatformModelID)
 
 	var shortestRateLimitBackoff time.Duration
 	var err error
@@ -146,26 +148,32 @@ func (s *Service) resolveAuthorizedRoute(ctx context.Context, input ResolveRoute
 				continue
 			}
 
-			keyCfg, keyErr := s.parseAPIKeysConfig(row.APIKeysEnc)
-			if keyErr != nil {
-				continue
-			}
-			apiKey, keyErr := s.selectAPIKey(ctx, row.UpstreamID, keyCfg)
-			if keyErr != nil {
-				continue
-			}
-			group = append(group, routeCandidate{row: row, apiKey: apiKey})
+			group = append(group, routeCandidate{row: row})
 		}
 
 		if len(group) == 0 {
 			continue
 		}
 
-		candidates := append([]routeCandidate(nil), group...)
+		candidates := group
+		var halfOpenPreferences map[uint]struct{}
 		for len(candidates) > 0 {
-			selected := weightedRandomCandidate(candidates)
+			selected := preferences.preferredCandidate(candidates, halfOpenPreferences)
+			preferred := selected != nil
 			if selected == nil {
-				selected = &candidates[0]
+				selected = weightedRandomCandidate(candidates)
+			}
+
+			row := selected.row
+			keyConfig, keyErr := s.parseAPIKeysConfig(row.APIKeysEnc)
+			if keyErr != nil {
+				candidates = removeCandidate(candidates, row.UpstreamID, row.UpstreamModelID)
+				continue
+			}
+			keys := s.eligibleRouteKeys(ctx, row, keyConfig.Keys, preferences)
+			if len(keys) == 0 {
+				candidates = slices.DeleteFunc(candidates, func(item routeCandidate) bool { return item.row.RouteID == row.RouteID })
+				continue
 			}
 
 			upstreamState := "closed"
@@ -197,7 +205,25 @@ func (s *Service) resolveAuthorizedRoute(ctx context.Context, input ResolveRoute
 				}
 			}
 
-			resolved := buildResolvedRoute(selected.row, selected.apiKey)
+			halfOpen := upstreamState == "half_open_granted" || modelState == "half_open_granted"
+			if preferred && halfOpen {
+				// Keep half-open routes eligible for ordinary balancing without
+				// letting conversation affinity choose them over healthy routes.
+				s.releaseGrantedRouteProbes(ctx, &ResolvedRoute{
+					UpstreamID: row.UpstreamID, UpstreamModelID: row.UpstreamModelID, BindingCode: row.BindingCode,
+					UpstreamProbeGranted: upstreamState == "half_open_granted", ModelProbeGranted: modelState == "half_open_granted",
+				})
+				if halfOpenPreferences == nil {
+					halfOpenPreferences = make(map[uint]struct{})
+				}
+				halfOpenPreferences[row.RouteID] = struct{}{}
+				continue
+			}
+
+			key := s.pickRouteKey(ctx, row, keys, keyConfig.Strategy, preferences, halfOpen)
+			resolved := buildResolvedRoute(row, key.value)
+			resolved.CredentialFingerprint = key.fingerprint
+			resolved.routeAffinityScope = preferences.scope
 			resolved.CatalogReasoning = s.catalogReasoningForRoute(resolved)
 			resolved.CatalogInputModalities = s.catalogInputModalitiesForRoute(resolved)
 			resolved.UpstreamProbeGranted = upstreamState == "half_open_granted"
@@ -271,6 +297,7 @@ func (s *Service) MarkRouteSuccess(ctx context.Context, route *ResolvedRoute) {
 		}
 	}
 	s.cache.RecordSuccessMetadata(metaCtx, route.UpstreamID)
+	s.recordRouteAffinity(metaCtx, route)
 }
 
 // MarkRouteFailure 标记上游调用失败，按照错误分类执行熔断或退避。
@@ -283,6 +310,11 @@ func (s *Service) MarkRouteFailure(ctx context.Context, route *ResolvedRoute, ca
 	defer cancel()
 	lastErrMsg := routeFailureSummary(cause)
 	s.cache.RecordFailureMetadata(metaCtx, route.UpstreamID, lastErrMsg)
+	if route.CredentialFingerprint != "" && ShouldFailoverCredential(cause) {
+		s.releaseGrantedRouteProbes(metaCtx, route)
+		s.blockRouteCredential(metaCtx, route, cause)
+		return
+	}
 
 	switch s.classifyRouteFailure(metaCtx, cause) {
 	case routeFailureIgnore:
@@ -563,14 +595,17 @@ func (s *Service) pickActiveKey(ctx context.Context, upstreamID uint, entries []
 		return "", ErrNoActiveKey
 	}
 
+	return active[s.pickAPIKeyIndex(ctx, upstreamID, strategy, len(active))].Key, nil
+}
+
+func (s *Service) pickAPIKeyIndex(ctx context.Context, upstreamID uint, strategy string, count int) int {
 	switch strings.TrimSpace(strategy) {
 	case "failover":
-		return active[0].Key, nil
+		return 0
 	case "round_robin":
-		idx := s.nextAPIKeyIndex(ctx, upstreamID)
-		return active[int(idx%uint64(len(active)))].Key, nil
+		return int(s.nextAPIKeyIndex(ctx, upstreamID) % uint64(count))
 	default:
-		return active[rand.Intn(len(active))].Key, nil
+		return rand.Intn(count)
 	}
 }
 

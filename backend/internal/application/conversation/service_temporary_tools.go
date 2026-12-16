@@ -231,10 +231,13 @@ func (s *Service) runTemporaryGeneration(ctx context.Context, input temporaryGen
 			pending = pending[:remainingToolCalls]
 		}
 		assistantToolMessage := llm.Message{
-			ProviderStateJSON: output.ProviderStateJSON,
-			Role:              "assistant",
-			Content:           output.Text,
-			ToolCalls:         pending,
+			NativeReplay:          output.NativeReplay,
+			NativeReasoningTokens: output.Usage.ReasoningTokens,
+			ProviderStateJSON:     output.ProviderStateJSON,
+			NativeContentTokens:   output.NativeContentTokens,
+			Role:                  "assistant",
+			Content:               output.Text,
+			ToolCalls:             pending,
 		}
 		resultBudget := resolveToolResultTokenBudget(
 			initialInput,
@@ -270,8 +273,8 @@ func (s *Service) runTemporaryGeneration(ctx context.Context, input temporaryGen
 		if len(toolResult.ToolResults) == 0 {
 			break
 		}
-		assistantToolMessage.ToolCalls = toolResult.ExecutedToolCalls
-		messages = append(messages, assistantToolMessage, llm.Message{Role: "tool", ToolResults: toolResult.ToolResults})
+		assistantToolMessage, resultMessage := toolFollowUpMessages(assistantToolMessage, output.ToolCalls, toolResult)
+		messages = append(messages, assistantToolMessage, resultMessage)
 
 		messages, _ = rebalanceToolFollowUpResults(initialInput, messages, route.UpstreamModel,
 			route.ModelCapabilitiesJSON, cfg.ContextWindowFallbackTokens, meter.estimate)

@@ -110,7 +110,8 @@ function createRowHarness({ trackScroll = false } = {}) {
   const node = { style: {}, dataset: {}, contains: () => focused, querySelector: () => null,
     getBoundingClientRect: () => trackScroll ? { ...bounds, top: bounds.top - (viewport.scrollTop - 1000) } : bounds };
   const windowContext = {
-    register: (value) => { entry = value; return () => {}; }, viewport: () => viewport, capturing: () => false, atBottom: () => false,
+    register: (value) => { entry = value; return () => {}; }, viewport: () => viewport, capturing: () => false,
+    isFollowingBottom: () => false, adjustScroll: (delta) => { viewport.scrollTop += delta; },
   };
   const hooks = {
     ...React,
@@ -140,6 +141,7 @@ function createRowHarness({ trackScroll = false } = {}) {
     effects = [];
     const view = rowModule.exports.ChatHistoryWindowItem({ message: message(1), initiallyMounted: false, forceMounted, children: "expensive row" });
     view.props.ref.current = node;
+    node.dataset.chatHistoryMounted = view.props["data-chat-history-mounted"];
     for (const effect of effects) effect();
     return { ...view, viewState: view.props.children.props.store, props: { ...view.props, children: view.props.children.props.children } };
   };
@@ -264,8 +266,12 @@ test("repeated viewport exit and reentry converge on cached geometry without scr
     for (let index = 0; index < 20; index += 1) {
       harness.entry().show(false);
       assert.equal(harness.render().props.style.height, 650);
+      // A lazy Markdown block can briefly change a previously measured row's
+      // height after it remounts. It must not rescale the reader's offset.
+      harness.bounds.height = 800;
       harness.entry().show(true);
       harness.render();
+      harness.bounds.height = 650;
       harness.entry().resize();
       assert.equal(harness.viewport.scrollTop, settledScroll);
       assert.equal(harness.entry().node.getBoundingClientRect().top, -325);
@@ -311,7 +317,7 @@ test("capture pins materialize exactly their targets and abort restores the view
         return nodeRequire(name);
       }, providerModule, providerModule.exports,
     );
-    const view = providerModule.exports.ChatHistoryWindow({ viewportRef: { current: viewport }, contentRef: { current: content }, children: null });
+    const view = providerModule.exports.ChatHistoryWindow({ viewportRef: { current: viewport }, contentRef: { current: content }, liveUserScrollKey: "", children: null });
     const visibility = Array(60).fill(false);
     for (let index = 0; index < 60; index += 1) {
       view.props.value.register({ publicID: `p${index}`, visible: false, pins: 0, resize: () => {},

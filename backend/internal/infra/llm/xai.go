@@ -139,7 +139,7 @@ func isXAIResponsesNativeCustomToolCall(item map[string]any) bool {
 
 func isXAIResponsesNativeCustomToolName(name string) bool {
 	switch strings.TrimSpace(name) {
-	case "x_keyword_search", "x_semantic_search":
+	case "x_keyword_search", "x_semantic_search", "x_user_search", "x_thread_fetch":
 		return true
 	default:
 		return false

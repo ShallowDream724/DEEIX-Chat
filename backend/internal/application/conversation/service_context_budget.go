@@ -10,16 +10,15 @@ import (
 // its messages. Only the conversation workflow can choose to rebuild it after
 // compaction; every upstream attempt must fit the same route budget.
 type contextBudgetPolicy struct {
-	limit int64
+	limit    int64
+	disabled bool
 }
 
-func resolveContextBudgetPolicy(cfg config.Config, modelName, capabilitiesJSON string) contextBudgetPolicy {
-	if !cfg.ContextTokenBudgetEnabled {
-		return contextBudgetPolicy{}
-	}
-	return contextBudgetPolicy{limit: int64(domainchannel.EffectiveContextBudgetFromCapabilitiesWithFallback(
-		modelName, capabilitiesJSON, cfg.ContextWindowFallbackTokens,
-	))}
+func resolveContextBudgetPolicy(cfg config.Config, modelName, capabilitiesJSON string, options map[string]any) contextBudgetPolicy {
+	limit := domainchannel.EffectiveContextBudgetWithOutputLimit(
+		modelName, capabilitiesJSON, cfg.ContextWindowFallbackTokens, messageRequestMaxOutputTokens(options),
+	)
+	return contextBudgetPolicy{limit: int64(limit), disabled: !cfg.ContextTokenBudgetEnabled}
 }
 
 type contextBudgetDecision struct {
@@ -28,7 +27,7 @@ type contextBudgetDecision struct {
 }
 
 func (p contextBudgetPolicy) evaluate(fullInput llm.GenerateInput, estimatedTokens int64) contextBudgetDecision {
-	if p.limit <= 0 || estimatedTokens <= p.limit {
+	if p.disabled || p.limit <= 0 || estimatedTokens <= p.limit {
 		return contextBudgetDecision{}
 	}
 	_, userIndex := toolHistoryBounds(fullInput.Messages)

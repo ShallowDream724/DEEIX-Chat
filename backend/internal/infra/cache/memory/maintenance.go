@@ -118,6 +118,16 @@ func (c *Cache) sweepExpiredLocked(now time.Time) {
 			delete(c.keyCounters, upstreamID)
 		}
 	}
+	for scope, item := range c.routeAffinities {
+		if !now.Before(item.expiresAt) {
+			delete(c.routeAffinities, scope)
+		}
+	}
+	for credential, expiry := range c.blockedCredentials {
+		if !now.Before(expiry) {
+			delete(c.blockedCredentials, credential)
+		}
+	}
 }
 
 // circuitStateExpired 判断熔断状态是否可安全回收：

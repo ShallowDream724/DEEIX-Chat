@@ -345,7 +345,6 @@
     "editRegenerateHint": "基于修改后的内容重新生成回复",
     "previousBranch": "切换到上一个分支",
     "nextBranch": "切换到下一个分支",
-    "retryMessage": "重试",
     "editMessage": "编辑",
     "copyMessage": "复制",
     "copyReply": "复制",
@@ -356,7 +355,9 @@
     "likeReply": "点赞",
     "dislikeReply": "点踩",
     "retryReply": "重试",
-    "continueReply": "继续回复",
+    "regenerateReply": "重新回答",
+    "retryReplyFromStart": "从头重试",
+    "continueReply": "继续任务",
     "extendVideo": "扩展视频",
     "forkMessage": "分支到新聊天",
     "deleteMessage": "删除",
@@ -441,6 +442,14 @@
     "callPrice": "每次 {price}",
     "tokenPrice": "每百万 Token 输入 {input} · 输出 {output}"
   },
+  "modelSwitch": {
+    "title": "在当前对话中切换到 {model}？",
+    "description": "切换模型后，已有缓存可能无法复用。{model} 可能需要重新推理，回答质量也可能下降。若不需要之前的对话，建议新建对话。",
+    "newConversation": "新建对话",
+    "sendAnyway": "仍然发送",
+    "continueAnyway": "仍然继续",
+    "close": "关闭"
+  },
   "submit": {
     "selectCameraMode": "请选择一个精讲模式后再发送。",
     "cameraQuoteChanged": "精讲模式或报价已更新，请重新选择后再发送。",
@@ -481,7 +490,8 @@
     "recoveryUnconfirmedDescription": "连接已中断。请稍后返回查看结果，再决定是否重新发送。",
     "queuedParentFailed": "排队消息已取消",
     "queuedParentFailedDescription": "上一条消息未成功完成，依赖它的排队消息已取消。",
-    "continueGenerationPrompt": "请从上一条中断的回复处继续，不要重复已经生成的内容。",
+    "continueGenerationPrompt": "请接着完成这项任务，利用已有结果，避免不必要的重复工作。",
+    "continueRequiresChatModel": "请选择聊天模型后继续任务。",
     "continueReplyFailed": "无法继续生成",
     "continueReplyUnavailable": "这条回复当前不能继续生成。",
     "forkFailed": "分支到新聊天失败",

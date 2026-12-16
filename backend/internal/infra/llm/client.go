@@ -678,6 +678,7 @@ func (c *Client) Generate(ctx context.Context, route portllm.RouteConfig, input 
 		return nil, err
 	}
 	output, err := adapter.Generate(ctx, route, input)
+	setNativeContentTokens(output, route.Protocol)
 	qualifyNativeToolUsage(output, input, route)
 	return output, err
 }
@@ -703,6 +704,7 @@ func (c *Client) GenerateStream(
 		return nil, err
 	}
 	output, err := adapter.GenerateStream(ctx, route, input, onEvent)
+	setNativeContentTokens(output, route.Protocol)
 	qualifyNativeToolUsage(output, input, route)
 	return output, err
 }
@@ -831,19 +833,11 @@ func normalizeMessages(messages []portllm.Message) []portllm.Message {
 	normalized := make([]portllm.Message, 0, len(messages))
 	for _, item := range messages {
 		// 跳过空消息（Parts 非空或 Content 非空才保留）
-		if len(item.Parts) == 0 && strings.TrimSpace(item.Content) == "" && len(item.ToolCalls) == 0 && len(item.ToolResults) == 0 {
+		if len(item.Parts) == 0 && strings.TrimSpace(item.Content) == "" && len(item.ToolCalls) == 0 && len(item.ToolResults) == 0 && len(item.NativeReplay) == 0 {
 			continue
 		}
-		normalized = append(normalized, portllm.Message{
-			Role:              normalizeRole(item.Role),
-			Content:           item.Content,
-			Parts:             item.Parts,
-			ReasoningContent:  item.ReasoningContent,
-			ProviderStateJSON: item.ProviderStateJSON,
-			ToolCalls:         item.ToolCalls,
-			ToolResults:       item.ToolResults,
-			CacheControl:      item.CacheControl,
-		})
+		item.Role = normalizeRole(item.Role)
+		normalized = append(normalized, item)
 	}
 	if len(normalized) == 0 {
 		normalized = append(normalized, portllm.Message{Role: "user", Content: ""})

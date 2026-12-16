@@ -345,7 +345,6 @@
     "editRegenerateHint": "Regenerate the reply from the edited message",
     "previousBranch": "Switch to previous branch",
     "nextBranch": "Switch to next branch",
-    "retryMessage": "Retry",
     "editMessage": "Edit",
     "copyMessage": "Copy",
     "copyReply": "Copy",
@@ -356,7 +355,9 @@
     "likeReply": "Like",
     "dislikeReply": "Dislike",
     "retryReply": "Retry",
-    "continueReply": "Continue reply",
+    "regenerateReply": "Regenerate",
+    "retryReplyFromStart": "Retry from start",
+    "continueReply": "Continue task",
     "extendVideo": "Extend video",
     "forkMessage": "Fork conversation here",
     "deleteMessage": "Delete",
@@ -441,6 +442,14 @@
     "callPrice": "{price} per call",
     "tokenPrice": "Per million tokens · {input} input · {output} output"
   },
+  "modelSwitch": {
+    "title": "Switch to {model} in this chat?",
+    "description": "Switching models may prevent reuse of the existing cache. {model} may need to reason from scratch, and the answer quality may drop. If you don’t need the previous messages, start a new chat.",
+    "newConversation": "New chat",
+    "sendAnyway": "Send anyway",
+    "continueAnyway": "Continue anyway",
+    "close": "Close"
+  },
   "submit": {
     "selectCameraMode": "Choose a tutoring mode before sending.",
     "cameraQuoteChanged": "The tutoring modes or prices changed. Choose a mode again before sending.",
@@ -481,7 +490,8 @@
     "recoveryUnconfirmedDescription": "The connection was interrupted. Return later to check the result before sending again.",
     "queuedParentFailed": "Queued messages canceled",
     "queuedParentFailedDescription": "The previous message did not complete successfully, so its dependent queued messages were canceled.",
-    "continueGenerationPrompt": "Continue from the previous interrupted reply without repeating content that was already generated.",
+    "continueGenerationPrompt": "Continue the task from where you left off. Use the results already available and avoid repeating work unnecessarily.",
+    "continueRequiresChatModel": "Select a chat model to continue the task.",
     "continueReplyFailed": "Unable to continue generation",
     "continueReplyUnavailable": "This reply cannot be continued right now.",
     "forkFailed": "Failed to fork conversation",

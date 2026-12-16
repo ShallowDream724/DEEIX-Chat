@@ -13,6 +13,11 @@ import (
 )
 
 type messageRoutePromptInput struct {
+	replay                   *replayHistory
+	replayScope              nativeDynamicContext
+	loadReplay               func() map[uint]*nativeCheckpoint
+	HistoryRuns              map[string]model.Run
+	Continuation             messageContinuation
 	ResolveBroadContext      func(context.Context) userContextInput
 	UIComponentIDs           []uint
 	UserID                   uint
@@ -71,6 +76,8 @@ func (s *Service) planRoutePrompt(
 	passbackEnabled := s.reasoningContentPassbackEnabled(ctx, userID, route)
 	base.UserID = userID
 	base.ReasoningContentPassback = passbackEnabled
+	base.replay = s.nativeHistory(ctx, base, route)
+	base.DomainMessages = historyForRoute(base.DomainMessages, base.HistoryRuns, route)
 	plan, err := s.buildMessageRoutePrompt(ctx, route, base)
 	return plan, passbackEnabled, err
 }
@@ -103,6 +110,10 @@ func (s *Service) buildMessageRoutePrompt(ctx context.Context, route *channel.Re
 		input.DynamicContext.Memory = nil
 		input.DynamicContext.RecallChunks = nil
 		input.DynamicContext.HistoricalArtifacts = nil
+	}
+	if len(input.Continuation.targets) > 0 {
+		input.DynamicContext.HistoricalArtifacts = input.Continuation.withoutRepeatedArtifacts(input.DynamicContext.HistoricalArtifacts)
+		input.DynamicContext.Continuation = input.Continuation.evidence(route, input.Config)
 	}
 	// 模型上下文预算在最终 GenerateInput 完整组装后统一执行。这里保留完整活跃
 	// 分支，避免先按历史消息耗尽预算，再遗漏文件、RAG、Skill 与工具定义开销。
@@ -185,7 +196,8 @@ func (s *Service) buildMessageRoutePrompt(ctx context.Context, route *channel.Re
 		}
 	}
 	// 图片注入按「过滤后的历史下标」对齐，必须在注入之后合并，避免下标错位。
-	historyMessages = mergeConsecutiveSameRoleMessages(historyMessages)
+	input.replay.mark(historyMessages, routeMessages)
+	historyMessages = mergeConsecutiveSameRoleMessages(dropEmptyAssistantTurns(historyMessages))
 	if len(historyMessages) == 0 {
 		historyMessages = append(historyMessages, llm.Message{Role: "user", Content: input.UserContent})
 	}
@@ -205,7 +217,7 @@ func (s *Service) buildMessageRoutePrompt(ctx context.Context, route *channel.Re
 		assembler.Add(ContextSlot{Kind: SlotPreference, Content: input.PreferencePrompt})
 	}
 	baseMessages, _ := assembler.Assemble(historyMessages)
-	plan := buildPromptPlan(ctx, promptPlanInput{
+	assembly := promptPlanInput{
 		BaseMessages:   baseMessages,
 		TurnDocuments:  documents,
 		DynamicContext: dynamicContext,
@@ -213,7 +225,23 @@ func (s *Service) buildMessageRoutePrompt(ctx context.Context, route *channel.Re
 		ToolRuntime:    input.ToolRuntime,
 		Config:         input.Config,
 		StoreProvider:  s.storeProvider,
-	})
+	}
+	plan := buildPromptPlan(ctx, assembly)
+	plan.replay = input.replay
+	if len(input.ToolRuntime.mcpBindings) > 0 {
+		plan.toolServers = make(map[string]uint, len(input.ToolRuntime.mcpBindings))
+		for key, binding := range input.ToolRuntime.mcpBindings {
+			plan.toolServers[key] = binding.ServerID
+		}
+	}
+	if plan.replay != nil {
+		artifacts := plan.replay.uniqueArtifacts(dynamicContext.HistoricalArtifacts)
+		if len(dynamicContext.Continuation) > 0 || len(artifacts) != len(dynamicContext.HistoricalArtifacts) {
+			assembly.DynamicContext.Continuation = nil
+			assembly.DynamicContext.HistoricalArtifacts = artifacts
+			plan.replay.withoutEvidence = buildPromptPlan(ctx, assembly).Messages
+		}
+	}
 	if len(input.CameraEvidence) > 0 {
 		annotateCameraEvidence(plan.Messages, input.CameraEvidence)
 	}

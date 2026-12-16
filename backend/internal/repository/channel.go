@@ -95,6 +95,11 @@ type ChannelCacheRepository interface {
 	// IncrAPIKeyCounter 原子递增 API Key 轮询计数器，返回当前值（用于 round-robin）。
 	// 若 Redis 不可用则返回 (0, false)。
 	IncrAPIKeyCounter(ctx context.Context, upstreamID uint) (int64, bool)
+
+	GetRouteAffinity(ctx context.Context, scope domainchannel.RouteAffinityScope) (domainchannel.RouteBinding, error)
+	SetRouteAffinity(ctx context.Context, scope domainchannel.RouteAffinityScope, binding domainchannel.RouteBinding, ttl time.Duration) error
+	GetBlockedRouteCredentials(ctx context.Context, upstreamID uint, fingerprints []string) (map[string]bool, error)
+	BlockRouteCredential(ctx context.Context, credential domainchannel.RouteCredential, ttl time.Duration) error
 }
 
 // ChannelUpstreamRouteRow 定义路由查询结果。

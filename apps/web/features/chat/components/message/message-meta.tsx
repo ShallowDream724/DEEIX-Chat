@@ -39,8 +39,8 @@ import {
 import { useChatElapsedDurationMS } from "@/features/chat/hooks/use-chat-elapsed-duration";
 import { useChatMemoryPin } from "@/features/chat/hooks/use-chat-memory-pin";
 import { parseBillingSnapshot } from "@/features/chat/model/billing-snapshot";
-import { resolvePersistedPublicID } from "@/features/chat/model/message-submit";
-import type { ChatBillingCost, ChatMessageBranchNavigator } from "@/features/chat/types/messages";
+import { canContinueChatReply, resolvePersistedPublicID } from "@/features/chat/model/message-submit";
+import type { ChatAreaMessage, ChatBillingCost, ChatMessageBranchNavigator } from "@/features/chat/types/messages";
 import { cn } from "@/lib/utils";
 import { usePointerInteraction } from "@/shared/hooks/use-pointer-interaction";
 import type { BillingDisplayCurrency, BillingDisplayOptions } from "@/entities/billing";
@@ -53,6 +53,7 @@ const META_ACTION_BUTTON_CLASSNAME =
 type ChatMetaMessage = {
   publicID: string;
   parentPublicID?: string | null;
+  contentType?: string;
   status?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -395,7 +396,7 @@ export function UserMessageMeta({
         <div className="flex items-center">
           {showRetry && hasPersistedMessage ? (
             <MetaIconButton
-              label={t("retryMessage")}
+              label={t("retryReplyFromStart")}
               disabled={messagePending}
               onClick={onRetry}
             >
@@ -788,7 +789,7 @@ export function AssistantMessageMeta({
   showBranchNavigator = true,
   speechAction,
 }: {
-  item: ChatMetaMessage;
+  item: ChatMetaMessage & Partial<Pick<ChatAreaMessage, "content" | "attachments" | "processTrace" | "hasResumableWork">>;
   busy: boolean;
   /** @deprecated Feedback actions are no longer displayed. */
   reaction?: AssistantReaction;
@@ -820,11 +821,13 @@ export function AssistantMessageMeta({
     isLive ? item.createdAt : item.updatedAt || item.createdAt,
     (key, values) => timeT(key, values),
   );
-  const messagePending = Boolean(isLive || item.status?.trim().toLowerCase() === "pending");
+  const status = item.status?.trim().toLowerCase() ?? "";
+  const messagePending = Boolean(isLive || status === "pending");
   const hasPersistedMessage = Boolean(resolvePersistedPublicID(item.publicID));
   const canRetry = !readOnly && !messagePending && hasPersistedMessage;
   const canEdit = Boolean(canRetry && !busy && onEdit);
-  const canContinue = Boolean(canRetry && !busy && item.status === "interrupted");
+  const canContinue = canRetry && Boolean(onContinue) && canContinueChatReply(item);
+  const showRecoveryActions = canRetry && ["interrupted", "canceled", "cancelled", "error", "failed", "blocked"].includes(status);
   const canFork = Boolean(canRetry && onFork);
   // The backend forbids deleting the root message (empty parentPublicID), so the UI doesn't show the entry at all.
   const canDelete = Boolean(canRetry && !busy && onDelete && item.parentPublicID);
@@ -861,7 +864,7 @@ export function AssistantMessageMeta({
   const hasActionRow = Boolean(timestamp || !readOnly || canShowBranchNavigator);
 
   return (
-    <MetaContainer align="start" alwaysVisible={alwaysVisible}>
+    <MetaContainer align="start" alwaysVisible={alwaysVisible || showRecoveryActions}>
       <div className="flex min-w-0 max-w-full flex-col items-start gap-1.5 pt-0.5">
         {hasDetailBadges ? (
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
@@ -904,9 +907,35 @@ export function AssistantMessageMeta({
                     <Brush strokeWidth={1.8} animateOnHover="default" />
                   </MetaIconButton>
                 ) : null}
-                {canRetry ? (
+                {canContinue ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-screenshot-exclude="true"
+                    className="h-7 px-2 text-xs [&_svg:not([class*='size-'])]:size-3.5"
+                    disabled={busy}
+                    onClick={onContinue}
+                  >
+                    <Forward strokeWidth={1.8} />
+                    {t("continueReply")}
+                  </Button>
+                ) : null}
+                {showRecoveryActions ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-screenshot-exclude="true"
+                    className={cn("h-7 px-2 text-xs", META_ACTION_BUTTON_CLASSNAME)}
+                    onClick={onRetry}
+                  >
+                    <RotateCcw strokeWidth={1.8} animateOnHover="default" />
+                    {t(canContinue ? "retryReplyFromStart" : "retryReply")}
+                  </Button>
+                ) : canRetry ? (
                   <MetaIconButton
-                    label={t("retryReply")}
+                    label={t("regenerateReply")}
                     onClick={onRetry}
                   >
                     <RotateCcw strokeWidth={1.8} animateOnHover="default" />
@@ -921,14 +950,6 @@ export function AssistantMessageMeta({
                     cancelAction={t("deleteCancelAction")}
                     onDelete={onDelete}
                   />
-                ) : null}
-                {canContinue && onContinue ? (
-                  <MetaIconButton
-                    label={t("continueReply")}
-                    onClick={onContinue}
-                  >
-                    <Forward strokeWidth={1.8} />
-                  </MetaIconButton>
                 ) : null}
                 {canFork && onFork ? (
                   <ForkMessageButton

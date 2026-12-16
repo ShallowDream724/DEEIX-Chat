@@ -20,14 +20,13 @@ import {
 import { resolveImageLoadingAspectRatio } from "@/features/chat/model/message-submit-media";
 import type { ChatModelOption, PendingAttachment } from "@/features/chat/types/chat-runtime";
 import type { ChatAreaMessage, ImageLoadingAspectRatio } from "@/features/chat/types/messages";
-import type { ConversationOptions } from "@/shared/api/conversation-types";
+import type { ConversationOptions, MessageBranchReason } from "@/shared/api/conversation-types";
 import type { SkillSummaryDTO } from "@/shared/api/skills-types";
-
-export type ChatSubmissionBranchReason = "default" | "retry" | "edit";
 
 export type ChatSubmissionBlock =
   | { kind: "invalid" }
   | { kind: "concurrent_limit" }
+  | { kind: "continue_requires_chat_model" }
   | { kind: "media_unsupported"; reason: ChatSubmitBlockReason }
   | { kind: "no_model" };
 
@@ -41,7 +40,8 @@ export type ChatSubmissionPlan = {
   htmlVisualPromptEnabled: boolean;
   sanitizedOptions: ConversationOptions;
   submitTask: ChatSubmitTask;
-  branchReason: ChatSubmissionBranchReason;
+  branchReason: MessageBranchReason;
+  continuing: boolean;
   clientRunID: string;
   exchangeKey: string;
   targetConversationScopeKey: string;
@@ -68,7 +68,7 @@ export function planChatSubmission(input: {
   currentAttachments: PendingAttachment[];
   parentMessagePublicID?: string | null;
   sourceMessagePublicID?: string | null;
-  branchReason?: ChatSubmissionBranchReason;
+  branchReason?: MessageBranchReason;
   queuedSubmission?: QueuedChatSubmission;
   // Single-request option overrides merged over the composer options (e.g. "Regenerate with…").
   optionsOverride?: ConversationOptions;
@@ -121,6 +121,17 @@ export function planChatSubmission(input: {
   const selectedModel =
     input.modelOptions.find((item) => item.platformModelName === platformModelName) ?? null;
   const branchReason = input.branchReason ?? "default";
+  const resolvedSourcePublicID = resolvePersistedPublicID(input.sourceMessagePublicID);
+  const assistantOnlyBranch =
+    branchReason === "retry" &&
+    Boolean(resolvedParentPublicID && resolvedSourcePublicID) &&
+    combinedMessages.some((item) => item.publicID === resolvedSourcePublicID && item.role === "assistant");
+  const reusedUserMessage = assistantOnlyBranch
+    ? combinedMessages.find(
+        (item) => item.publicID === resolvedParentPublicID && item.role === "user",
+      ) ?? null
+    : null;
+  const continuing = branchReason === "continue" || reusedUserMessage?.branchReason === "continue";
   const concurrentBranchRun = branchReason === "retry" || branchReason === "edit";
   const targetConversationHasActiveStream = activeStreams.some((active) =>
     queuedSubmission
@@ -158,6 +169,9 @@ export function planChatSubmission(input: {
   const effectiveAttachments = currentAttachments;
   const sanitizedOptions = sanitizeConversationOptions(requestOptions);
   const submitDecision = resolveChatSubmitDecision(selectedModel, effectiveAttachments, sanitizedOptions);
+  if (platformModelName && continuing && (submitDecision.task !== "chat" || submitDecision.blockedReason)) {
+    return { ok: false, block: { kind: "continue_requires_chat_model" } };
+  }
   if (submitDecision.blockedReason) {
     return {
       ok: false,
@@ -170,16 +184,6 @@ export function planChatSubmission(input: {
   const submitTask = submitDecision.task;
 
   const exchangeKey = `local-exchange-${clientRunID}`;
-  const resolvedSourcePublicID = resolvePersistedPublicID(input.sourceMessagePublicID);
-  const assistantOnlyBranch =
-    branchReason === "retry" &&
-    Boolean(resolvedParentPublicID && resolvedSourcePublicID) &&
-    combinedMessages.some((item) => item.publicID === resolvedSourcePublicID && item.role === "assistant");
-  const reusedUserMessage = assistantOnlyBranch
-    ? combinedMessages.find(
-        (item) => item.publicID === resolvedParentPublicID && item.role === "user",
-      ) ?? null
-    : null;
   const pendingParentPublicID = assistantOnlyBranch
     ? reusedUserMessage?.parentPublicID ?? null
     : resolvedParentPublicID;
@@ -211,6 +215,7 @@ export function planChatSubmission(input: {
       sanitizedOptions,
       submitTask,
       branchReason,
+      continuing,
       clientRunID,
       exchangeKey,
       targetConversationScopeKey,

@@ -46,8 +46,9 @@ func (s *Service) BuildExternalRoute(input ExternalRouteInput) (*ResolvedRoute, 
 	if protocol == "" {
 		return nil, ErrRouteNotFound
 	}
+	ref := strings.TrimSpace(input.Ref)
 	route := &ResolvedRoute{
-		PlatformModelName:               strings.TrimSpace(input.Ref),
+		PlatformModelName:               ref,
 		UpstreamName:                    providerName,
 		Protocol:                        protocol,
 		BaseURL:                         strings.TrimSpace(input.BaseURL),
@@ -61,6 +62,9 @@ func (s *Service) BuildExternalRoute(input ExternalRouteInput) (*ResolvedRoute, 
 		ReasoningContentPassback:        reasoningContentPassbackRequired(protocol, vendor, model, providerName),
 		ReasoningPassbackRequestOptions: reasoningPassbackRequestOptions(protocol, vendor, model, providerName),
 		UntrustedEndpoint:               true,
+	}
+	if ref != "" && NormalizeTaskType(input.TaskType) == TaskTypeChat {
+		route.CredentialFingerprint = routeCredentialFingerprint(s.routeCredentialSigningKey(), "external:"+ref, input.APIKey)
 	}
 	protocolKeys := []string{llm.OptionPolicyProtocolKey(protocol)}
 	if protocol == llm.AdapterChat01ChatCompletions {

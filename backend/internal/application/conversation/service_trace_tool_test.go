@@ -1367,8 +1367,11 @@ func TestToolExecutionLedgerNormalizesArguments(t *testing.T) {
 	}
 
 	ledger.store(row.ToolName, row.InputJSON, record)
-	if _, ok := ledger.lookup("BING_SEARCH", `{"count":3,"query":"DEEIX Chat"}`); !ok {
-		t.Fatal("expected ledger lookup to ignore JSON field order and tool name case")
+	if _, ok := ledger.lookup(row.MCPServerID, row.ToolName, `{"count":3,"query":"DEEIX Chat"}`); !ok {
+		t.Fatal("expected ledger lookup to ignore JSON field order")
+	}
+	if _, ok := ledger.lookup(row.MCPServerID, "BING_SEARCH", row.InputJSON); ok {
+		t.Fatal("tool names with different case identify separate upstream tools")
 	}
 }
 

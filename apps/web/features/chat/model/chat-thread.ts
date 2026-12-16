@@ -212,6 +212,7 @@ export function mapServerMessage(
     runID: runID || undefined,
     platformModelName: item.platformModelName?.trim() || undefined,
     serverMessageID: item.id,
+    parentServerMessageID: item.parentMessageID ?? undefined,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
     editedAt: item.editedAt ?? null,
@@ -229,6 +230,7 @@ export function mapServerMessage(
     msg.cacheWriteTokens = item.cacheWriteTokens ?? 0;
   }
   if (item.role === "assistant") {
+    msg.hasResumableWork = item.hasResumableWork || undefined;
     // Only the keys the user changed are sent back; unknown shapes are dropped so
     // a malformed payload never reaches a block.
     const uiState = isUIBlockState(item.uiState) ? item.uiState : undefined;

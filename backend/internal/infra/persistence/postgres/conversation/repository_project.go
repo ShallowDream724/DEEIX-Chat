@@ -6,6 +6,7 @@ import (
 
 	domainconversation "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/conversation"
 	domainknowledgebase "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/knowledgebase"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/chatreplay"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/dberror"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/models"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/repository"
@@ -190,6 +191,12 @@ func (r *Repo) DeleteConversationProjectByPublicID(
 				Where("user_id = ? AND project_id = ?", userID, project.ID).
 				Delete(&models.Conversation{}).Error; err != nil {
 				return dberror.Translate(err)
+			}
+			deletedConversations := tx.Unscoped().Model(&models.Conversation{}).Select("id").
+				Where("user_id = ? AND project_id = ? AND deleted_at IS NOT NULL", userID, project.ID)
+			if err := chatreplay.Clear(tx, tx.Model(&models.Message{}).
+				Where("user_id = ? AND conversation_id IN (?)", userID, deletedConversations)); err != nil {
+				return err
 			}
 			if options.DeleteFiles {
 				fileIDs, err := listConversationFileCleanupCandidates(tx, userID, conversationIDs)

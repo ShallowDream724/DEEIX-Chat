@@ -91,6 +91,7 @@ func historyMessagesFromDomain(messages []model.Message, options historyMessageO
 			Role:              item.Role,
 			Content:           item.Content,
 			ProviderStateJSON: item.ProviderStateJSON,
+			ResumeControl:     item.Role == "user" && item.BranchReason == "continue" && item.ContentType == "continuation" && item.EditedAt == nil,
 		}
 		if options.ReasoningContentPassback && item.Role == "assistant" {
 			message.ReasoningContent = item.ReasoningContent
@@ -120,7 +121,7 @@ func mergeConsecutiveSameRoleMessages(messages []llm.Message) []llm.Message {
 }
 
 func mergeableSameRolePair(left llm.Message, right llm.Message) bool {
-	if left.ProviderStateJSON != "" || right.ProviderStateJSON != "" {
+	if left.ProviderStateJSON != "" || right.ProviderStateJSON != "" || left.ReplaySourceID != 0 || right.ReplaySourceID != 0 || len(left.NativeReplay)+len(right.NativeReplay) != 0 {
 		return false
 	}
 	role := strings.ToLower(strings.TrimSpace(left.Role))
@@ -140,6 +141,7 @@ func mergeableSameRolePair(left llm.Message, right llm.Message) bool {
 
 func mergeSameRoleMessagePair(left llm.Message, right llm.Message) llm.Message {
 	merged := left
+	merged.ResumeControl = false
 	merged.Content = joinMessageTextSegments(left.Content, right.Content)
 	merged.ReasoningContent = joinMessageTextSegments(left.ReasoningContent, right.ReasoningContent)
 	// 双方都是纯文本时保持 Content 承载；任一侧带多模态片段才合并 Parts。

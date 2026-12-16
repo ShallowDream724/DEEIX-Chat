@@ -22,6 +22,7 @@ type AssistantMessageCompletionUpdate struct {
 	Content           string
 	ReasoningContent  string
 	ProviderStateJSON string
+	ReplayAppend      *AssistantReplayAppend
 	InputTokens       int64
 	OutputTokens      int64
 	CacheReadTokens   int64
@@ -176,6 +177,10 @@ type ConversationTraceRepository interface {
 	ListConversationMessageTraceEventsByMessageIDs(ctx context.Context, messageIDs []uint) ([]domainconversation.MessageTraceEventRow, error)
 	CreateConversationToolCall(ctx context.Context, item *domainconversation.ToolCall) error
 	CreateConversationToolCalls(ctx context.Context, items []domainconversation.ToolCall) error
+	// ListContinuationToolCalls 按发生顺序返回指定中断祖先最近的工具调用。
+	ListContinuationToolCalls(ctx context.Context, scope HistoricalMessageScope, messageIDs []uint) ([]domainconversation.ToolCall, error)
+	// FindCompletedContinuationToolCall 按服务、名称和规范化参数查找分支上的已完成调用，超限结果只返回省略标记。
+	FindCompletedContinuationToolCall(ctx context.Context, scope HistoricalMessageScope, messageIDs []uint, serverID uint, toolName, canonicalInput string) (*domainconversation.ToolCall, error)
 	ListConversationRuns(ctx context.Context, userID uint, conversationID uint, offset int, limit int) ([]domainconversation.Run, int64, error)
 	ListConversationRunsByRunIDs(ctx context.Context, userID uint, conversationID uint, runIDs []string) ([]domainconversation.Run, error)
 	ListConversationRunStatusesByRunIDs(ctx context.Context, userID uint, runIDs []string) ([]domainconversation.RunStatus, error)

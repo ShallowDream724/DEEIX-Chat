@@ -4,7 +4,7 @@ import type {
   ImageLoadingAspectRatio,
   MessageAttachment,
 } from "@/features/chat/types/messages";
-import type { ConversationOptions } from "@/shared/api/conversation-types";
+import type { ConversationOptions, MessageBranchReason } from "@/shared/api/conversation-types";
 import type { PublicModelPricingDTO } from "@/shared/api/model-types";
 import type { ModelControl, ModelControlPlacement, ModelNativeToolConfig, ModelReasoningCapability, ReasoningEffortLevel } from "@/entities/model";
 import type { ModelModality } from "@/features/chat/model/model-modalities";
@@ -113,7 +113,7 @@ export type PendingExchange = {
   platformModelName?: string;
   parentPublicID: string | null;
   sourcePublicID: string | null;
-  branchReason: "default" | "retry" | "edit";
+  branchReason: MessageBranchReason;
   reuseUserMessage: boolean;
   userContent: string;
   userAttachments?: PendingAttachment[];
@@ -123,6 +123,7 @@ export type PendingExchange = {
   assistantPending: boolean;
   assistantStreaming: boolean;
   assistantStatus?: string;
+  assistantHasResumableWork?: boolean;
   assistantErrorCode?: string;
   assistantErrorMessage?: string;
   assistantFileProc?: boolean; // Active file_proc stage.

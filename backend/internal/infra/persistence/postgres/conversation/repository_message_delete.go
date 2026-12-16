@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/chatreplay"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/models"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/repository"
 	"gorm.io/gorm"
@@ -58,6 +59,9 @@ func (r *Repo) DeleteMessageAndReparentChildren(ctx context.Context, userID uint
 		}
 		reparented = result.RowsAffected
 
+		if err := chatreplay.Clear(tx, tx.Model(&models.Message{}).Where("id = ?", target.ID)); err != nil {
+			return err
+		}
 		if err := tx.Delete(&target).Error; err != nil {
 			return err
 		}

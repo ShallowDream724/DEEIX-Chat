@@ -8,6 +8,7 @@ import {
   mapServerMessage,
   reconcileBranchSelections,
 } from "@/features/chat/model/chat-thread";
+import { replacePersistedBranchSelections } from "@/features/chat/model/message-submit-branching";
 import type { PendingExchange, PendingExchangeMap } from "@/features/chat/types/chat-runtime";
 import type { ChatAreaMessage, MessageAttachment } from "@/features/chat/types/messages";
 import { useLocalizedErrorMessage } from "@/i18n/use-localized-error";
@@ -99,6 +100,7 @@ function appendPendingExchangeMessages({
       content: pendingExchange.assistantText,
       branchReason: pendingExchange.branchReason,
       status: pendingExchange.assistantPending ? "pending" : pendingExchange.assistantStatus ?? "success",
+      hasResumableWork: pendingExchange.assistantHasResumableWork,
       runID: pendingExchange.runID,
       platformModelName: pendingExchange.platformModelName,
       serverMessageID: pendingExchange.assistantServerMessageID,
@@ -185,6 +187,7 @@ function mergePendingAssistantState(messages: ChatAreaMessage[], pendingExchange
       activityLabel: pendingExchange.assistantActivityLabel ?? item.activityLabel,
       imageAspectRatio: pendingExchange.assistantImageAspectRatio ?? item.imageAspectRatio,
       processTrace: pendingExchange.assistantProcessTrace ?? item.processTrace,
+      hasResumableWork: item.hasResumableWork || pendingExchange.assistantHasResumableWork,
       inlineAlert: nextAlert,
       inputTokens: pendingExchange.assistantInputTokens ?? item.inputTokens,
       outputTokens: pendingExchange.assistantOutputTokens ?? item.outputTokens,
@@ -261,6 +264,13 @@ export function useChatBranchState({
     () => new Set(serverTreeMessages.map((item) => item.publicID).filter(Boolean)),
     [serverTreeMessages],
   );
+  const persistedAssistantsByRun = React.useMemo(() => {
+    const assistants = new Map<string, ChatAreaMessage>();
+    for (const item of serverTreeMessages) {
+      if (item.role === "assistant" && item.runID) assistants.set(item.runID, item);
+    }
+    return assistants;
+  }, [serverTreeMessages]);
 
   const combinedMessages = React.useMemo(
     () =>
@@ -273,10 +283,14 @@ export function useChatBranchState({
       }),
     [conversationID, conversationScopeKey, pendingExchanges, serverMessagePublicIDs, serverTreeMessages],
   );
-  const combinedMessagesRef = React.useRef(combinedMessages);
+  const reconcileSelections = React.useCallback((current: Record<string, string>) => {
+    const persisted = replacePersistedBranchSelections(current, conversationScopeKey, pendingExchanges, persistedAssistantsByRun);
+    return reconcileBranchSelections(combinedMessages, persisted);
+  }, [combinedMessages, conversationScopeKey, pendingExchanges, persistedAssistantsByRun]);
+  const reconcileSelectionsRef = React.useRef(reconcileSelections);
   React.useEffect(() => {
-    combinedMessagesRef.current = combinedMessages;
-  }, [combinedMessages]);
+    reconcileSelectionsRef.current = reconcileSelections;
+  }, [reconcileSelections]);
   const messageStructureKey = React.useMemo(
     () =>
       combinedMessages
@@ -286,12 +300,15 @@ export function useChatBranchState({
   );
 
   React.useEffect(() => {
-    setBranchSelections((prev) => reconcileBranchSelections(combinedMessagesRef.current, prev));
+    setBranchSelections((prev) => reconcileSelectionsRef.current(prev));
   }, [messageStructureKey]);
 
   const visibleMessages = React.useMemo(
-    () => buildVisibleMessages(combinedMessages, branchSelections),
-    [branchSelections, combinedMessages],
+    () => buildVisibleMessages(
+      combinedMessages,
+      replacePersistedBranchSelections(branchSelections, conversationScopeKey, pendingExchanges, persistedAssistantsByRun),
+    ),
+    [branchSelections, combinedMessages, conversationScopeKey, pendingExchanges, persistedAssistantsByRun],
   );
 
   const visibleMessageCount = visibleMessages.length;

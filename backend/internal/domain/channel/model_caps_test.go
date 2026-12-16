@@ -82,7 +82,7 @@ func TestResolveModelCapsWithFallbackOnlyChangesUnknownModels(t *testing.T) {
 
 func TestCompactionThresholdUsesEffectiveBudgetPercentage(t *testing.T) {
 	const fallbackWindow = 256_000
-	wantBudget := fallbackWindow - defaultMaxOutputTokens - autocompactBufferTokens
+	wantBudget := fallbackWindow - defaultMaxOutputTokens
 	wantThreshold := int64(wantBudget * 80 / 100)
 
 	got := CompactionThresholdFromCapabilitiesWithFallback(
@@ -148,9 +148,22 @@ func TestEffectiveContextBudgetFromCapabilitiesUsesConfiguredWindow(t *testing.T
 		"context_window_tokens": "64000",
 		"max_output_tokens": "12000"
 	}`, defaultContextWindow)
-	want := 64_000 - 12_000 - autocompactBufferTokens
+	want := 64_000 - 12_000
 	if got != want {
 		t.Fatalf("expected budget %d, got %d", want, got)
+	}
+}
+
+func TestContextBudgetReservesTheRequestedOutputLimit(t *testing.T) {
+	const capabilities = `{"contextWindow":4096,"maxOutputTokens":1024}`
+	if got := EffectiveContextBudgetWithOutputLimit("custom-model", capabilities, defaultContextWindow, 2048); got != 2048 {
+		t.Fatalf("budget = %d, want 2048", got)
+	}
+	if got := EffectiveContextBudgetWithOutputLimit("custom-model", capabilities, defaultContextWindow, 128); got != 3968 {
+		t.Fatalf("budget = %d, want 3968", got)
+	}
+	if got := CompactionThresholdFromCapabilitiesWithFallback("custom-model", capabilities, defaultContextWindow, 80); got != 2457 {
+		t.Fatalf("compaction threshold = %d, want 2457", got)
 	}
 }
 

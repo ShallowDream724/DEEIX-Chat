@@ -97,6 +97,30 @@ func TestBuildGeminiInteractionRequestBodyRequiresModel(t *testing.T) {
 	}
 }
 
+func TestBuildGeminiInteractionRequestBodyEnforcesEphemeralRequest(t *testing.T) {
+	route := portllm.RouteConfig{UpstreamModel: "gemini-3-flash-preview"}
+	input := portllm.GenerateInput{
+		Ephemeral: true, PreviousResponseID: "remote_id",
+		Messages: []portllm.Message{{Role: "user", Content: "Hello"}},
+		Options:  map[string]any{"store": true, "previous_interaction_id": "override_id"},
+	}
+	payload, err := buildGeminiInteractionRequestBody(route, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload["store"] != false || payload["previous_interaction_id"] != nil {
+		t.Fatalf("ephemeral request tried to store or continue an interaction: %#v", payload)
+	}
+	input.Ephemeral = false
+	payload, err = buildGeminiInteractionRequestBody(route, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload["store"] != true || payload["previous_interaction_id"] != "remote_id" {
+		t.Fatalf("unexpected stateful request: %#v", payload)
+	}
+}
+
 func TestBuildGeminiInteractionRequestBodySupportsUniversalOptionsAndTools(t *testing.T) {
 	payload, err := buildGeminiInteractionRequestBody(portllm.RouteConfig{
 		Endpoint:      portllm.EndpointInteractions,

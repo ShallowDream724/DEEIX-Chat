@@ -73,6 +73,7 @@ func (s *Service) StreamTemporaryChat(
 
 	startedAt := time.Now()
 	route, err := s.routeResolver.ResolveRoute(ctx, channel.ResolveRouteInput{
+		ChatRouting:       true,
 		PlatformModelName: strings.TrimSpace(input.Model),
 		TaskType:          channel.TaskTypeChat,
 		Scope:             channel.RouteScopeUser,
@@ -204,7 +205,7 @@ func (s *Service) StreamTemporaryChat(
 	generateInput = enforceRouteGeneratePolicy(route.Protocol, generateInput)
 	applyOpenAIResponsesInstructions(route, routeConfig.Endpoint, &generateInput)
 	estimatedInputTokens := meter.estimate(generateInput)
-	budget := resolveContextBudgetPolicy(cfg, route.UpstreamModel, route.ModelCapabilitiesJSON)
+	budget := resolveContextBudgetPolicy(cfg, route.UpstreamModel, route.ModelCapabilitiesJSON, generateInput.Options)
 	if err := budget.evaluate(generateInput, estimatedInputTokens).err(); err != nil {
 		traceRecorder.fail(err)
 		return nil, wrapUpstreamRequestError(err)

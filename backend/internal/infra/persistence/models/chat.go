@@ -158,6 +158,17 @@ func (Message) TableName() string {
 	return "chat_messages"
 }
 
+// AssistantReplayStep holds one authenticated, encrypted provider turn fragment.
+type AssistantReplayStep struct {
+	MessageID  uint   `gorm:"primaryKey;autoIncrement:false"`
+	StepIndex  int    `gorm:"primaryKey;autoIncrement:false"`
+	Ciphertext string `gorm:"type:text;not null"`
+}
+
+func (AssistantReplayStep) TableName() string {
+	return "chat_assistant_replay_steps"
+}
+
 // ConversationMessageFeedback 存储用户对消息的点赞/点踩反馈。
 type ConversationMessageFeedback struct {
 	BaseModel

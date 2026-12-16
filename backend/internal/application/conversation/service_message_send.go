@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/channel"
@@ -98,6 +99,19 @@ func routeConfigFromResolved(route *channel.ResolvedRoute, endpoint string, attr
 		InputLimits:         &limits,
 		ContextWindowTokens: resolvedRouteContextWindow(route),
 	}
+}
+
+func canSwitchCredential(route *channel.ResolvedRoute, err error) bool {
+	return route != nil && route.UpstreamID != 0 && !route.UntrustedEndpoint &&
+		route.CredentialFingerprint != "" && channel.ShouldFailoverCredential(err)
+}
+
+func (r *messageGenerationRunner) canSwitchRoute(attemptCount int, route *channel.ResolvedRoute, err error) bool {
+	if canSwitchCredential(route, err) {
+		return attemptCount < maxRequestRouteAttempts && r.llmRequestCount < r.maxLLMCalls &&
+			r.visibleDeltaCount == 0 && !r.attemptHadSideEffect && r.lastAttemptObservation != nil && !r.lastAttemptObservation.emitted
+	}
+	return canFailoverMessageRoute(attemptCount, r.llmRequestCount, r.maxLLMCalls, r.visibleDeltaCount, r.attemptHadSideEffect, err)
 }
 
 func canFailoverMessageRoute(attemptCount int, llmRequestCount int, maxLLMCalls int, visibleDeltaCount int, attemptHadSideEffect bool, cause error) bool {
@@ -285,6 +299,7 @@ func (s *Service) sendMessageInternal(
 				}
 			}
 			estimatedOutputTokens, estimatedReasoningTokens := runner.usage.interruptedOutputTokens()
+			toolCallRows = append(toolCallRows, runner.interruptedNativeToolRows...)
 			if retained := s.persistInterruptedMessageGeneration(ctx, persistInterruptedMessageGenerationInput{
 				SendInput:                input,
 				UserMessage:              userMessage,
@@ -404,12 +419,16 @@ func (s *Service) sendMessageInternal(
 	}
 
 	routeResolveInput := channel.ResolveRouteInput{
+		ChatRouting:       true,
 		PlatformModelName: conversation.Model,
 		TaskType:          channel.TaskTypeChat,
 		Scope:             channel.RouteScopeUser,
 		UserID:            input.UserID,
 		ConversationID:    input.ConversationID,
 		RequestID:         strings.TrimSpace(input.RequestID),
+	}
+	if m := branchState.stoppedParent; m != nil {
+		routeResolveInput.PreferredBinding = readNativeBinding(s.cfg.Snapshot(), *m)
 	}
 	latencyTiming.enter(sendPreparationRoute, time.Now())
 	excluded, err := s.cameraRouteCandidates(ctx, s.cfg.Snapshot(), routeResolveInput, input)
@@ -496,12 +515,16 @@ func (s *Service) sendMessageInternal(
 
 	// 构建完整活跃分支路径。完整消息仅在模型路由与滚动快照已解析后按需加载，
 	// 避免默认分支定位和 Prompt 规划分别水合同一批附件与引用。
-	contextMessages := buildModelContextMessages(branchState, userMessage, normalizedBranchReason)
+	contextMessages := buildModelContextMessages(branchState, userMessage)
 
 	promptScope := buildPromptScope(contextMessages, prefetch.snapshot, compactPolicy)
 	promptMessages := promptScope.activeMessages()
 	ragQuery := buildRAGQuery(promptMessages, input.Content, cfg.RAGQueryHistoryTurns)
 	historicalScope := promptScope.historicalMessageScope(input.ConversationID, input.UserID, userMessage.ID)
+	continuation, err := s.loadContinuation(ctx, contextMessages)
+	if err != nil {
+		return nil, err
+	}
 
 	// 语义召回必须先限定到当前活跃分支，再由向量存储执行 Top-K，避免 sibling 分支占用名额。
 	// 召回仍与附件和 RAG 处理并行，200ms 超时后按原行为优雅跳过。
@@ -697,6 +720,12 @@ func (s *Service) sendMessageInternal(
 	}
 	recordSkillPromptTrace(traceRecorder, skillPrompts)
 	routePromptInput := messageRoutePromptInput{
+		replayScope: replaySourceScope(knowledgeBaseFiles, buildPromptContextStateSignature(prefetch.userMemories), userCtx),
+		loadReplay: sync.OnceValue(func() map[uint]*nativeCheckpoint {
+			return s.loadNativeCheckpoints(ctx, cfg, promptMessages)
+		}),
+		Continuation:            continuation,
+		HistoryRuns:             s.historyRunOrigins(ctx, input.UserID, input.ConversationID, promptMessages),
 		UIComponentIDs:          input.UIComponentIDs,
 		UserContent:             input.Content,
 		ProjectSystemPrompt:     cameraTeachingPrompt(conversation),
@@ -749,6 +778,7 @@ func (s *Service) sendMessageInternal(
 		promptCacheSessionKey = strings.TrimSpace(conversation.PublicID)
 	}
 	gen := routeGenerationContext{
+		parentPublicID:         branchState.ParentPublicID,
 		requestDateContext:     s.requestDateContext(ctx, input.UserID, startedAt),
 		input:                  input,
 		conversation:           conversation,
@@ -780,7 +810,8 @@ func (s *Service) sendMessageInternal(
 	}
 	// 先沿用现有压缩预检，生成摘要后重建并重新检查完整请求。
 	preflightCompactInput := appcompact.MaybeCompactConversationInput{
-		ConversationID: input.ConversationID, UserID: input.UserID, RunID: runID,
+		InputTokenBudget: plan.contextBudget.limit,
+		ConversationID:   input.ConversationID, UserID: input.UserID, RunID: runID,
 		Messages: contextMessages, ExistingSnapshot: prefetch.snapshot,
 		PromptTokenEstimate: plan.estimatedPromptTokens,
 		ContextModelName:    route.UpstreamModel, CapabilitiesJSON: route.ModelCapabilitiesJSON,
@@ -821,6 +852,7 @@ func (s *Service) sendMessageInternal(
 				ToTurn: preflightSnapshot.ToTurn, Strategy: preflightSnapshot.Strategy,
 			}
 			routePromptInput.DynamicContext.UIStates = resolveBranchUIStates(cfg, routePromptInput.DomainMessages, input.UIStates)
+			routePromptInput.replayScope = replaySourceScope(knowledgeBaseFiles, buildPromptContextStateSignature(prefetch.userMemories), routePromptInput.DynamicContext)
 			promptPlan, reasoningContentPassback, err = s.planRoutePrompt(ctx, input.UserID, routePromptInput, route)
 			if err != nil {
 				retErr = err
@@ -873,15 +905,21 @@ func (s *Service) sendMessageInternal(
 		retErr = ErrMessageGenerationCanceled
 		return nil, retErr
 	}
-	attemptedRouteIDs := []uint{route.RouteID}
+	attemptCount := 1
 	routeFailureRecorded := false
-	for canFailoverMessageRoute(len(attemptedRouteIDs), runner.llmRequestCount, runner.maxLLMCalls, runner.visibleDeltaCount, runner.attemptHadSideEffect, err) {
+	for runner.canSwitchRoute(attemptCount, route, err) {
 		failedRoute := route
 		failedErr := err
 		s.routeResolver.MarkRouteFailure(ctx, failedRoute, failedErr)
 		routeFailureRecorded = true
 
-		routeResolveInput.ExcludedRouteIDs = append(append([]uint(nil), excluded...), attemptedRouteIDs...)
+		if canSwitchCredential(route, failedErr) {
+			binding := failedRoute.Binding()
+			routeResolveInput.PreferredBinding = &binding
+			routeResolveInput.ExcludedCredentials = append(routeResolveInput.ExcludedCredentials, binding.Credential())
+		} else {
+			routeResolveInput.ExcludedRouteIDs = append(routeResolveInput.ExcludedRouteIDs, failedRoute.RouteID)
+		}
 		nextRoute, resolveErr := s.routeResolver.ResolveRoute(ctx, routeResolveInput)
 		if resolveErr != nil {
 			if s.logger != nil {
@@ -927,7 +965,7 @@ func (s *Service) sendMessageInternal(
 			retErr = err
 			return nil, err
 		}
-		attemptedRouteIDs = append(attemptedRouteIDs, route.RouteID)
+		attemptCount++
 		routeFailureRecorded = false
 		nextPromptPlan, nextReasoningContentPassback, buildErr := s.planRoutePrompt(ctx, input.UserID, routePromptInput, route)
 		if buildErr != nil {
@@ -958,7 +996,7 @@ func (s *Service) sendMessageInternal(
 		runner.route = route
 		sendSpan.SetAttributes(
 			attribute.Bool("conversation.route_failover", true),
-			attribute.Int("conversation.route_attempt", len(attemptedRouteIDs)),
+			attribute.Int("conversation.route_attempt", attemptCount),
 		)
 		if s.logger != nil {
 			s.logger.Warn("upstream_route_failover",
@@ -966,7 +1004,7 @@ func (s *Service) sendMessageInternal(
 				zap.Uint("conversation_id", input.ConversationID),
 				zap.Uint("failed_route_id", failedRoute.RouteID),
 				zap.Uint("next_route_id", route.RouteID),
-				zap.Int("attempt", len(attemptedRouteIDs)),
+				zap.Int("attempt", attemptCount),
 				zap.Error(failedErr),
 			)
 		}
@@ -997,6 +1035,10 @@ func (s *Service) sendMessageInternal(
 	generateInput := plan.generateInput
 	llmMessages := plan.llmMessages
 	fullLLMMessages := plan.fullLLMMessages
+	checkpoint := checkpointForRequest(plan)
+	if checkpoint != nil {
+		checkpoint.Dynamic = replayDynamicContext(fullLLMMessages, routePromptInput.replayScope)
+	}
 	filteredOptions := plan.filteredOptions
 	reasoningContentPassback = plan.reasoningContentPassback
 
@@ -1012,7 +1054,7 @@ func (s *Service) sendMessageInternal(
 	}
 	remainingToolCalls := max(s.resolveMaxToolCallsPerRun()-len(imageProcessing.Rows), 0)
 	llmCallCount := runner.llmRequestCount
-	toolLedger := newToolExecutionLedger()
+	toolLedger := continuation.toolLedger()
 	// 工具回灌的每次上游调用都独立计费：按本条消息已产生的用量加本次调用的预估成本校验预留，
 	// 余额不足时在发起调用前终止，已产生的用量走中断结算。
 	ensureFollowUpBudget := func(nextInput llm.GenerateInput) error {
@@ -1029,6 +1071,47 @@ func (s *Service) sendMessageInternal(
 		))
 	}
 
+	// This recovery retries only a rejected follow-up request. It does not
+	// re-enter the tool executor or resubmit a tool that already finished.
+	generateFollowUp := func(next llm.GenerateInput) (*llm.GenerateOutput, error) {
+		output, callErr := runner.generate(ctx, next, llmMessages)
+		if callErr == nil || ctx.Err() != nil || llm.RequestWasAccepted(callErr) || runner.llmRequestCount >= runner.maxLLMCalls {
+			return output, callErr
+		}
+		if next.PreviousResponseID != "" && runner.lastAttemptObservation.canRetry(callErr, shouldRetryWithoutPreviousResponseID) {
+			next.PreviousResponseID = ""
+			next.Messages = llmMessages
+			applyOpenAIResponsesInstructions(route, routeConfig.Endpoint, &next)
+			return runner.generate(ctx, next, llmMessages)
+		}
+		if next.PreviousResponseID != "" || !hasNativeItems(next.Messages) || !runner.canRecoverReplay(callErr) || ctx.Err() != nil {
+			return output, callErr
+		}
+		plain := plan.fullLLMMessages
+		if plan.portable != nil {
+			plain = s.prepareRouteGeneration(ctx, *plan.portable).fullLLMMessages
+		}
+		evidence := messageContinuation{calls: toolCallRows}.evidence(route, cfg)
+		if len(evidence) == 0 {
+			return output, callErr
+		}
+		plain = injectUserContext(ctx, cloneLLMMessages(plain), userContextInput{Continuation: evidence}, cfg, s.storeProvider)
+		if next.DisableTools {
+			plain = buildFinalToolSynthesisMessages(plain, "Answer from the completed work already available. Do not run further tools.")
+		}
+		next.Messages = plain
+		applyOpenAIResponsesInstructions(route, routeConfig.Endpoint, &next)
+		// Keep the immutable checkpoint available for a later explicit
+		// continuation if this new request itself gets interrupted.
+		checkpoint = nil
+		llmMessages = plain
+		if budgetErr := ensureFollowUpBudget(next); budgetErr != nil {
+			return nil, budgetErr
+		}
+		runner.reportReplayRecovery(ctx)
+		return runner.generate(ctx, next, llmMessages)
+	}
+
 	for promptPolicyForRoute(route).LocalTools && len(upstreamOutput.ToolCalls) > 0 && llmCallCount < runner.maxLLMCalls && remainingToolCalls > 0 {
 		pendingToolCalls := upstreamOutput.ToolCalls
 		if len(pendingToolCalls) > remainingToolCalls {
@@ -1039,11 +1122,14 @@ func (s *Service) sendMessageInternal(
 			reasoningContent = outputReasoningContent(upstreamOutput)
 		}
 		assistantToolMessage := llm.Message{
-			ProviderStateJSON: upstreamOutput.ProviderStateJSON,
-			Role:              "assistant",
-			Content:           assistantText,
-			ReasoningContent:  reasoningContent,
-			ToolCalls:         pendingToolCalls,
+			NativeReplay:          upstreamOutput.NativeReplay,
+			NativeReasoningTokens: upstreamOutput.Usage.ReasoningTokens,
+			ProviderStateJSON:     upstreamOutput.ProviderStateJSON,
+			NativeContentTokens:   upstreamOutput.NativeContentTokens,
+			Role:                  "assistant",
+			Content:               assistantText,
+			ReasoningContent:      reasoningContent,
+			ToolCalls:             pendingToolCalls,
 		}
 		toolResultTokenBudget := resolveToolResultTokenBudget(
 			generateInput,
@@ -1064,6 +1150,7 @@ func (s *Service) sendMessageInternal(
 			),
 		)
 		toolResult := s.executeAssistantToolCalls(toolCtx, executeAssistantToolCallsInput{
+			Continuing:        len(continuation.targets) > 0,
 			UserID:            input.UserID,
 			ConversationID:    input.ConversationID,
 			MessageID:         assistantMessage.ID,
@@ -1092,20 +1179,18 @@ func (s *Service) sendMessageInternal(
 		totalMCPToolUsage = mergeMCPToolUsage(totalMCPToolUsage, toolResult.MCPToolUsage)
 		remainingToolCalls -= len(toolResult.Rows)
 		if toolResult.FatalErr != nil {
+			if generationCanceled(ctx, toolResult.FatalErr) {
+				retErr = ErrMessageGenerationCanceled
+				return nil, retErr
+			}
 			retErr = wrapUpstreamRequestError(toolResult.FatalErr)
 			return nil, retErr
 		}
 		if len(toolResult.ToolResults) == 0 {
 			break
 		}
-		assistantToolMessage.ToolCalls = toolResult.ExecutedToolCalls
-		llmMessages = append(llmMessages,
-			assistantToolMessage,
-			llm.Message{
-				Role:        "tool",
-				ToolResults: toolResult.ToolResults,
-			},
-		)
+		assistantToolMessage, resultMessage := toolFollowUpMessages(assistantToolMessage, upstreamOutput.ToolCalls, toolResult)
+		llmMessages = append(llmMessages, assistantToolMessage, resultMessage)
 		var toolResultsRebalanced bool
 		llmMessages, toolResultsRebalanced = rebalanceToolFollowUpResults(
 			generateInput,
@@ -1118,6 +1203,11 @@ func (s *Service) sendMessageInternal(
 		if toolResultsRebalanced {
 			sendSpan.SetAttributes(attribute.Bool("conversation.tool.results_rebalanced", true))
 		}
+		if toolResultsRebalanced || !checkpoint.appendTools(upstreamOutput, assistantToolMessage, llmMessages[len(llmMessages)-1]) {
+			// A changed result invalidates the prefix for all following steps.
+			checkpoint = nil
+		}
+		s.saveNativeStep(ctx, assistantMessage, cfg, checkpoint)
 
 		followUpInput := generateInput
 		if llmCallCount+1 >= runner.maxLLMCalls {
@@ -1126,7 +1216,8 @@ func (s *Service) sendMessageInternal(
 			followUpInput.DisableTools = true
 			followUpInput.PreviousResponseID = ""
 			applyOpenAIResponsesInstructions(route, routeConfig.Endpoint, &followUpInput)
-		} else if !toolResultsRebalanced && routeConfig.Endpoint == llm.EndpointResponses && supportsPreviousResponseIDRoute(route) && strings.TrimSpace(upstreamOutput.ResponseID) != "" {
+		} else if !toolResultsRebalanced && routeConfig.Endpoint == llm.EndpointResponses && supportsPreviousResponseIDRoute(route) &&
+			strings.TrimSpace(upstreamOutput.ResponseID) != "" && hasAllToolCallResults(upstreamOutput.ToolCalls, toolResult.ToolResults) {
 			followUpInput.PreviousResponseID = strings.TrimSpace(upstreamOutput.ResponseID)
 			followUpInput.Messages = []llm.Message{{Role: "tool", ToolResults: toolResult.ToolResults}}
 		} else {
@@ -1139,7 +1230,7 @@ func (s *Service) sendMessageInternal(
 			retErr = budgetErr
 			return nil, retErr
 		}
-		nextOutput, nextErr := runner.generate(ctx, followUpInput, llmMessages)
+		nextOutput, nextErr := generateFollowUp(followUpInput)
 		if generationCanceled(ctx, nextErr) {
 			retErr = ErrMessageGenerationCanceled
 			return nil, retErr
@@ -1173,7 +1264,7 @@ func (s *Service) sendMessageInternal(
 			retErr = budgetErr
 			return nil, retErr
 		}
-		nextOutput, nextErr := runner.generate(ctx, finalInput, llmMessages)
+		nextOutput, nextErr := generateFollowUp(finalInput)
 		if generationCanceled(ctx, nextErr) {
 			retErr = ErrMessageGenerationCanceled
 			return nil, retErr
@@ -1220,7 +1311,19 @@ func (s *Service) sendMessageInternal(
 	if reasoningContentPassback {
 		assistantReasoningContent = outputReasoningContent(upstreamOutput)
 	}
+	providerState, replayAppend := checkpoint.finish(cfg, *assistantMessage, upstreamOutput, assistantText)
+	nextPrefix := buildNextStatefulPrefixMessages(fullLLMMessages, assistantText, assistantReasoningContent)
+	if providerState != "" && len(nextPrefix) > 0 {
+		// The fingerprint must describe the next local projection, including
+		// opaque items. A disabled or unreadable checkpoint cannot reuse an ID.
+		last := &nextPrefix[len(nextPrefix)-1]
+		last.NativeReplay = upstreamOutput.NativeReplay
+		last.ProviderStateJSON = upstreamOutput.ProviderStateJSON
+		last.ReasoningContent = ""
+	}
 	statefulPromptFingerprint := buildPromptStateFingerprint(promptStateFingerprintInput{
+		AssistantPublicID: assistantMessage.PublicID,
+		RouteIdentity:     plan.contextMeter.identity,
 		Protocol:          route.Protocol,
 		Endpoint:          routeConfig.Endpoint,
 		UpstreamID:        route.UpstreamID,
@@ -1228,12 +1331,12 @@ func (s *Service) sendMessageInternal(
 		PlatformModelName: conversation.Model,
 		ContextConfig:     gen.statefulContextConfig,
 		ContextState:      gen.statefulContextState,
-		Messages:          buildNextStatefulPrefixMessages(fullLLMMessages, assistantText, assistantReasoningContent),
+		Messages:          nextPrefix,
 		Tools:             toolRuntime.definitions,
 		Options:           filteredOptions,
 	})
 	responseIDForPersistence := upstreamOutput.ResponseID
-	if !canRetainStatefulToolContext(llmMessages) {
+	if runner.replayRetried || len(continuation.calls) > 0 || !canRetainStatefulToolContext(llmMessages) {
 		responseIDForPersistence = ""
 		statefulPromptFingerprint = ""
 		// Skipping persistence of the new ID does not clear the old one.
@@ -1294,7 +1397,8 @@ func (s *Service) sendMessageInternal(
 		AssistantMessage:           assistantMessage,
 		AssistantText:              assistantText,
 		AssistantReasoningContent:  assistantReasoningContent,
-		AssistantProviderStateJSON: upstreamOutput.ProviderStateJSON,
+		AssistantProviderStateJSON: providerState,
+		ReplayAppend:               replayAppend,
 		GeneratedImages:            upstreamOutput.GeneratedImages,
 		GeneratedFiles:             generatedFiles,
 		ArtifactRoute:              routeConfig,
@@ -1326,6 +1430,7 @@ func (s *Service) sendMessageInternal(
 	compactCfg := s.cfg.Snapshot()
 	compactPolicy = s.resolveContextCompactionPolicy(ctx, compactCfg, input.UserID)
 	compactInput := appcompact.MaybeCompactConversationInput{
+		InputTokenBudget:    plan.contextBudget.limit,
 		ConversationID:      input.ConversationID,
 		UserID:              input.UserID,
 		RunID:               runID,
@@ -1423,6 +1528,28 @@ func (s *Service) sendMessageInternal(
 	}
 	traceRecorder.publishToolPreambles(&result.AssistantMessage)
 	return result, nil
+}
+
+func hasAllToolCallResults(calls []llm.ToolCall, results []llm.ToolResult) bool {
+	if len(calls) == 0 || len(calls) != len(results) {
+		return false
+	}
+	pending := make(map[string]struct{}, len(calls))
+	for _, call := range calls {
+		id := strings.TrimSpace(call.ToolCallID)
+		if id == "" {
+			return false
+		}
+		pending[id] = struct{}{}
+	}
+	for _, result := range results {
+		id := strings.TrimSpace(result.ToolCallID)
+		if _, ok := pending[id]; !ok {
+			return false
+		}
+		delete(pending, id)
+	}
+	return len(pending) == 0
 }
 
 func messageKnowledgeSourcesFromRAGChunks(chunks []model.RAGChunk) []model.MessageKnowledgeSource {

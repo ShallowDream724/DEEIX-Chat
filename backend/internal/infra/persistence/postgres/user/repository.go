@@ -866,6 +866,12 @@ func (r *Repo) DeleteAccountHard(ctx context.Context, userID uint) error {
 		}
 
 		conversationSubQuery := tx.Unscoped().Model(&models.Conversation{}).Select("id").Where("user_id = ?", userID)
+		// Serialize account removal with in-flight provider replay writes.
+		var lockedConversationIDs []uint
+		if err := conversationSubQuery.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Order("id").Pluck("id", &lockedConversationIDs).Error; err != nil {
+			return err
+		}
 		projectSubQuery := tx.Unscoped().Model(&models.ConversationProject{}).Select("id").Where("user_id = ?", userID)
 		userSkillSubQuery := tx.Model(&models.Skill{}).Select("id").Where("scope = ? AND owner_user_id = ?", domainskill.ScopeUser, userID)
 		userKnowledgeBaseSubQuery := tx.Model(&models.KnowledgeBase{}).Select("id").Where("scope = ? AND owner_user_id = ?", domainknowledgebase.ScopeUser, userID)
@@ -970,6 +976,13 @@ func (r *Repo) DeleteAccountHard(ctx context.Context, userID uint) error {
 				label: "chat_feedback",
 				run: func(db *gorm.DB) error {
 					return db.Unscoped().Where("user_id = ?", userID).Delete(&models.ConversationMessageFeedback{}).Error
+				},
+			},
+			{
+				label: "chat_assistant_replay_steps",
+				run: func(db *gorm.DB) error {
+					messages := db.Unscoped().Model(&models.Message{}).Select("id").Where("user_id = ?", userID)
+					return db.Where("message_id IN (?)", messages).Delete(&models.AssistantReplayStep{}).Error
 				},
 			},
 			{

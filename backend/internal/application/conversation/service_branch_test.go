@@ -410,7 +410,7 @@ func TestCanceledAssistantDoesNotTruncatePriorDefaultContext(t *testing.T) {
 		Status:          "pending",
 		Content:         "continue with the original context",
 	}
-	path := buildModelContextMessages(branch, currentUser, "default")
+	path := buildModelContextMessages(branch, currentUser)
 
 	if len(path) != 4 {
 		t.Fatalf("expected prior successful history and current user after filtering canceled assistant, got %#v", path)

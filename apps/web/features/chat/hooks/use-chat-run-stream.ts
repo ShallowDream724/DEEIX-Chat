@@ -36,6 +36,7 @@ import type {
   MediaImageRequest,
   MediaVideoExtensionRequest,
   MediaVideoRequest,
+  MessageBranchReason,
   MessageUIStateInput,
   SendMessageRequest,
   SendMessageResult,
@@ -114,7 +115,7 @@ export function useChatRunStream({
       htmlVisualPromptEnabled: boolean;
       parentMessagePublicID: string | null;
       sourceMessagePublicID: string | null;
-      branchReason: "default" | "retry" | "edit";
+      branchReason: MessageBranchReason;
       assistantOnlyBranch: boolean;
       signal: AbortSignal;
       shouldNotify: () => boolean;
@@ -276,16 +277,17 @@ export function useChatRunStream({
         fileIDs: effectiveAttachments.length > 0 ? effectiveAttachments.map((item) => item.fileID) : undefined,
         parentMessagePublicID: parentMessagePublicID || undefined,
         sourceMessagePublicID: sourceMessagePublicID || undefined,
-        branchReason,
+        branchReason: branchReason === "continue" ? undefined : branchReason,
       };
       let completed: SendMessageResult;
       try {
       if (submitTask === "chat") {
         const chatPayload: SendMessageRequest = {
           ...commonStreamPayload,
+          branchReason,
           cameraMode: cameraBinding?.id,
           cameraQuote: cameraBinding?.quote,
-          contentType: effectiveAttachments.length > 0 ? "mixed" : "text",
+          contentType: branchReason === "continue" ? "continuation" : effectiveAttachments.length > 0 ? "mixed" : "text",
           content,
           controls,
           selectedToolIDs: selectedToolIDs.length > 0 ? selectedToolIDs : undefined,

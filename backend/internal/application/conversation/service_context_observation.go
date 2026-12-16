@@ -3,6 +3,7 @@ package conversation
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"strings"
@@ -15,16 +16,19 @@ import (
 	"go.uber.org/zap"
 )
 
-const contextObservationVersion = 1
+const contextObservationVersion = 2
 
 // contextInputObservation is an observation of an entire upstream request, never
 // a token count attributed to an individual attachment. Only hashes and counts
 // are persisted; media bytes, credentials and prompt text are not retained here.
 type contextInputObservation struct {
-	Version         int    `json:"version"`
-	StableSignature string `json:"stable_signature"`
-	EstimatedTokens int64  `json:"estimated_tokens"`
-	InputTokens     int64  `json:"input_tokens"`
+	Version            int    `json:"version"`
+	StableSignature    string `json:"stable_signature"`
+	EstimatedTokens    int64  `json:"estimated_tokens"`
+	InputTokens        int64  `json:"input_tokens"`
+	ProviderStateCount int    `json:"provider_state_count,omitempty"`
+	ProviderStateHash  string `json:"provider_state_hash,omitempty"`
+	providerPrefixes   [][sha256.Size]byte
 }
 
 func contextObservationHash(value any) string {
@@ -41,15 +45,16 @@ func contextObservationRouteIdentity(route *channel.ResolvedRoute, configSignatu
 		return ""
 	}
 	return contextObservationHash(struct {
-		RouteID, UpstreamID                            uint
-		Protocol, BaseURL, Model, Capabilities, Config string
-	}{route.RouteID, route.UpstreamID, route.Protocol, route.BaseURL, route.UpstreamModel, route.ModelCapabilitiesJSON, configSignature})
+		RouteID, UpstreamID                                                 uint
+		Protocol, BaseURL, Model, Capabilities, Config, Credential, Headers string
+	}{route.RouteID, route.UpstreamID, route.Protocol, route.BaseURL, route.UpstreamModel, route.ModelCapabilitiesJSON, configSignature, route.CredentialFingerprint, route.HeadersJSON})
 }
 
 // describeContextInput allows text additions/removals to be estimated against
 // the measured request. Its stable signature requires the same system context,
 // actual route/model, options, tools, and identical media occurrences/bytes.
-// Moving a native part to the newest user message does not change its identity.
+// Provider state can grow when a completed native step is added. Existing
+// steps must still be present, unchanged and in order.
 func describeContextInput(identity string, input llm.GenerateInput, fullMessages []llm.Message) contextInputObservation {
 	input = fullContextObservationInput(input, fullMessages)
 	type mediaPart struct {
@@ -63,13 +68,22 @@ func describeContextInput(identity string, input llm.GenerateInput, fullMessages
 	}
 	media := make([]mediaPart, 0)
 	var system []string
-	var providerStates []string
+	var providerPrefixes [][sha256.Size]byte
+	providerDigest := sha256.New()
 	if strings.TrimSpace(input.Instructions) != "" {
 		system = append(system, strings.TrimSpace(input.Instructions))
 	}
 	for _, message := range input.Messages {
-		if message.ProviderStateJSON != "" {
-			providerStates = append(providerStates, contextObservationHash(message.ProviderStateJSON))
+		if len(message.NativeReplay) > 0 || message.ProviderStateJSON != "" {
+			lengths := [16]byte{}
+			binary.BigEndian.PutUint64(lengths[:8], uint64(len(message.NativeReplay)))
+			binary.BigEndian.PutUint64(lengths[8:], uint64(len(message.ProviderStateJSON)))
+			providerDigest.Write(lengths[:])
+			providerDigest.Write(message.NativeReplay)
+			providerDigest.Write([]byte(message.ProviderStateJSON))
+			var prefix [sha256.Size]byte
+			providerDigest.Sum(prefix[:0])
+			providerPrefixes = append(providerPrefixes, prefix)
 		}
 		if message.Role == "system" || message.Role == "developer" {
 			if text := strings.TrimSpace(systemInstructionText(message)); text != "" {
@@ -93,7 +107,7 @@ func describeContextInput(identity string, input llm.GenerateInput, fullMessages
 			}
 		}
 	}
-	return contextInputObservation{
+	observation := contextInputObservation{
 		Version: contextObservationVersion,
 		StableSignature: contextObservationHash(struct {
 			Identity, Instructions string
@@ -101,10 +115,16 @@ func describeContextInput(identity string, input llm.GenerateInput, fullMessages
 			Options                map[string]any
 			Tools                  []llm.ToolDefinition
 			DisableTools           bool
-			ProviderStates         []string `json:",omitempty"`
-		}{identity, strings.Join(system, "\n\n"), media, input.Options, input.Tools, input.DisableTools, providerStates}),
-		EstimatedTokens: estimateGenerateInputTokens(input),
+			NativeTools            map[string]string `json:",omitempty"`
+		}{identity, strings.Join(system, "\n\n"), media, input.Options, input.Tools, input.DisableTools, input.NativeToolKeys}),
+		EstimatedTokens:    estimateGenerateInputTokens(input),
+		ProviderStateCount: len(providerPrefixes),
+		providerPrefixes:   providerPrefixes,
 	}
+	if len(providerPrefixes) > 0 {
+		observation.ProviderStateHash = hex.EncodeToString(providerPrefixes[len(providerPrefixes)-1][:])
+	}
+	return observation
 }
 
 func fullContextObservationInput(input llm.GenerateInput, fullMessages []llm.Message) llm.GenerateInput {
@@ -119,10 +139,22 @@ func fullContextObservationInput(input llm.GenerateInput, fullMessages []llm.Mes
 }
 
 func (o contextInputObservation) estimate(current contextInputObservation) (int64, bool) {
-	if o.Version != contextObservationVersion || o.InputTokens <= 0 || o.StableSignature == "" || o.StableSignature != current.StableSignature {
+	// Version 1 included native state in StableSignature. It can still match
+	// a version 2 signature when the measured request had no native state.
+	if (o.Version != 1 && o.Version != contextObservationVersion) ||
+		o.InputTokens <= 0 || o.StableSignature == "" || o.StableSignature != current.StableSignature {
 		return current.EstimatedTokens, false
 	}
-	return max(o.InputTokens+current.EstimatedTokens-o.EstimatedTokens, 0), true
+	if o.ProviderStateCount < 0 || o.ProviderStateCount > len(current.providerPrefixes) {
+		return current.EstimatedTokens, false
+	}
+	if o.ProviderStateCount > 0 && hex.EncodeToString(current.providerPrefixes[o.ProviderStateCount-1][:]) != o.ProviderStateHash {
+		return current.EstimatedTokens, false
+	}
+	if tokens := o.InputTokens + current.EstimatedTokens - o.EstimatedTokens; tokens > 0 {
+		return tokens, true
+	}
+	return current.EstimatedTokens, false
 }
 
 // contextInputMeter shares the same calibration across persisted and temporary
@@ -154,6 +186,7 @@ func (m *contextInputMeter) estimateDescribed(current contextInputObservation) i
 func (m *contextInputMeter) record(current contextInputObservation, usage llm.Usage) {
 	if usage.HasObservedInput() {
 		current.InputTokens = usage.InputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
+		current.providerPrefixes = nil
 		m.observed = append(m.observed, current)
 	}
 }

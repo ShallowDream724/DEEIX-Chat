@@ -161,7 +161,7 @@ export function useChatQueueDispatch({
       const hasUnresolvedDefaultExchange = Object.values(allPendingExchanges).some(
         (exchange) =>
           branchScopesEqual(exchange, item) &&
-          exchange.branchReason === "default" &&
+          (exchange.branchReason === "default" || exchange.branchReason === "continue") &&
           !exchange.assistantPublicID,
       );
       if (

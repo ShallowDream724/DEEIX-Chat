@@ -16,6 +16,8 @@ import (
 )
 
 type promptStateFingerprintInput struct {
+	AssistantPublicID string
+	RouteIdentity     string
 	Protocol          string
 	Endpoint          string
 	UpstreamID        uint
@@ -31,6 +33,10 @@ type promptStateFingerprintInput struct {
 // buildPromptStateFingerprint 计算本地认为的上游会话状态指纹。
 func buildPromptStateFingerprint(input promptStateFingerprintInput) string {
 	hasher := sha256.New()
+	// Two sibling replies can display identical text but own distinct provider
+	// histories. Only the response on the selected branch may be extended.
+	writeFingerprintField(hasher, "assistant", input.AssistantPublicID)
+	writeFingerprintField(hasher, "route", input.RouteIdentity)
 	writeFingerprintField(hasher, "protocol", input.Protocol)
 	writeFingerprintField(hasher, "endpoint", input.Endpoint)
 	writeFingerprintField(hasher, "upstream_id", fmt.Sprintf("%d", input.UpstreamID))
@@ -58,6 +64,9 @@ func buildPromptStateFingerprint(input promptStateFingerprintInput) string {
 		}
 		writeFingerprintField(hasher, "reasoning_content", message.ReasoningContent)
 		writeFingerprintField(hasher, "provider_state", message.ProviderStateJSON)
+		if len(message.NativeReplay) != 0 {
+			writeFingerprintField(hasher, "native_replay", string(message.NativeReplay))
+		}
 		for _, call := range message.ToolCalls {
 			writeFingerprintField(hasher, "tool_call_id", call.ToolCallID)
 			writeFingerprintField(hasher, "tool_call_type", call.ToolType)

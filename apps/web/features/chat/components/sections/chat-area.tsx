@@ -11,7 +11,6 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
-  useMessageScroller,
 } from "@/components/ui/message-scroller";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -48,20 +47,6 @@ import { isUIBlockState } from "@/shared/components/markdown/ui-blocks/ui-block-
 import { PoweredByDeeix } from "@/shared/components/powered-by-deeix";
 import { useBranding } from "@/shared/config/branding-provider";
 import type { BillingDisplayCurrency } from "@/entities/billing";
-
-function LiveMessageFollower({ activeKey }: { activeKey: string }): null {
-  const { scrollToEnd } = useMessageScroller();
-
-  React.useLayoutEffect(() => {
-    if (!activeKey) {
-      return;
-    }
-    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-    scrollToEnd({ behavior: reducedMotion ? "auto" : "smooth" });
-  }, [activeKey, scrollToEnd]);
-
-  return null;
-}
 
 function CompactDivider({ summaryPreview }: { summaryPreview: string }) {
   const t = useTranslations("chat.messages");
@@ -689,9 +674,8 @@ export function ChatArea({
       ) : null}
 
       <div className="relative min-h-0 flex-1 overflow-hidden">
-        <MessageScrollerProvider autoScroll={Boolean(liveUserScrollKey)}>
+        <MessageScrollerProvider autoScroll={false}>
           <MessageScroller>
-            <LiveMessageFollower activeKey={liveUserScrollKey} />
             <MessageScrollerViewport
               ref={messageViewportBoundaryRef}
               preserveScrollOnPrepend={false}
@@ -704,7 +688,7 @@ export function ChatArea({
                 style={{ fontFamily: "var(--font-chat)", fontWeight: "var(--font-chat-weight)" }}
               >
                 <ChatScreenshotBrandMark placement="top" />
-                <ChatHistoryWindow viewportRef={messageViewportBoundaryRef} contentRef={messageContentRef}>
+                <ChatHistoryWindow viewportRef={messageViewportBoundaryRef} contentRef={messageContentRef} liveUserScrollKey={liveUserScrollKey}>
                 {messages.map((item, index) => {
                   const previousItem = index > 0 ? messages[index - 1] : null;
                   const spacingClass =

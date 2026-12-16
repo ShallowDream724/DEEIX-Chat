@@ -1,6 +1,7 @@
 "use client";
 
 import type { RestoreSubmittedDraft } from "@/features/chat/hooks/use-chat-composer-state";
+import type { ConfirmChatModelSwitch } from "@/features/chat/hooks/use-chat-model-switch-confirmation";
 import type { InputLimitReason } from "@/shared/lib/input-limit";
 
 import type * as React from "react";
@@ -28,6 +29,7 @@ export function useChatSubmitStream({
   activeConversation,
   cameraBinding,
   onCameraQuoteRejected,
+  confirmModelSwitch,
   selectedPlatformModelName,
   modelOptions,
   selectedToolIDs,
@@ -80,6 +82,7 @@ export function useChatSubmitStream({
   activeConversation: ConversationDTO | null;
   cameraBinding?: ChatCameraBinding;
   onCameraQuoteRejected?: (conversationID: string) => void;
+  confirmModelSwitch?: ConfirmChatModelSwitch;
   selectedPlatformModelName: string;
   modelOptions: ChatModelOption[];
   selectedToolIDs: number[];
@@ -137,6 +140,7 @@ export function useChatSubmitStream({
     activeConversation,
     cameraBinding,
     onCameraQuoteRejected,
+    confirmModelSwitch,
     selectedPlatformModelName,
     modelOptions,
     selectedToolIDs,

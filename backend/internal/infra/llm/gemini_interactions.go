@@ -76,7 +76,7 @@ func (c *Client) generateGeminiInteraction(ctx context.Context, route portllm.Ro
 	}
 	output, err := parseGeminiInteractionOutput(body)
 	if err != nil {
-		return nil, portllm.MarkRequestAccepted(err)
+		return nil, portllm.MarkRequestAccepted(attachUpstreamDebug(err, upstreamDebugSnapshot(req, payload, resp, body)))
 	}
 	return output, nil
 }
@@ -129,7 +129,8 @@ func (c *Client) generateGeminiInteractionStream(
 	idleReader := newIdleTimeoutReader(resp.Body, resolveStreamIdleTimeout(route.StreamIdleTimeoutMS))
 	streamBody := newUpstreamBodyRecorder(idleReader)
 	if err = consumeGeminiInteractionStream(streamBody, result, onEvent); err != nil {
-		return nil, portllm.MarkRequestAccepted(attachUpstreamDebug(err, upstreamDebugSnapshot(req, payload, resp, streamErrorBody(streamBody, err))))
+		result.NativeReplay = nil
+		return result, portllm.MarkRequestAccepted(attachUpstreamDebug(err, upstreamDebugSnapshot(req, payload, resp, streamErrorBody(streamBody, err))))
 	}
 	for index := range result.GeneratedImages {
 		if result.GeneratedImages[index].RevisedPrompt == "" {
@@ -148,7 +149,11 @@ func buildGeminiInteractionRequestBody(route portllm.RouteConfig, input portllm.
 	if model == "" {
 		return nil, fmt.Errorf("interaction model required")
 	}
-	interactionInput := buildGeminiInteractionInput(input.Messages)
+	previousID := ""
+	if !input.Ephemeral {
+		previousID = strings.TrimSpace(input.PreviousResponseID)
+	}
+	interactionInput, nativeReplay := buildGeminiInteractionInput(input.Messages, previousID != "")
 	if geminiInteractionInputEmpty(interactionInput) {
 		return nil, fmt.Errorf("interaction input required")
 	}
@@ -165,7 +170,7 @@ func buildGeminiInteractionRequestBody(route portllm.RouteConfig, input portllm.
 	if instructions := strings.TrimSpace(input.Instructions); instructions != "" {
 		payload["system_instruction"] = instructions
 	}
-	if previousID := strings.TrimSpace(input.PreviousResponseID); previousID != "" {
+	if previousID != "" {
 		payload["previous_interaction_id"] = previousID
 	}
 	providerTools, toolDefinitions, toolsEnabled, err := toolDeclarationsForInput(input)
@@ -176,12 +181,24 @@ func buildGeminiInteractionRequestBody(route portllm.RouteConfig, input portllm.
 		appendToolDeclarations(payload, providerTools, buildGeminiInteractionTools(toolDefinitions))
 	}
 	applyProviderOptions(payload, input.Options, geminiInteractionsProtectedProviderOptionKeys()...)
+	if input.Ephemeral || nativeReplay {
+		payload["store"] = false
+	}
 	return payload, nil
 }
 
-func buildGeminiInteractionInput(messages []portllm.Message) any {
+func buildGeminiInteractionInput(messages []portllm.Message, remoteContinuation bool) (any, bool) {
 	steps := make([]map[string]any, 0, len(messages))
-	for _, message := range messages {
+	var replayed bool
+	for _, resolved := range resolveNativeProviderMessages(messages, portllm.AdapterGeminiInteractions, inspectGeminiInteractionReplay) {
+		message := resolved.Message
+		if len(resolved.entries) > 0 {
+			if !remoteContinuation {
+				steps = append(steps, resolved.entries...)
+				replayed = true
+			}
+			continue
+		}
 		stepType := geminiInteractionStepType(message.Role)
 		contentMessage := message
 		contentMessage.ToolCalls = nil
@@ -207,9 +224,9 @@ func buildGeminiInteractionInput(messages []portllm.Message) any {
 		}
 	}
 	if len(steps) == 1 && steps[0]["type"] == "user_input" {
-		return steps[0]["content"]
+		return steps[0]["content"], replayed
 	}
-	return steps
+	return steps, replayed
 }
 
 func geminiInteractionStepType(role string) string {
@@ -270,7 +287,7 @@ func buildGeminiInteractionFunctionCall(call portllm.ToolCall) map[string]any {
 		args = "{}"
 	}
 	arguments := map[string]any{}
-	if err := json.Unmarshal([]byte(args), &arguments); err != nil {
+	if err := decodeNativeProviderJSON([]byte(args), &arguments); err != nil {
 		arguments = map[string]any{"arguments": args}
 	}
 	item := map[string]any{
@@ -297,6 +314,9 @@ func buildGeminiInteractionFunctionResult(result portllm.ToolResult) map[string]
 	if id := strings.TrimSpace(result.ToolCallID); id != "" {
 		item["call_id"] = id
 	}
+	if strings.TrimSpace(result.Error) != "" {
+		item["is_error"] = true
+	}
 	return item
 }
 
@@ -305,7 +325,7 @@ func geminiInteractionFunctionResultContent(result portllm.ToolResult) []map[str
 	raw := strings.TrimSpace(result.OutputJSON)
 	if raw != "" {
 		var decoded any
-		if err := json.Unmarshal([]byte(raw), &decoded); err == nil {
+		if err := decodeNativeProviderJSON([]byte(raw), &decoded); err == nil {
 			if payload, ok := decoded.(map[string]any); ok {
 				output = payload
 			} else {
@@ -573,10 +593,11 @@ func consumeGeminiInteractionStream(
 			return nil
 		}
 		parsed := make(map[string]any)
-		if err := json.Unmarshal([]byte(data), &parsed); err != nil {
+		if err := decodeNativeProviderJSON([]byte(data), &parsed); err != nil {
+			streamState.replay.invalid = true
 			return nil
 		}
-		if err := parseStreamUpstreamError(parsed, data); err != nil {
+		if err := parseGeminiInteractionError(parsed, data); err != nil {
 			return err
 		}
 		return applyGeminiInteractionStreamEvent(parsed, result, streamState, onEvent)
@@ -597,13 +618,21 @@ func consumeGeminiInteractionStream(
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	return flush()
+	if err := flush(); err != nil {
+		return err
+	}
+	if !streamState.completed {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
 }
 
 type geminiInteractionStreamState struct {
 	toolCallIndexes      map[int64]int
 	argumentDeltaStarted map[int64]bool
 	serverToolCallIDs    map[int64]string
+	replay               nativeReplayStream
+	completed            bool
 }
 
 func newGeminiInteractionStreamState() *geminiInteractionStreamState {
@@ -625,13 +654,26 @@ func applyGeminiInteractionStreamEvent(
 		return nil
 	}
 	eventType := strings.TrimSpace(getString(parsed["event_type"]))
+	if streamState != nil {
+		updateGeminiInteractionReplayStream(&streamState.replay, eventType, parsed)
+	}
 	if responseID := geminiInteractionStreamResponseID(parsed, eventType); responseID != "" {
 		result.ResponseID = responseID
+	}
+	if model := getStringFromPath(parsed, "interaction", "model"); model != "" {
+		result.ModelVersion = model
 	}
 	if serviceTier := geminiInteractionStreamServiceTier(parsed); serviceTier != "" {
 		result.Usage.ServiceTier = serviceTier
 	}
 	if finalPayload := geminiInteractionStreamFinalPayload(parsed, eventType); len(finalPayload) > 0 {
+		if streamState != nil {
+			streamState.completed = true
+			interaction := geminiInteractionResource(finalPayload)
+			if len(asSlice(interaction["steps"])) == 0 {
+				saveGeminiInteractionReplay(result, getString(interaction["status"]), streamState.replay.ordered())
+			}
+		}
 		return mergeGeminiInteractionStreamFinal(result, finalPayload, onEvent)
 	}
 	if reasoning := geminiInteractionStreamReasoningDelta(parsed, eventType); reasoning != nil {
@@ -730,6 +772,12 @@ func mergeGeminiInteractionStreamFinal(
 	if finalOutput.ResponseID != "" {
 		result.ResponseID = finalOutput.ResponseID
 	}
+	if finalOutput.ModelVersion != "" {
+		result.ModelVersion = finalOutput.ModelVersion
+	}
+	if finalOutput.TerminalReason != "" {
+		result.TerminalReason = finalOutput.TerminalReason
+	}
 	var finalToolIDs map[string]string
 	result.ServerToolCalls, finalToolIDs = mergeGeminiInteractionFinalServerToolCalls(result.ServerToolCalls, finalOutput.ServerToolCalls)
 	result.ServerSideToolUsage = geminiInteractionServerToolUsage(result.ServerToolCalls)
@@ -770,9 +818,15 @@ func mergeGeminiInteractionStreamFinal(
 	for _, call := range finalOutput.ToolCalls {
 		appendUniqueToolCall(&result.ToolCalls, call)
 	}
+	if len(finalOutput.NativeReplay) > 0 && len(result.ToolCalls) == len(finalOutput.ToolCalls) {
+		result.NativeReplay = finalOutput.NativeReplay
+	}
 	result.Citations = appendUniqueStrings(result.Citations, finalOutput.Citations...)
 	result.GeneratedImages = dedupeGeminiInteractionImages(append(result.GeneratedImages, finalOutput.GeneratedImages...))
 	result.GeneratedVideos = dedupeGeminiInteractionVideos(append(result.GeneratedVideos, finalOutput.GeneratedVideos...))
+	if result.TerminalReason == "completed" && len(result.ToolCalls) == 0 {
+		result.ResponseCompleted, result.FinalAnswer = true, result.Text
+	}
 	return nil
 }
 
@@ -983,7 +1037,10 @@ func geminiInteractionStreamReasoningDelta(parsed map[string]any, eventType stri
 
 func parseGeminiInteractionOutput(body []byte) (*portllm.GenerateOutput, error) {
 	var parsed map[string]any
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	if err := decodeNativeProviderJSON(body, &parsed); err != nil {
+		return nil, err
+	}
+	if err := parseGeminiInteractionError(parsed, string(body)); err != nil {
 		return nil, err
 	}
 	output := parseGeminiInteractionPayload(parsed)
@@ -991,15 +1048,35 @@ func parseGeminiInteractionOutput(body []byte) (*portllm.GenerateOutput, error) 
 	return output, nil
 }
 
+func geminiInteractionResource(parsed map[string]any) map[string]any {
+	if interaction := asMap(parsed["interaction"]); len(interaction) > 0 {
+		return interaction
+	}
+	return parsed
+}
+
+func parseGeminiInteractionError(parsed map[string]any, raw string) error {
+	if err := parseStreamUpstreamError(parsed, raw); err != nil {
+		return err
+	}
+	interaction := geminiInteractionResource(parsed)
+	if err := parseStreamUpstreamError(interaction, raw); err != nil {
+		return err
+	}
+	if status := getString(interaction["status"]); status == "failed" || status == "cancelled" {
+		return &portllm.UpstreamError{StatusCode: http.StatusBadGateway, Message: "Gemini interaction " + status, Body: raw}
+	}
+	return nil
+}
+
 // parseGeminiInteractionPayload 将 Interactions 完整响应映射为项目统一的生成结果。
 func parseGeminiInteractionPayload(parsed map[string]any) *portllm.GenerateOutput {
-	payload := parsed
-	if interaction := asMap(parsed["interaction"]); len(interaction) > 0 {
-		payload = interaction
-	}
+	payload := geminiInteractionResource(parsed)
 	usage := parseGeminiInteractionUsage(parsed)
 	output := &portllm.GenerateOutput{
 		ResponseID:      strings.TrimSpace(getString(payload["id"])),
+		ModelVersion:    strings.TrimSpace(getString(payload["model"])),
+		TerminalReason:  getString(payload["status"]),
 		Reasoning:       parseGeminiInteractionReasoning(payload),
 		Usage:           usage,
 		ToolCalls:       parseGeminiInteractionFunctionCalls(payload),
@@ -1007,6 +1084,7 @@ func parseGeminiInteractionPayload(parsed map[string]any) *portllm.GenerateOutpu
 		GeneratedImages: extractGeminiInteractionGeneratedImages(payload),
 		GeneratedVideos: extractGeminiInteractionGeneratedVideos(payload),
 	}
+	saveGeminiInteractionReplay(output, output.TerminalReason, nativeReplayObjects(payload["steps"]))
 	for _, rawStep := range asSlice(payload["steps"]) {
 		step := asMap(rawStep)
 		if text := geminiInteractionModelOutputText(step); text != "" {
@@ -1030,6 +1108,9 @@ func parseGeminiInteractionPayload(parsed map[string]any) *portllm.GenerateOutpu
 			output.GeneratedImages[i].RevisedPrompt = output.Text
 		}
 	}
+	if output.TerminalReason == "completed" && len(output.ToolCalls) == 0 {
+		output.ResponseCompleted, output.FinalAnswer = true, output.Text
+	}
 	return output
 }
 
@@ -1038,10 +1119,7 @@ func parseGeminiInteractionPayload(parsed map[string]any) *portllm.GenerateOutpu
 // 即 total_output_tokens 不含思考 token，与 generateContent 的 candidatesTokenCount/thoughtsTokenCount
 // 语义一致；输出与思考分别记账、相加计费，不会重复计费。
 func parseGeminiInteractionUsage(parsed map[string]any) portllm.Usage {
-	payload := parsed
-	if interaction := asMap(parsed["interaction"]); len(interaction) > 0 {
-		payload = interaction
-	}
+	payload := geminiInteractionResource(parsed)
 	usage := asMap(payload["usage"])
 	if len(usage) == 0 {
 		usage = asMap(asMap(parsed["metadata"])["total_usage"])

@@ -70,6 +70,7 @@ func (r *Repo) ListRecentContextArtifacts(ctx context.Context, filter repository
 			AND artifact_owner.deleted_at IS NULL`, "assistant").
 		Where("chat_context_records.record_type = ? AND chat_context_records.conversation_id = ? AND chat_context_records.user_id = ?", chatContextRecordArtifact, filter.Scope.ConversationID, filter.Scope.UserID).
 		Where("chat_context_records.message_id IN (?)", scopeQuery).
+		Where("chat_context_records.source_type <> ? OR artifact_owner.status IN ?", "tool_call", []string{"success", "interrupted"}).
 		Where("chat_context_records.expires_at IS NULL OR chat_context_records.expires_at > ?", time.Now()).
 		Order("chat_context_records.id DESC").
 		Limit(filter.Limit)

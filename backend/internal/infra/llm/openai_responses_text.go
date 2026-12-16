@@ -13,11 +13,13 @@ type responsesTextPosition struct {
 }
 
 type responsesStreamText struct {
-	parts           map[responsesTextPosition]string
-	foldedItems     map[string]bool
-	nextOutputIndex int64
-	commentary      *responsesTextPosition
-	finalItems      map[string]bool
+	completedReplayItems map[int64]map[string]any
+	replayItemCount      int64
+	parts                map[responsesTextPosition]string
+	foldedItems          map[string]bool
+	nextOutputIndex      int64
+	commentary           *responsesTextPosition
+	finalItems           map[string]bool
 }
 
 func responsesOutputIndex(event map[string]any) int64 {

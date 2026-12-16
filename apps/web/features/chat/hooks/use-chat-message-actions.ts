@@ -4,7 +4,10 @@ import { useTranslations } from "next-intl";
 import * as React from "react";
 import { toast } from "sonner";
 import { buildChildrenIndex, toBranchKey } from "@/features/chat/model/chat-thread";
+import { createChatMessageAncestry } from "@/features/chat/model/chat-message-ancestry";
 import {
+  canContinueChatReply,
+  isOriginalUserMessage,
   resolvePersistedPublicID,
   toPendingAttachments,
 } from "@/features/chat/model/message-submit";
@@ -20,7 +23,7 @@ import { resolveErrorMessage } from "@/features/chat/utils/chat-runtime";
 import { deleteConversationMessage, forkConversationFromMessage, listMessagesPage, updateMessage } from "@/shared/api/conversation";
 import { ApiError } from "@/shared/api/http-client";
 import { currentEditValue } from "@/shared/lib/conversation-edit-conflict";
-import type { ConversationDTO, ConversationOptions, MessageDTO } from "@/shared/api/conversation-types";
+import type { ConversationDTO, ConversationOptions, MessageBranchReason, MessageDTO } from "@/shared/api/conversation-types";
 import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
 
 export type SubmitChatMessageInput = {
@@ -29,13 +32,15 @@ export type SubmitChatMessageInput = {
   resetComposer: boolean;
   parentMessagePublicID?: string | null;
   sourceMessagePublicID?: string | null;
-  branchReason?: "default" | "retry" | "edit";
+  branchReason?: MessageBranchReason;
   queuedSubmission?: QueuedChatSubmission;
   optionsOverride?: ConversationOptions;
+  newConversationDraft?: { text: string; attachments: PendingAttachment[] } | null;
+  ancestry?: ReturnType<typeof createChatMessageAncestry>;
 };
 
-function buildContinueGenerationPrompt(t: ReturnType<typeof useTranslations>): string {
-  return t("continueGenerationPrompt");
+function originalQuestionDraft(question: ChatAreaMessage | undefined) {
+  return question ? { text: question.content, attachments: toPendingAttachments(question) } : null;
 }
 
 /**
@@ -62,70 +67,95 @@ export function useChatMessageActions({
   const t = useTranslations("chat.submit");
   const captureScope = React.useCallback(() => captureMessageActionScope(() => conversationIDRef.current, readSessionID), [conversationIDRef]);
 
+  const startAncestry = React.useCallback((isCurrentScope: () => boolean) =>
+    createChatMessageAncestry(combinedMessages, conversationIDRef.current, isCurrentScope), [combinedMessages, conversationIDRef]);
+
   const onRetryUserMessage = React.useCallback(
     async (message: ChatAreaMessage) => {
-      const sourceMessagePublicID = resolvePersistedPublicID(message.publicID);
-      if (!sourceMessagePublicID) {
+      const isCurrentScope = captureScope();
+      const ancestry = startAncestry(isCurrentScope);
+      const original = ancestry.find(message, isOriginalUserMessage);
+      const question = original instanceof Promise ? await original : original;
+      if (!isCurrentScope()) return;
+      const sourceMessagePublicID = resolvePersistedPublicID(question?.publicID);
+      if (!question || !sourceMessagePublicID) {
         toast.error(t("retryReplyFailed"), { description: t("continueReplyUnavailable") });
         return;
       }
       await submitMessage({
-        content: message.content.trim(),
-        currentAttachments: toPendingAttachments(message),
+        content: question.content.trim(),
+        currentAttachments: toPendingAttachments(question),
         resetComposer: false,
-        parentMessagePublicID: message.parentPublicID,
+        parentMessagePublicID: question.parentPublicID,
         sourceMessagePublicID,
         branchReason: "retry",
+        ancestry,
       });
     },
-    [submitMessage, t],
+    [captureScope, startAncestry, submitMessage, t],
   );
 
   // Retries the turn with the composer's current settings, including its reasoning effort.
   const onRetryAssistantMessage = React.useCallback(
     async (message: ChatAreaMessage) => {
-      const parentUser = combinedMessages.find(
-        (item) => item.publicID === message.parentPublicID && item.role === "user",
-      );
-      if (!parentUser) {
+      const isCurrentScope = captureScope();
+      const ancestry = startAncestry(isCurrentScope);
+      const direct = ancestry.findParent(message);
+      const directParent = direct instanceof Promise ? await direct : direct;
+      const original = directParent?.role === "user" ? ancestry.find(directParent, isOriginalUserMessage) : undefined;
+      const originalQuestion = original instanceof Promise ? await original : original;
+      const retryContinuation = directParent?.role === "user" && directParent.branchReason === "continue" &&
+        (message.status?.trim().toLowerCase() || "success") === "success";
+      const question = retryContinuation ? directParent : originalQuestion;
+      if (!isCurrentScope()) return;
+      if (!question) {
         toast.error(t("retryReplyFailed"), { description: t("retryReplyMissingUser") });
         return;
       }
-      const parentUserPublicID = resolvePersistedPublicID(parentUser.publicID);
-      const assistantSourceMessagePublicID = resolvePersistedPublicID(message.publicID);
-      if (!parentUserPublicID || !assistantSourceMessagePublicID) {
+      const directReply = question.publicID === message.parentPublicID;
+      const sourceMessagePublicID = resolvePersistedPublicID(directReply ? message.publicID : question.publicID);
+      const questionID = resolvePersistedPublicID(question.publicID);
+      if (!questionID || !sourceMessagePublicID) {
         toast.error(t("retryReplyFailed"), { description: t("continueReplyUnavailable") });
         return;
       }
       await submitMessage({
-        content: parentUser.content.trim(),
-        currentAttachments: toPendingAttachments(parentUser),
+        content: question.content.trim(),
+        currentAttachments: toPendingAttachments(question),
         resetComposer: false,
-        parentMessagePublicID: parentUserPublicID,
-        sourceMessagePublicID: assistantSourceMessagePublicID,
+        parentMessagePublicID: directReply ? questionID : question.parentPublicID,
+        sourceMessagePublicID,
         branchReason: "retry",
+        newConversationDraft: retryContinuation ? originalQuestionDraft(originalQuestion) : undefined,
+        ancestry,
       });
     },
-    [combinedMessages, submitMessage, t],
+    [captureScope, startAncestry, submitMessage, t],
   );
 
   const onContinueAssistantMessage = React.useCallback(
     async (message: ChatAreaMessage) => {
       const parentPublicID = resolvePersistedPublicID(message.publicID);
-      const status = message.status?.trim().toLowerCase();
-      if (!parentPublicID || message.role !== "assistant" || status !== "interrupted") {
+      if (!parentPublicID || message.role !== "assistant" || !canContinueChatReply(message)) {
         toast.error(t("continueReplyFailed"), { description: t("continueReplyUnavailable") });
         return;
       }
+      const isCurrentScope = captureScope();
+      const ancestry = startAncestry(isCurrentScope);
+      const original = ancestry.find(message, isOriginalUserMessage);
+      const question = original instanceof Promise ? await original : original;
+      if (!isCurrentScope()) return;
       await submitMessage({
-        content: buildContinueGenerationPrompt(t),
+        content: t("continueGenerationPrompt"),
         currentAttachments: [],
         resetComposer: false,
         parentMessagePublicID: parentPublicID,
-        branchReason: "default",
+        branchReason: "continue",
+        newConversationDraft: originalQuestionDraft(question),
+        ancestry,
       });
     },
-    [submitMessage, t],
+    [captureScope, startAncestry, submitMessage, t],
   );
 
   const saveMessageInPlace = React.useCallback(

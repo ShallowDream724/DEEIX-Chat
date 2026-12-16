@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"unicode/utf8"
 
@@ -72,6 +73,12 @@ func SanitizeUpstreamDebugPayload(raw []byte) SanitizedUpstreamDebugBody {
 			result.Body = sanitized
 			return result
 		}
+	}
+	if containsPrivateReplayField(string(raw)) {
+		result.Body = upstreamDebugBodySummary(result.OriginalBytes, 1, "invalid_reasoning_payload")
+		result.RedactedParts = 1
+		result.Truncated = true
+		return result
 	}
 	result.Body = redactDebugDataURLs(string(raw), &result.RedactedParts)
 	if safe := security.RedactAttachmentFetchURLs(result.Body); safe != result.Body {
@@ -144,17 +151,30 @@ func sanitizeNestedDebugJSONString(value string, redactedParts *int) (string, bo
 	return string(encoded), true
 }
 
+func containsPrivateReplayField(value string) bool {
+	lower := strings.ToLower(value)
+	for _, marker := range []string{`"encrypted_content"`, `"encryptedcontent"`, `"signature"`, `"thoughtsignature"`, `"thought_signature"`, `"redacted_thinking"`, `"reasoning.encrypted"`, `"reasoning_details"`} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func shouldRedactDebugString(key string, parentKey string, parent map[string]any, value string) bool {
 	if isDebugDataURL(value) {
 		return true
 	}
 	normalizedKey := normalizeDebugFieldName(key)
 	switch normalizedKey {
-	case "b64json", "base64", "imagebase64", "audiobase64", "filebase64", "filedata":
+	case "b64json", "base64", "imagebase64", "audiobase64", "filebase64", "filedata", "encryptedcontent", "signature", "thoughtsignature":
 		return strings.TrimSpace(value) != ""
 	case "data":
-		normalizedParent := normalizeDebugFieldName(parentKey)
-		if normalizedParent == "inlinedata" || normalizedParent == "inlineimage" || normalizedParent == "inputaudio" || normalizedParent == "source" {
+		if parent["type"] == "redacted_thinking" || parent["type"] == "reasoning.encrypted" {
+			return value != ""
+		}
+		switch normalizeDebugFieldName(parentKey) {
+		case "inlinedata", "inlineimage", "inputaudio", "source", "reasoningdetails":
 			return strings.TrimSpace(value) != ""
 		}
 		if debugMapDeclaresBase64(parent) {
@@ -240,37 +260,65 @@ func sanitizeUpstreamDebugSSE(raw string) (string, int, bool) {
 	lines := strings.SplitAfter(raw, "\n")
 	redactedParts := 0
 	parsed := false
-	for index, line := range lines {
-		content := strings.TrimSuffix(line, "\n")
-		lineEnding := strings.TrimPrefix(line, content)
-		trimmed := strings.TrimSpace(content)
-		if !strings.HasPrefix(trimmed, "data:") {
-			continue
+	var eventLines []int
+	var eventData []string
+	flush := func() {
+		if len(eventLines) > 0 {
+			parsed = sanitizeDebugSSEEvent(lines, eventLines, strings.Join(eventData, "\n"), &redactedParts) || parsed
 		}
-		body := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-		if body == "" || body == "[DONE]" {
-			continue
-		}
-		var payload any
-		decoder := json.NewDecoder(strings.NewReader(body))
-		decoder.UseNumber()
-		if err := decoder.Decode(&payload); err != nil {
-			continue
-		}
-		parsed = true
-		previousRedactedParts := redactedParts
-		payload = sanitizeUpstreamDebugValue(payload, "", nil, &redactedParts)
-		if redactedParts == previousRedactedParts {
-			continue
-		}
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			continue
-		}
-		prefixIndex := strings.Index(content, "data:")
-		lines[index] = content[:prefixIndex] + "data: " + string(encoded) + lineEnding
+		eventLines = eventLines[:0]
+		eventData = eventData[:0]
 	}
+	for index, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			flush()
+		} else if body, ok := strings.CutPrefix(trimmed, "data:"); ok {
+			eventLines = append(eventLines, index)
+			eventData = append(eventData, strings.TrimPrefix(body, " "))
+		}
+	}
+	flush()
 	return strings.Join(lines, ""), redactedParts, parsed
+}
+
+func sanitizeDebugSSEEvent(lines []string, dataLines []int, body string, redactedParts *int) bool {
+	body = strings.TrimSpace(body)
+	if body == "" || body == "[DONE]" {
+		return false
+	}
+	var payload any
+	decoder := json.NewDecoder(strings.NewReader(body))
+	decoder.UseNumber()
+	err := decoder.Decode(&payload)
+	_, trailing := decoder.Token()
+	if err != nil || trailing != io.EOF {
+		if !containsPrivateReplayField(body) {
+			return false
+		}
+		replaceDebugSSEData(lines, dataLines, "[invalid reasoning payload omitted]")
+		(*redactedParts)++
+		return true
+	}
+	previousRedactedParts := *redactedParts
+	payload = sanitizeUpstreamDebugValue(payload, "", nil, redactedParts)
+	if *redactedParts != previousRedactedParts {
+		if encoded, err := json.Marshal(payload); err == nil {
+			replaceDebugSSEData(lines, dataLines, string(encoded))
+		}
+	}
+	return true
+}
+
+func replaceDebugSSEData(lines []string, dataLines []int, body string) {
+	first := dataLines[0]
+	line := lines[first]
+	prefix := line[:strings.Index(line, "data:")]
+	ending := line[len(strings.TrimRight(line, "\r\n")):]
+	lines[first] = prefix + "data: " + body + ending
+	for _, index := range dataLines[1:] {
+		lines[index] = ""
+	}
 }
 
 func redactDebugDataURLs(value string, redactedParts *int) string {

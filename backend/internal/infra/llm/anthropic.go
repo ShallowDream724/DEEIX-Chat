@@ -91,7 +91,8 @@ func buildAnthropicRequestBody(model string, input portllm.GenerateInput, stream
 	anthropicMessages := make([]map[string]any, 0, len(messages))
 	maxTokens := anthropicMaxTokensFromOptions(input.Options)
 
-	for _, msg := range messages {
+	for _, resolved := range resolveNativeProviderMessages(messages, portllm.AdapterAnthropicMessages, inspectAnthropicReplay) {
+		msg := resolved.Message
 		if msg.Role == "system" {
 			// system role → 顶层 system 字段（拼接多条）
 			if text := extractMessageText(msg); text != "" {
@@ -112,6 +113,12 @@ func buildAnthropicRequestBody(model string, input portllm.GenerateInput, stream
 			cacheFor = func(hint *portllm.CacheControl) map[string]any {
 				return anthropicCacheControlFromHint(hint, input.Options)
 			}
+		}
+		if len(resolved.entries) > 0 {
+			anthropicMessages = append(anthropicMessages, map[string]any{
+				"role": "assistant", "content": resolved.entries,
+			})
+			continue
 		}
 		content, marked := buildAnthropicContent(msg, cacheFor)
 		if normalizeAnthropicRole(msg.Role) == "assistant" {
@@ -906,7 +913,7 @@ func (c *Client) generateAnthropic(
 //	}
 func parseAnthropicResponse(body []byte, classifier anthropicToolClassifier) (*portllm.GenerateOutput, error) {
 	parsed := make(map[string]any)
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	if err := decodeNativeProviderJSON(body, &parsed); err != nil {
 		return nil, err
 	}
 	toolCalls, err := parseAnthropicToolUse(parsed, classifier, string(body))
@@ -916,6 +923,8 @@ func parseAnthropicResponse(body []byte, classifier anthropicToolClassifier) (*p
 
 	result := &portllm.GenerateOutput{
 		ResponseID:          strings.TrimSpace(getString(parsed["id"])),
+		ModelVersion:        strings.TrimSpace(getString(parsed["model"])),
+		TerminalReason:      getString(parsed["stop_reason"]),
 		Usage:               parseAnthropicUsage(parsed),
 		ToolCalls:           toolCalls,
 		ServerToolCalls:     parseAnthropicServerToolUse(parsed),
@@ -924,9 +933,15 @@ func parseAnthropicResponse(body []byte, classifier anthropicToolClassifier) (*p
 		Citations:           parseResponseCitations(parsed),
 	}
 	parseAnthropicResponseContent(result, asSlice(parsed["content"]))
+	result.ResponseRefused = result.TerminalReason == "refusal"
+	if result.TerminalReason == "end_turn" {
+		result.ResponseCompleted, result.FinalAnswer = true, result.Text
+	}
 	if len(asMap(parsed["error"])) > 0 {
 		return result, parseAnthropicError(502, body, nil)
 	}
+	saveAnthropicReplay(result, nativeReplayObjects(parsed["content"]))
+	result.ReasoningRemoved = anthropicReasoningRemoved(parsed["input_transformations"])
 	return result, nil
 }
 
@@ -1189,7 +1204,7 @@ func (c *Client) generateAnthropicStream(
 	idleReader := newIdleTimeoutReader(resp.Body, resolveStreamIdleTimeout(route.StreamIdleTimeoutMS))
 	streamBody := newUpstreamBodyRecorder(idleReader)
 	if err = consumeAnthropicStream(streamBody, result, onEvent, newAnthropicToolClassifier(requestBody, input.Tools)); err != nil {
-		return nil, portllm.MarkRequestAccepted(attachUpstreamDebug(err, upstreamDebugSnapshot(req, payload, resp, streamErrorBody(streamBody, err))))
+		return result, portllm.MarkRequestAccepted(attachUpstreamDebug(err, upstreamDebugSnapshot(req, payload, resp, streamErrorBody(streamBody, err))))
 	}
 	compactAnthropicStreamToolCalls(result)
 	return result, nil
@@ -1223,14 +1238,20 @@ func consumeAnthropicStream(
 		name string
 		data string
 	}
+	var replay nativeReplayStream
 
 	dispatch := func(ev sseEvent) error {
 		if strings.TrimSpace(ev.data) == "" {
 			return nil
 		}
 		parsed := make(map[string]any)
-		if err := json.Unmarshal([]byte(ev.data), &parsed); err != nil {
+		if err := decodeNativeProviderJSON([]byte(ev.data), &parsed); err != nil {
+			replay.invalid = true
 			return nil // 单个异常事件不应中断后续流式输出。
+		}
+		updateAnthropicReplayStream(&replay, parsed)
+		if getString(parsed["type"]) == "message_stop" {
+			saveAnthropicReplay(result, replay.ordered())
 		}
 		return applyAnthropicStreamEvent(parsed, ev.data, result, onEvent, classifier)
 	}
@@ -1270,10 +1291,12 @@ func consumeAnthropicStream(
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	if err := flush(); err != nil && !isAnthropicStreamDone(err) {
+	if err := flush(); isAnthropicStreamDone(err) {
+		return nil
+	} else if err != nil {
 		return err
 	}
-	return nil
+	return io.ErrUnexpectedEOF
 }
 
 var errAnthropicStreamDone = fmt.Errorf("anthropic stream done")
@@ -1295,6 +1318,8 @@ func applyAnthropicStreamEvent(
 	switch eventType {
 	case "message_start":
 		msg := asMap(parsed["message"])
+		result.ReasoningRemoved = anthropicReasoningRemoved(msg["input_transformations"])
+		result.ModelVersion = strings.TrimSpace(getString(msg["model"]))
 		if id := strings.TrimSpace(getString(msg["id"])); id != "" {
 			result.ResponseID = id
 		}
@@ -1463,6 +1488,9 @@ func applyAnthropicStreamEvent(
 		_, _ = markAnthropicStreamToolCallComplete(result, index)
 
 	case "message_delta":
+		if transformations, ok := parsed["input_transformations"]; ok {
+			result.ReasoningRemoved = anthropicReasoningRemoved(transformations)
+		}
 		if reason := getStringFromPath(parsed, "delta", "stop_reason"); reason != "" {
 			result.TerminalReason = reason
 			result.ResponseRefused = reason == "refusal"

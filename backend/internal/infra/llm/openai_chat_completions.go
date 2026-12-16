@@ -142,17 +142,14 @@ func buildChatCompletionsMessages(adapter string, msg portllm.Message, promptCac
 		return result
 	}
 
+	role := normalizeRole(msg.Role)
+	adapter = portllm.NormalizeAdapter(adapter)
 	payload := map[string]any{
-		"role":    normalizeRole(msg.Role),
+		"role":    role,
 		"content": buildChatCompletionsContent(msg, promptCache),
 	}
-	if normalizeRole(msg.Role) == "assistant" {
-		if blocks := deepSeekStateBlocks(msg.ProviderStateJSON, portllm.AdapterOpenAIChatCompletions); len(blocks) > 0 {
-			payload["server_tool_calls"] = blocks
-		}
-	}
-	if reasoningContent := strings.TrimSpace(msg.ReasoningContent); reasoningContent != "" && normalizeRole(msg.Role) == "assistant" {
-		if portllm.NormalizeAdapter(adapter) == portllm.AdapterOpenRouterChat {
+	if reasoningContent := strings.TrimSpace(msg.ReasoningContent); reasoningContent != "" && len(msg.NativeReplay) == 0 && role == "assistant" {
+		if adapter == portllm.AdapterOpenRouterChat {
 			payload["reasoning"] = reasoningContent
 		} else {
 			payload["reasoning_content"] = reasoningContent
@@ -162,6 +159,14 @@ func buildChatCompletionsMessages(adapter string, msg portllm.Message, promptCac
 		payload["tool_calls"] = buildChatCompletionsToolCalls(msg.ToolCalls)
 		if strings.TrimSpace(msg.Content) == "" && len(msg.Parts) == 0 {
 			payload["content"] = ""
+		}
+	}
+	if role == "assistant" {
+		validReplay := applyChatCompletionsReplay(payload, adapter, msg)
+		if adapter == portllm.AdapterOpenAIChatCompletions && (len(msg.NativeReplay) == 0 || validReplay) {
+			if blocks := deepSeekStateBlocks(msg.ProviderStateJSON, adapter); len(blocks) > 0 {
+				payload["server_tool_calls"] = blocks
+			}
 		}
 	}
 	result = append(result, payload)
@@ -345,7 +350,7 @@ func applyChatStreamEvent(
 	}
 	if event := asMap(choice["server_tool_event"]); len(event) > 0 {
 		if call := asMap(event["call"]); len(call) > 0 {
-			tool := portllm.ToolCall{ToolCallID: getString(call["id"]), ToolType: getString(call["type"]), ToolName: getString(call["type"]), ArgumentsJSON: normalizeJSONString(call["action"]), OutputJSON: normalizeJSONString(call), Status: getString(call["status"])}
+			tool := portllm.ToolCall{ToolCallID: getString(call["id"]), ToolType: getString(call["type"]), ToolName: getString(call["type"]), ArgumentsJSON: normalizeJSONString(call["action"]), OutputJSON: deepSeekChatToolOutput(call), Status: getString(call["status"])}
 			if tool.Status == "" {
 				tool.Status = "in_progress"
 			}
@@ -468,6 +473,7 @@ func parseChatCompletionsOutput(adapter string, parsed map[string]any, result *p
 	if allowTextEncodedToolCalls {
 		applyTextEncodedToolCalls(result)
 	}
+	captureChatCompletionsReplay(adapter, choice, message, result)
 }
 
 func parseChatReasoningOutput(message map[string]any) *portllm.ReasoningOutput {

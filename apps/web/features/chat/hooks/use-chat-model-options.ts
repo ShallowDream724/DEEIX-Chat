@@ -390,12 +390,14 @@ export function useChatModelOptions({
   conversationPublicID,
   conversationModel,
   newConversationDefaultModel,
+  newConversationDraftModel,
   newConversationDefaultsPending = false,
   resetToken,
 }: {
   conversationPublicID: string | null;
   conversationModel?: string | null;
   newConversationDefaultModel?: string | null;
+  newConversationDraftModel?: string;
   newConversationDefaultsPending?: boolean;
   resetToken?: number;
 }) {
@@ -413,6 +415,7 @@ export function useChatModelOptions({
   const [mcpMaxSelectedTools, setMCPMaxSelectedTools] = React.useState(32);
   const activeConversationRef = React.useRef<string | null>(null);
   const userSelectedModelRef = React.useRef(false);
+  const newConversationModelRef = React.useRef("");
   // Inputs of the last default-model resolution other than the catalog itself (see below).
   const defaultModelResolutionKeyRef = React.useRef("");
   const previousResetTokenRef = React.useRef(resetToken);
@@ -437,6 +440,10 @@ export function useChatModelOptions({
   const selectPlatformModelName = React.useCallback((platformModelName: string) => {
     userSelectedModelRef.current = true;
     setSelectedPlatformModelName(platformModelName);
+  }, []);
+  const hasManualModelSelection = React.useCallback(() => userSelectedModelRef.current, []);
+  const carryModelToNewConversation = React.useCallback((platformModelName: string) => {
+    newConversationModelRef.current = platformModelName;
   }, []);
 
   const loadModelCatalog = React.useCallback((accessToken?: string): Promise<ModelCatalogRefreshResult> => {
@@ -539,7 +546,10 @@ export function useChatModelOptions({
       return;
     }
     previousResetTokenRef.current = resetToken;
-    userSelectedModelRef.current = false;
+    const model = newConversationModelRef.current;
+    newConversationModelRef.current = "";
+    userSelectedModelRef.current = Boolean(model);
+    if (model) setSelectedPlatformModelName(model);
   }, [resetToken]);
 
   React.useEffect(() => {
@@ -602,7 +612,7 @@ export function useChatModelOptions({
       setDefaultModelResolving(false);
       return;
     }
-    if (newConversationDefaultsPending) {
+    if (newConversationDefaultsPending && !newConversationDraftModel) {
       setDefaultModelResolving(true);
       return;
     }
@@ -610,7 +620,7 @@ export function useChatModelOptions({
     // A new chat, project or default setting shows the skeleton until the default is known, so the
     // previous conversation's model never flashes first. When only the catalog changed (the picker
     // refreshes it on open), the default is re-resolved in the background instead.
-    const resolutionKey = JSON.stringify([resetToken, newConversationDefaultModel ?? "", userDefaultModel]);
+    const resolutionKey = JSON.stringify([resetToken, newConversationDraftModel ?? "", newConversationDefaultModel ?? "", userDefaultModel]);
     const catalogOnlyChange = defaultModelResolutionKeyRef.current === resolutionKey;
     defaultModelResolutionKeyRef.current = resolutionKey;
     let cancelled = false;
@@ -623,6 +633,7 @@ export function useChatModelOptions({
       const result = await resolveConversationDefaultModel({
         accessToken: token,
         availableModels,
+        explicitModel: newConversationDraftModel,
         projectDefaultModel: newConversationDefaultModel ?? "",
         userDefaultModel,
       });
@@ -643,7 +654,7 @@ export function useChatModelOptions({
     return () => {
       cancelled = true;
     };
-  }, [availableModels, conversationPublicID, newConversationDefaultModel, newConversationDefaultsPending, resetToken, userDefaultModel]);
+  }, [availableModels, conversationPublicID, newConversationDefaultModel, newConversationDefaultsPending, newConversationDraftModel, resetToken, userDefaultModel]);
 
   const modelOptions = React.useMemo<ChatModelOption[]>(
     () =>
@@ -675,5 +686,7 @@ export function useChatModelOptions({
     mcpMaxSelectedTools,
     selectedPlatformModelName,
     setSelectedPlatformModelName: selectPlatformModelName,
+    hasManualModelSelection,
+    carryModelToNewConversation,
   };
 }

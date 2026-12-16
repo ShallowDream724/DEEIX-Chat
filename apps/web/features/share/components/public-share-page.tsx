@@ -82,7 +82,7 @@ function toReadOnlyMessageDTO(item: PublicSharedMessageDTO): MessageDTO {
     role: item.role,
     contentType: item.contentType,
     content: item.content,
-    branchReason: item.branchReason === "retry" || item.branchReason === "edit" ? item.branchReason : "default",
+    branchReason: item.branchReason === "retry" || item.branchReason === "edit" || item.branchReason === "continue" ? item.branchReason : "default",
     sourceMessageID: null,
     sourcePublicID: item.sourcePublicID,
     tokenUsage: item.tokenUsage ?? 0,

@@ -10,9 +10,8 @@ import (
 var ErrInvalidModelCapsOverride = errors.New("invalid model capability limits")
 
 const (
-	defaultContextWindow    = 128_000
-	defaultMaxOutputTokens  = 8_192
-	autocompactBufferTokens = 13_000
+	defaultContextWindow   = 128_000
+	defaultMaxOutputTokens = 8_192
 
 	minContextWindowOverride = 4_096
 	maxContextWindowOverride = 16_000_000
@@ -290,34 +289,30 @@ func positiveInt(value any) (int, bool) {
 }
 
 func EffectiveContextBudgetFromCapabilitiesWithFallback(modelName string, capabilitiesJSON string, fallbackContextWindow int) int {
-	return effectiveContextBudget(ResolveModelCapsFromCapabilitiesWithFallback(modelName, capabilitiesJSON, fallbackContextWindow).ModelCaps)
+	return EffectiveContextBudgetWithOutputLimit(modelName, capabilitiesJSON, fallbackContextWindow, 0)
 }
 
-func effectiveContextBudget(caps ModelCaps) int {
-	reserve := caps.MaxOutputTokens
-	if reserve > 20_000 {
-		reserve = 20_000
+// EffectiveContextBudgetWithOutputLimit reserves the output allowed by the
+// request. Without a request limit, the capability is a ceiling for a default
+// reserve, with room for input even on small models.
+func EffectiveContextBudgetWithOutputLimit(modelName string, capabilitiesJSON string, fallbackContextWindow int, outputLimit int64) int {
+	caps := ResolveModelCapsFromCapabilitiesWithFallback(modelName, capabilitiesJSON, fallbackContextWindow)
+	if outputLimit <= 0 {
+		outputLimit = int64(min(caps.MaxOutputTokens, 20_000, caps.ContextWindow/2))
 	}
-	budget := caps.ContextWindow - reserve - autocompactBufferTokens
-	if budget < 4_000 {
-		budget = 4_000
-	}
-	return budget
+	return int(max(int64(caps.ContextWindow)-outputLimit, 1))
 }
 
 // CompactionThresholdFromCapabilitiesWithFallback 按有效输入预算的比例计算主动压缩阈值。
 // 0 表示关闭按 Token 触发；超过 100 的值按 100 处理，避免越过硬预算。
 func CompactionThresholdFromCapabilitiesWithFallback(modelName string, capabilitiesJSON string, fallbackContextWindow int, triggerPercent int) int64 {
+	budget := int64(EffectiveContextBudgetFromCapabilitiesWithFallback(modelName, capabilitiesJSON, fallbackContextWindow))
+	return CompactionThresholdForInputBudget(budget, triggerPercent)
+}
+
+func CompactionThresholdForInputBudget(budget int64, triggerPercent int) int64 {
 	if triggerPercent <= 0 {
 		return 0
 	}
-	if triggerPercent > 100 {
-		triggerPercent = 100
-	}
-	budget := int64(EffectiveContextBudgetFromCapabilitiesWithFallback(modelName, capabilitiesJSON, fallbackContextWindow))
-	threshold := budget * int64(triggerPercent) / 100
-	if threshold < 4_000 {
-		return 4_000
-	}
-	return threshold
+	return max(budget*int64(min(triggerPercent, 100))/100, 1)
 }

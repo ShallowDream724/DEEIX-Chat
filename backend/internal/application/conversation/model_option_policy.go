@@ -989,7 +989,7 @@ func shouldApplyReasoningPassbackRequestOptions(
 // promptCarriesAssistantReasoning 判断本轮真实发送的历史里是否已有非空 assistant 推理内容。
 func promptCarriesAssistantReasoning(messages []llm.Message) bool {
 	for _, item := range messages {
-		if item.Role == "assistant" && strings.TrimSpace(item.ReasoningContent) != "" {
+		if item.Role == "assistant" && (strings.TrimSpace(item.ReasoningContent) != "" || len(item.NativeReplay) > 0) {
 			return true
 		}
 	}

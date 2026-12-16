@@ -1,4 +1,4 @@
-import type { UpstreamDebugInfo } from "@/shared/api/conversation-types";
+import type { MessageBranchReason, UpstreamDebugInfo } from "@/shared/api/conversation-types";
 import type { UIBlockState } from "@/shared/components/markdown/ui-blocks/ui-block-state";
 import type { ReasoningEffortLevel } from "@/entities/model";
 
@@ -153,11 +153,13 @@ export type ChatAreaMessage = {
   role: "user" | "assistant" | "system";
   contentType?: string;
   content: string;
-  branchReason: "default" | "retry" | "edit";
+  branchReason: MessageBranchReason;
   status?: string;
+  hasResumableWork?: boolean;
   runID?: string;
   platformModelName?: string;
   serverMessageID?: number;
+  parentServerMessageID?: number;
   createdAt?: string;
   updatedAt?: string;
   editedAt?: string | null;

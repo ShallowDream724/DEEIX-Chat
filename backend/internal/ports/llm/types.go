@@ -126,6 +126,17 @@ type CacheControl struct {
 // Message 定义发送给上游的消息结构。
 // Parts 非空时覆盖 Content 用于多模态内容。
 type Message struct {
+	// NativeReplay is the immutable, adapter-owned representation of one completed
+	// assistant step. Only the server can restore it from verified branch history.
+	NativeReplay          json.RawMessage `json:"-"`
+	NativeReasoningTokens int64           `json:"-"`
+	// Includes the adapter's replayed content and calls, excluding adjacent results.
+	NativeContentTokens int64 `json:"-"`
+	// ResumeControl marks a standalone, system-generated continue click. Any
+	// merged or edited user text must be delivered to the model.
+	ResumeControl bool `json:"-"`
+	// ReplaySourceID is used only while assembling the selected branch.
+	ReplaySourceID    uint   `json:"-"`
 	ProviderStateJSON string `json:"-"` // Server-owned provider continuation blocks; never caller options.
 	Role              string
 	Content           string        // 纯文本消息内容（Parts 为空时使用）
@@ -310,6 +321,9 @@ type ProcessItemReference struct {
 
 // GenerateOutput 定义上游推理结果。
 type GenerateOutput struct {
+	NativeReplay        json.RawMessage `json:"-"`
+	NativeContentTokens int64           `json:"-"`
+	ReasoningRemoved    bool            `json:"-"`
 	// A terminal event and its ordered, public Responses text are distinct from
 	// EOF and the generic text aggregation used by ordinary chat.
 	ResponseCompleted bool

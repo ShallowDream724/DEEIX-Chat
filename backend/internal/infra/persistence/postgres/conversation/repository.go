@@ -11,6 +11,7 @@ import (
 	domainconversation "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/conversation"
 	domainknowledgebase "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/knowledgebase"
 	domainuser "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/user"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/chatreplay"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/dberror"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/models"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/persistence/sqlitevec"
@@ -690,6 +691,9 @@ func (r *Repo) DeleteConversationByPublicID(ctx context.Context, userID uint, pu
 		if err := tx.Delete(&item).Error; err != nil {
 			return dberror.Translate(err)
 		}
+		if err := chatreplay.Clear(tx, tx.Model(&models.Message{}).Where("conversation_id = ? AND user_id = ?", item.ID, userID)); err != nil {
+			return err
+		}
 		if !deleteFiles {
 			return nil
 		}
@@ -1133,15 +1137,25 @@ func (r *Repo) UpdateMessageState(
 	errorCode string,
 	errorMessage string,
 ) error {
-	return dberror.Translate(r.db.WithContext(ctx).
-		Model(&models.Message{}).
-		Where("id = ?", messageID).
-		Updates(map[string]any{
+	update := func(tx *gorm.DB) error {
+		return tx.Model(&models.Message{}).Where("id = ?", messageID).Updates(map[string]any{
 			"status":        status,
 			"error_code":    errorCode,
 			"error_message": errorMessage,
-		}).
-		Error)
+		}).Error
+	}
+	db := r.db.WithContext(ctx)
+	switch status {
+	case "pending", "success", "interrupted", "canceled":
+		return dberror.Translate(update(db))
+	default:
+		return dberror.Translate(db.Transaction(func(tx *gorm.DB) error {
+			if err := update(tx); err != nil {
+				return err
+			}
+			return chatreplay.Clear(tx, tx.Model(&models.Message{}).Where("id = ?", messageID))
+		}))
+	}
 }
 
 // UpdateMessageContent 更新当前用户 user/assistant 消息正文并标记编辑时间。
@@ -1174,6 +1188,11 @@ func (r *Repo) UpdateMessageContent(
 			return result.Error
 		}
 		changed = result.RowsAffected > 0
+		if changed {
+			if err := chatreplay.Clear(tx, scope.Session(&gorm.Session{}).Model(&models.Message{})); err != nil {
+				return err
+			}
+		}
 		return scope.First(&item).Error
 	})
 	if err != nil {
@@ -1249,18 +1268,22 @@ func (r *Repo) InterruptPendingAssistantMessageByRunID(
 	errorCode string,
 	errorMessage string,
 ) (bool, error) {
-	result := r.db.WithContext(ctx).
-		Model(&models.Message{}).
-		Where("user_id = ? AND run_id = ? AND role = ? AND status = ?", userID, strings.TrimSpace(runID), "assistant", "pending").
-		Updates(map[string]any{
+	var updated bool
+	normalizedRunID := strings.TrimSpace(runID)
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		messages := tx.Model(&models.Message{}).Where("user_id = ? AND run_id = ? AND role = 'assistant'", userID, normalizedRunID)
+		result := messages.Session(&gorm.Session{}).Where("status = 'pending'").Updates(map[string]any{
 			"status":        "error",
 			"error_code":    strings.TrimSpace(errorCode),
 			"error_message": truncateText(strings.TrimSpace(errorMessage), 255),
 		})
-	if result.Error != nil {
-		return false, dberror.Translate(result.Error)
-	}
-	return result.RowsAffected > 0, nil
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		updated = true
+		return chatreplay.Clear(tx, messages.Where("status = 'error'"))
+	})
+	return updated && err == nil, dberror.Translate(err)
 }
 
 // UpdateAssistantMessageCompletion 回填 assistant 消息正文、用量与状态。
@@ -1297,11 +1320,12 @@ func (r *Repo) UpdateAssistantMessageCompletion(
 	if update.ReasoningEffort != nil {
 		updates["reasoning_effort"] = *update.ReasoningEffort
 	}
-	return dberror.Translate(r.db.WithContext(ctx).
-		Model(&models.Message{}).
-		Where("id = ?", messageID).
-		Updates(updates).
-		Error)
+	return dberror.Translate(r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockReplayCompletion(tx, update); err != nil {
+			return err
+		}
+		return updateAssistantCompletion(tx, messageID, update, updates)
+	}))
 }
 
 // CompleteAssistantMessageWithAttachments 原子写入助手附件，并同步用户用量与助手完成态。
@@ -1314,6 +1338,9 @@ func (r *Repo) CompleteAssistantMessageWithAttachments(
 	assistantAttachments []domainconversation.Attachment,
 ) error {
 	return dberror.Translate(r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockReplayCompletion(tx, assistantCompletion); err != nil {
+			return err
+		}
 		if len(assistantAttachments) > 0 {
 			if err := lockActiveFileObjectsForAttachments(tx, 0, assistantAttachments); err != nil {
 				return err
@@ -1378,9 +1405,7 @@ func (r *Repo) CompleteAssistantMessageWithAttachments(
 		if assistantCompletion.ReasoningEffort != nil {
 			updates["reasoning_effort"] = *assistantCompletion.ReasoningEffort
 		}
-		return tx.Model(&models.Message{}).
-			Where("id = ?", assistantMessageID).
-			Updates(updates).Error
+		return updateAssistantCompletion(tx, assistantMessageID, assistantCompletion, updates)
 	}))
 }
 
@@ -1392,6 +1417,9 @@ func (r *Repo) CompleteAssistantMessageWithGeneratedAttachments(
 	assistantAttachments []domainconversation.Attachment,
 ) error {
 	return dberror.Translate(r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockReplayCompletion(tx, assistantCompletion); err != nil {
+			return err
+		}
 		if len(assistantAttachments) > 0 {
 			if err := lockActiveFileObjectsForAttachments(tx, 0, assistantAttachments); err != nil {
 				return err
@@ -1439,9 +1467,7 @@ func (r *Repo) CompleteAssistantMessageWithGeneratedAttachments(
 		if assistantCompletion.ReasoningEffort != nil {
 			updates["reasoning_effort"] = *assistantCompletion.ReasoningEffort
 		}
-		return tx.Model(&models.Message{}).
-			Where("id = ?", assistantMessageID).
-			Updates(updates).Error
+		return updateAssistantCompletion(tx, assistantMessageID, assistantCompletion, updates)
 	}))
 }
 
@@ -1473,6 +1499,7 @@ func (r *Repo) ListMessages(ctx context.Context, conversationID uint, offset int
 		return nil, 0, dberror.Translate(err)
 	}
 	if err := r.db.WithContext(ctx).
+		Omit("provider_state_json").
 		Where("conversation_id = ?", conversationID).
 		Order("id ASC").
 		Offset(offset).
@@ -1508,6 +1535,7 @@ func (r *Repo) ListMessagesBeforeID(ctx context.Context, conversationID uint, be
 	}
 
 	if err := r.db.WithContext(ctx).
+		Omit("provider_state_json").
 		Where("conversation_id = ? AND id < ?", conversationID, beforeID).
 		Order("id DESC").
 		Limit(limit).
@@ -1529,7 +1557,7 @@ func (r *Repo) ListMessagesBeforeID(ctx context.Context, conversationID uint, be
 // ListMessagesForShare 查询分享快照可公开展示的消息。
 func (r *Repo) ListMessagesForShare(ctx context.Context, conversationID uint, publicIDs []string) ([]domainconversation.Message, error) {
 	items := make([]models.Message, 0)
-	query := r.db.WithContext(ctx).Where("conversation_id = ?", conversationID)
+	query := r.db.WithContext(ctx).Omit("provider_state_json").Where("conversation_id = ?", conversationID)
 	if len(publicIDs) > 0 {
 		query = query.Where("public_id IN ?", publicIDs)
 	}
@@ -2264,6 +2292,10 @@ func (r *Repo) GetMessageByID(ctx context.Context, conversationID uint, messageI
 // ListMessageAncestors 从指定消息向上遍历 parent_message_id 链，返回祖先消息（根到叶排列）。
 // 使用 WITH RECURSIVE CTE 一次往返代替原来最多 40 次单行查询（N+1 反模式）。
 func (r *Repo) ListMessageAncestors(ctx context.Context, conversationID uint, leafMessageID uint, maxDepth int) ([]domainconversation.Message, error) {
+	return r.ListMessageAncestorsWithReplayBudget(ctx, conversationID, leafMessageID, maxDepth, repository.MaxAssistantReplayReadBytes)
+}
+
+func (r *Repo) ListMessageAncestorsWithReplayBudget(ctx context.Context, conversationID, leafMessageID uint, maxDepth, replayBudget int) ([]domainconversation.Message, error) {
 	if maxDepth <= 0 {
 		maxDepth = 40
 	}
@@ -2271,31 +2303,60 @@ func (r *Repo) ListMessageAncestors(ctx context.Context, conversationID uint, le
 		maxDepth = maxAncestorQueryDepth
 	}
 
-	// WITH RECURSIVE：从叶节点沿 parent_message_id 向上递归，_depth 用于限制深度。
-	// 外层用 SELECT * 取全部列：GORM Scan 按列名映射并忽略未匹配的列，_depth 会被自然丢弃，
-	// 因此无需手写列清单（手写清单曾漏掉 reasoning_content 导致推理回传失效）。
-	// deleted_at IS NULL 保持软删除语义。
-	// 递归项约束 m.conversation_id：parent_message_id 上没有外键，「父消息同会话」仅靠
-	// 应用层保证，一旦被破坏，跨会话内容会进入 prompt 并被烤进压缩摘要反复重放。
-	const cteSQL = `
+	db := r.db.WithContext(ctx)
+	stmt := &gorm.Statement{DB: db}
+	if err := stmt.Parse(&models.Message{}); err != nil {
+		return nil, err
+	}
+	columns := make([]string, 0, len(stmt.Schema.DBNames))
+	for _, column := range stmt.Schema.DBNames {
+		switch column {
+		case "provider_state_json":
+			columns = append(columns, "CASE WHEN state_size <= max_size AND total_bytes <= ? THEN m.provider_state_json ELSE '' END AS provider_state_json")
+		case "reasoning_content":
+			columns = append(columns, "CASE WHEN (native_v1 OR native_v2) AND (state_size > max_size OR total_bytes > ?) THEN '' ELSE m.reasoning_content END AS reasoning_content")
+		default:
+			columns = append(columns, "m."+column)
+		}
+	}
+	// Recurse on IDs only, then project opaque state only after enforcing its byte budget.
+	// Constraining every ancestor to the conversation prevents a malformed parent link from crossing it.
+	cteSQL := fmt.Sprintf(`
 WITH RECURSIVE ancestors AS (
-    SELECT *, 1 AS _depth
+    SELECT id, parent_message_id, 1 AS depth
     FROM chat_messages
     WHERE id = ? AND conversation_id = ? AND deleted_at IS NULL
     UNION ALL
-    SELECT m.*, a._depth + 1
+    SELECT m.id, m.parent_message_id, a.depth + 1
     FROM chat_messages m
     INNER JOIN ancestors a ON m.id = a.parent_message_id
     WHERE a.parent_message_id IS NOT NULL
-      AND a._depth < ?
+      AND a.depth < ?
       AND m.conversation_id = ?
       AND m.deleted_at IS NULL
+), states AS (
+    SELECT a.id, a.depth, %s AS state_size,
+        substr(m.provider_state_json, 1, ?) = ? AS native_v1,
+        substr(m.provider_state_json, 1, ?) = ? AS native_v2
+    FROM ancestors a
+    JOIN chat_messages m ON m.id = a.id
+), sizes AS (
+    SELECT states.*, CASE WHEN native_v2 THEN CAST(? AS BIGINT) ELSE CAST(? AS BIGINT) END AS max_size
+    FROM states
+), bounded AS (
+    SELECT sizes.*, SUM(CASE WHEN state_size <= max_size THEN state_size ELSE 0 END) OVER (ORDER BY depth) AS total_bytes
+    FROM sizes
 )
-SELECT * FROM ancestors
-ORDER BY _depth DESC`
+SELECT %s
+FROM bounded b JOIN chat_messages m ON m.id = b.id
+ORDER BY b.depth DESC`, replayByteLength(db, "m.provider_state_json"), strings.Join(columns, ", "))
 
+	replayBudget = max(0, min(replayBudget, repository.MaxAssistantReplayReadBytes))
 	path := make([]models.Message, 0)
-	if err := r.db.WithContext(ctx).Raw(cteSQL, leafMessageID, conversationID, maxDepth, conversationID).Scan(&path).Error; err != nil {
+	if err := db.Raw(cteSQL, leafMessageID, conversationID, maxDepth, conversationID,
+		len(repository.AssistantReplayV1Prefix), repository.AssistantReplayV1Prefix,
+		len(repository.AssistantReplayManifestPrefix), repository.AssistantReplayManifestPrefix, repository.MaxAssistantReplayManifestBytes, 16<<20,
+		replayBudget, replayBudget).Scan(&path).Error; err != nil {
 		return nil, dberror.Translate(err)
 	}
 

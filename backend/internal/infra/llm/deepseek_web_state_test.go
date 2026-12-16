@@ -89,7 +89,7 @@ func TestDeepSeekWebContinuationPreservesKindAndSignatureOnAllProtocols(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	items := buildResponsesAPIInput([]portllm.Message{{Role: "assistant", Content: output.Text, ProviderStateJSON: output.ProviderStateJSON}}, nil)
+	items := buildResponsesAPIInput([]portllm.Message{{Role: "assistant", Content: output.Text, ProviderStateJSON: output.ProviderStateJSON}}, nil, portllm.AdapterOpenAIResponses, true)
 	if len(items) != 2 || items[0]["kind"] != "read_link" || items[0]["signature"] != "opaque-secret" {
 		t.Fatalf("Responses continuation lost: %#v", items)
 	}
