@@ -24,12 +24,21 @@ type Limits struct {
 	ImageBytes            int64 `json:"imageBytes"`
 	// ImageSingleBytes limits one prepared image before Base64 encoding.
 	ImageSingleBytes int64 `json:"imageSingleBytes"`
+	// Only set for providers with a verified per-recording limit.
+	AudioSingleBytes int64 `json:"-"`
 	NativeCount      int   `json:"nativeCount"`
 	NativeBytes      int64 `json:"nativeBytes"`
 	PDFSingleBytes   int64 `json:"pdfSingleBytes"`
 	PDFBytes         int64 `json:"pdfBytes"`
 	PDFPages         int   `json:"pdfPages"`
 	NonPDFBytes      int64 `json:"nonPDFBytes"`
+}
+
+func (l Limits) SingleAttachmentLimit(audio bool) int64 {
+	if audio && l.AudioSingleBytes > 0 && (l.AttachmentSingleBytes <= 0 || l.AudioSingleBytes < l.AttachmentSingleBytes) {
+		return l.AudioSingleBytes
+	}
+	return l.AttachmentSingleBytes
 }
 
 type overrides struct {

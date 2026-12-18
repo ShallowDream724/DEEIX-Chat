@@ -31,6 +31,7 @@ func EffectiveInputMediaLimits(route RouteConfig) inputlimits.Limits {
 		limits.ImageSingleBytes = smallerInputLimit(limits.ImageSingleBytes, rules.ImageEncodedBytes/4*3)
 	}
 	limits.PDFSingleBytes = smallerInputLimit(limits.PDFSingleBytes, rules.PDFSingleBytes)
+	limits.AudioSingleBytes = rules.AudioSingleBytes
 	limits.PDFBytes = smallerInputLimit(limits.PDFBytes, rules.PDFBytes)
 	limits.PDFPages = int(smallerInputLimit(int64(limits.PDFPages), int64(rules.PDFPages)))
 	return limits
@@ -52,7 +53,7 @@ func smallerInputLimit(left, right int64) int64 {
 // windows conservatively allow 100 images and 100 PDF pages.
 func ValidateProviderInput(route RouteConfig, input GenerateInput) error {
 	rules := inputlimits.Provider(route.Protocol, route.BaseURL, route.ContextWindowTokens)
-	limits := inputlimits.Limits{ImageCount: rules.ImageCount, PDFSingleBytes: rules.PDFSingleBytes, PDFBytes: rules.PDFBytes, PDFPages: rules.PDFPages}
+	limits := inputlimits.Limits{ImageCount: rules.ImageCount, AudioSingleBytes: rules.AudioSingleBytes, PDFSingleBytes: rules.PDFSingleBytes, PDFBytes: rules.PDFBytes, PDFPages: rules.PDFPages}
 	if err := ValidateInputMedia(limits, input); err != nil {
 		if rules.ConservativeUnknownWindow {
 			return fmt.Errorf("%w (conservative first-party limit: model context window is unknown)", err)

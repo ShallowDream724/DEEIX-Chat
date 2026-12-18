@@ -242,14 +242,15 @@ func previewRouteAttachmentMetadata(attachments []AttachmentInput, policy native
 			natives = append(natives, att)
 			attachmentCount.add(att, 1)
 			attachmentBytes.add(att, att.FileSize)
-			if limit := policy.InputLimits.AttachmentSingleBytes; limit > 0 && att.FileSize > limit {
+			kind := nativeInputKindOf(att)
+			if limit := policy.InputLimits.SingleAttachmentLimit(kind == nativeInputAudio); limit > 0 && att.FileSize > limit {
 				fileIssue(att, "attachmentSingleBytes", att.FileSize, limit)
 				reasons[att.FileID] = "budget_exceeded"
 			}
 			nativeCount.add(att, 1)
 			nativeBytes.add(att, att.FileSize)
 			requestBytes.add(att, ((att.FileSize+2)/3)*4)
-			if nativeInputKindOf(att) == nativeInputPDF {
+			if kind == nativeInputPDF {
 				pdfBytes.add(att, att.FileSize)
 				if att.PageCount > 0 {
 					pdfPages.add(att, int64(att.PageCount))

@@ -34,6 +34,7 @@ type ProviderRules struct {
 	ImageCount                int
 	ImageEncodedBytes         int64
 	ImageMaxDimension         int
+	AudioSingleBytes          int64
 	PDFSingleBytes            int64
 	PDFBytes                  int64
 	PDFPages                  int
@@ -63,7 +64,14 @@ func Provider(protocol, baseURL string, contextWindowTokens int) ProviderRules {
 		}
 		return rules
 	case "openai":
-		return ProviderRules{RequestBytes: 512_000_000, ImageCount: 1500, PDFSingleBytes: 49_999_999, PDFBytes: 50_000_000}
+		rules := ProviderRules{RequestBytes: 512_000_000, ImageCount: 1500, PDFSingleBytes: 49_999_999, PDFBytes: 50_000_000}
+		if strings.EqualFold(strings.TrimSpace(protocol), "openai_responses") {
+			// The 50 MiB limit includes the data URL prefix. All supported
+			// audio MIME types leave the same number of full Base64 quartets.
+			// https://developers.openai.com/api/docs/guides/audio-understanding#formats-and-limits
+			rules.AudioSingleBytes = (50<<20 - int64(len("data:audio/mpeg;base64,"))) / 4 * 3
+		}
+		return rules
 	case "google_generate_content":
 		return ProviderRules{PDFSingleBytes: 50_000_000}
 	default:

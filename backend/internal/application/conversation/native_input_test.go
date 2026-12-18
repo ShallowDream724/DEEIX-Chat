@@ -257,7 +257,11 @@ func TestResolveNativeInputPolicyForAudioAndVideo(t *testing.T) {
 			want: map[string]bool{"voice.mp3": true, "voice.m4a": false, "clip.mov": true}},
 		{name: "official openai chat", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://api.openai.com/v1", CatalogInputModalities: all},
 			want: map[string]bool{"voice.mp3": true, "voice.m4a": false, "clip.mov": false}},
-		{name: "openai responses has no audio input", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIResponses, BaseURL: "https://api.openai.com/v1", CatalogInputModalities: all},
+		{name: "official openai responses", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIResponses, BaseURL: "https://api.openai.com/v1", CatalogInputModalities: all},
+			want: map[string]bool{"voice.mp3": true, "voice.m4a": true, "clip.mov": false}},
+		{name: "responses relay without declaration", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIResponses, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: all},
+			want: map[string]bool{"voice.mp3": false, "voice.m4a": false, "clip.mov": false}},
+		{name: "responses admin disables audio", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIResponses, BaseURL: "https://api.openai.com/v1", CatalogInputModalities: all, ModelCapabilitiesJSON: `{"inputModalities":["text"]}`},
 			want: map[string]bool{"voice.mp3": false, "voice.m4a": false, "clip.mov": false}},
 		{name: "official openrouter chat", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenRouterChat, BaseURL: "https://openrouter.ai/api/v1", CatalogInputModalities: all},
 			want: map[string]bool{"voice.mp3": true, "voice.m4a": true, "clip.mov": true}},
@@ -277,6 +281,28 @@ func TestResolveNativeInputPolicyForAudioAndVideo(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestResponsesInlineAudioLimitRespectsRoute(t *testing.T) {
+	route := channel.ResolvedRoute{Protocol: llm.AdapterOpenAIResponses, BaseURL: "https://api.openai.com/v1",
+		ModelCapabilitiesJSON: `{"inputModalities":["audio"]}`}
+	voice := nativeMedia("voice.mp3", "audio/mpeg", 39_321_582)
+	official := resolveNativeInputPolicy(&route)
+	if len(selectNativeInputs([]AttachmentInput{voice}, official)) != 1 {
+		t.Fatal("last complete Base64 quartet should fit the 50 MiB URL")
+	}
+	voice.FileSize++
+	files := []AttachmentInput{voice}
+	reasons, issues := previewRouteAttachmentMetadata(files, official, false, false)
+	_, rejected := selectNativeInputsWithRejections(files, official)
+	if reasons[voice.FileID] != "budget_exceeded" || len(issues) != 1 || issues[0].Dimension != "attachmentSingleBytes" ||
+		!errors.Is(rejected[voice.FileID], llm.ErrInputTooLarge) {
+		t.Fatalf("preview and send must reject an oversized URL: %v %v %v", reasons, issues, rejected)
+	}
+	route.BaseURL = "https://relay.example.com/v1"
+	if len(selectNativeInputs(files, resolveNativeInputPolicy(&route))) != 1 {
+		t.Fatal("compatible endpoints use their own budgets")
 	}
 }
 

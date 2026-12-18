@@ -50,3 +50,26 @@ func TestWAVAllowlistAcceptsEquivalentMIMENames(t *testing.T) {
 		}
 	}
 }
+
+func TestAudioUploadDistinguishesContainerTracksAndAliases(t *testing.T) {
+	// WebM header, streaming Segment, Tracks and one or two TrackEntry elements.
+	const webm = "\x1a\x45\xdf\xa3\x87\x42\x82\x84webm\x18\x53\x80\x67\xff\x16\x54\xae\x6b"
+	const audio = "\xae\x83\x83\x81\x02"
+	const video = "\xae\x83\x83\x81\x01"
+	for _, tc := range []struct{ name, data, want string }{
+		{"voice.mp3", "ID3 audio", "audio/mpeg"},
+		{"voice.m4a", "\x00\x00\x00\x14ftypM4A \x00\x00\x00\x00mp42", "audio/mp4"},
+		{"renamed.m4a", "\x00\x00\x00\x14ftypisom\x00\x00\x00\x00mp42", "video/mp4"},
+		{"voice.webm", webm + "\x85" + audio, "audio/webm"},
+		{"mixed.webm", webm + "\x8a" + audio + video, "video/webm"},
+		{"truncated.webm", webm + "\x8a" + audio, "video/webm"},
+	} {
+		if got := detectContentMIME([]byte(tc.data), "audio/mp3", tc.name); got != tc.want {
+			t.Errorf("%s: detected %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	cfg := config.Config{FileAllowedMIMETypes: "audio/mp3"}
+	if !isAllowedMIME("audio/mpeg", cfg) || isAllowedMIME("audio/mp4", cfg) {
+		t.Fatal("MP3 aliases must match without allowing other formats")
+	}
+}

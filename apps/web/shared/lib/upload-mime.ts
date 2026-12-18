@@ -40,6 +40,17 @@ export function normalizeUploadMimeValue(raw: string): string {
     case "image/jpg":
     case "image/pjpeg": return "image/jpeg";
     case "image/x-png": return "image/png";
+    case "audio/mp3":
+    case "audio/x-mp3":
+    case "audio/mpeg3":
+    case "audio/x-mpeg-3": return "audio/mpeg";
+    case "audio/wave":
+    case "audio/x-wav":
+    case "audio/vnd.wave": return "audio/wav";
+    case "audio/m4a":
+    case "audio/x-m4a": return "audio/mp4";
+    case "audio/x-aiff": return "audio/aiff";
+    case "audio/x-flac": return "audio/flac";
     case "application/x-zip":
     case "application/x-zip-compressed": return "application/zip";
     case "application/x-rar":

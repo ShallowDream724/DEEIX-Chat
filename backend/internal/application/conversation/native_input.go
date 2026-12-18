@@ -10,6 +10,7 @@ import (
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/channel"
 	domainchannel "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/channel"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/pkg/filetype"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/pkg/textutil"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/objectstorage"
@@ -59,6 +60,8 @@ var (
 	geminiNativeVideoMIMEs = mimeSet("video/mp4", "video/mpeg", "video/mov", "video/avi", "video/x-flv", "video/mpg", "video/webm", "video/wmv", "video/3gpp")
 	// OpenAI Chat Completions input_audio 只接受 wav 与 mp3。
 	openAINativeAudioMIMEs = mimeSet("audio/wav", "audio/mp3")
+	// Responses 使用带 MIME 的音频 data URL。裸 PCM 还需要采样率，附件没有该元数据。
+	openAIResponsesAudioMIMEs = mimeSet("audio/wav", "audio/mp3", "audio/m4a", "audio/ogg", "audio/webm")
 	// OpenRouter Chat Completions：input_audio 与 video_url（data URL）。
 	openRouterNativeAudioMIMEs = mimeSet("audio/wav", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac", "audio/m4a")
 	openRouterNativeVideoMIMEs = mimeSet("video/mp4", "video/mpeg", "video/mov", "video/webm")
@@ -74,20 +77,11 @@ func mimeSet(values ...string) map[string]struct{} {
 
 // nativeInputMIME 把附件 MIME 归一化为协议文档使用的写法（如 audio/mpeg → audio/mp3、video/quicktime → video/mov）。
 func nativeInputMIME(att AttachmentInput) string {
-	mime := strings.ToLower(strings.TrimSpace(textutil.FirstNonEmpty(att.DetectedMIME, att.MimeType)))
-	if index := strings.Index(mime, ";"); index > 0 {
-		mime = strings.TrimSpace(mime[:index])
-	}
+	mime := filetype.NormalizeAudioMIME(textutil.FirstNonEmpty(att.DetectedMIME, att.MimeType))
 	switch mime {
-	case "audio/mpeg", "audio/mpeg3", "audio/x-mpeg-3":
+	case "audio/mpeg":
 		return "audio/mp3"
-	case "audio/x-wav", "audio/wave", "audio/vnd.wave":
-		return "audio/wav"
-	case "audio/x-aiff":
-		return "audio/aiff"
-	case "audio/x-flac":
-		return "audio/flac"
-	case "audio/mp4", "audio/x-m4a":
+	case "audio/mp4":
 		return "audio/m4a"
 	case "video/quicktime":
 		return "video/mov"
@@ -239,16 +233,18 @@ func resolveNativeInputPolicy(route *channel.ResolvedRoute, configuration ...str
 
 // nativeProtocolSupportFor 返回路由协议能以原生内容块发送的类型，并按上游可信度收敛。
 func nativeProtocolSupportFor(route *channel.ResolvedRoute, explicit bool) nativeProtocolSupport {
-	switch llm.NormalizeAdapter(route.Protocol) {
+	adapter := llm.NormalizeAdapter(route.Protocol)
+	switch adapter {
 	case llm.AdapterAnthropicMessages:
 		return nativeProtocolSupport{pdf: true}
 	case llm.AdapterGoogleGenerateContent:
 		return nativeProtocolSupport{pdf: true, audioMIMEs: geminiNativeAudioMIMEs, videoMIMEs: geminiNativeVideoMIMEs}
-	case llm.AdapterOpenAIResponses:
-		return nativeProtocolSupport{pdf: explicit || isOfficialOpenAIBaseURL(route.BaseURL)}
-	case llm.AdapterOpenAIChatCompletions:
+	case llm.AdapterOpenAIResponses, llm.AdapterOpenAIChatCompletions:
 		if !explicit && !isOfficialOpenAIBaseURL(route.BaseURL) {
 			return nativeProtocolSupport{}
+		}
+		if adapter == llm.AdapterOpenAIResponses {
+			return nativeProtocolSupport{pdf: true, audioMIMEs: openAIResponsesAudioMIMEs}
 		}
 		return nativeProtocolSupport{pdf: true, audioMIMEs: openAINativeAudioMIMEs}
 	case llm.AdapterOpenRouterChat:
@@ -332,7 +328,10 @@ func selectNativeInputsWithRejections(attachments []AttachmentInput, policy nati
 		seen[fileID] = struct{}{}
 		totalBytes += att.FileSize
 		encodedBytes += ((att.FileSize + 2) / 3) * 4
-		if nativeInputKindOf(att) == nativeInputPDF {
+		kind := nativeInputKindOf(att)
+		if limit := policy.InputLimits.SingleAttachmentLimit(kind == nativeInputAudio); limit > 0 && att.FileSize > limit {
+			rejected[fileID] = llm.NewInputLimitError("attachmentSingleBytes", att.FileSize, limit)
+		} else if kind == nativeInputPDF {
 			if budget.PDFSingleBytes > 0 && att.FileSize > budget.PDFSingleBytes {
 				rejected[fileID] = llm.NewInputLimitError("pdfSingleBytes", att.FileSize, budget.PDFSingleBytes)
 			} else if budget.PDFPages > 0 && att.PageCount <= 0 {

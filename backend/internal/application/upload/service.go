@@ -864,7 +864,7 @@ func normalizePurpose(raw string) string {
 }
 
 func normalizeDetectedMIME(detected string, fileName string) string {
-	value := normalizeMIMEValue(filetype.NormalizeArchiveMIME(detected))
+	value := normalizeMIMEValue(detected)
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(strings.TrimSpace(fileName)), "."))
 	// Text extensions refine verified text; a renamed unknown binary must keep
 	// its detected MIME so that the authoritative allowlist can reject it.
@@ -947,15 +947,7 @@ func normalizeDetectedMIME(detected string, fileName string) string {
 }
 
 func normalizeMIMEValue(raw string) string {
-	value := strings.ToLower(strings.TrimSpace(raw))
-	if idx := strings.Index(value, ";"); idx > 0 {
-		value = strings.TrimSpace(value[:idx])
-	}
-	switch value {
-	case "audio/wave", "audio/x-wav", "audio/vnd.wave":
-		return "audio/wav"
-	}
-	return value
+	return filetype.NormalizeAudioMIME(filetype.NormalizeArchiveMIME(raw))
 }
 
 func isActiveFileExtension(ext string) bool {
@@ -1000,6 +992,9 @@ func detectContentMIME(header []byte, _ string, fileName string) string {
 		}
 		return detected
 	}
+	if audio := filetype.AudioContainerMIME(header); audio != "" {
+		return audio
+	}
 	detected := http.DetectContentType(header)
 	// Recognized media/PDF signatures must win over user-controlled extensions.
 	if strings.HasPrefix(detected, "image/") || strings.HasPrefix(detected, "audio/") ||
@@ -1040,7 +1035,7 @@ func isAllowedMIME(mimeType string, cfg config.Config) bool {
 	items := strings.Split(cfg.FileAllowedMIMETypes, ",")
 	allowed := make(map[string]struct{}, len(items))
 	for _, item := range items {
-		value := normalizeMIMEValue(filetype.NormalizeArchiveMIME(item))
+		value := normalizeMIMEValue(item)
 		if value == "" {
 			continue
 		}
@@ -1049,7 +1044,7 @@ func isAllowedMIME(mimeType string, cfg config.Config) bool {
 	if len(allowed) == 0 {
 		return true
 	}
-	_, ok := allowed[normalizeMIMEValue(filetype.NormalizeArchiveMIME(mimeType))]
+	_, ok := allowed[normalizeMIMEValue(mimeType)]
 	return ok
 }
 

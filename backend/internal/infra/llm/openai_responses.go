@@ -2,11 +2,10 @@ package llm
 
 import (
 	"context"
-	"encoding/base64"
 	"strings"
 
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/pkg/filetype"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/pkg/textutil"
-
 	portllm "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
 )
 
@@ -307,10 +306,19 @@ func buildResponsesAPIContent(msg portllm.Message, promptCache *openAIPromptCach
 			if mime == "" {
 				mime = "image/jpeg"
 			}
-			b64 := base64.StdEncoding.EncodeToString(part.Data)
 			block := map[string]any{
 				"type":      "input_image",
-				"image_url": "data:" + mime + ";base64," + b64,
+				"image_url": nativeDataURL(mime, part.Data),
+			}
+			appendOpenAIPromptCacheBreakpoint(block, part.CacheControl, promptCache)
+			parts = append(parts, block)
+		case portllm.ContentPartAudio:
+			if normalizeRole(msg.Role) != "user" || len(part.Data) == 0 {
+				continue
+			}
+			block := map[string]any{
+				"type":      "input_audio",
+				"audio_url": nativeDataURL(filetype.NormalizeAudioMIME(part.MimeType), part.Data),
 			}
 			appendOpenAIPromptCacheBreakpoint(block, part.CacheControl, promptCache)
 			parts = append(parts, block)

@@ -62,7 +62,7 @@ func ValidateInputMedia(limits inputlimits.Limits, input GenerateInput) error {
 				if size < 0 {
 					return fmt.Errorf("invalid attachment size")
 				}
-				if err := checkMediaBudget("attachmentSingleBytes", size, limits.AttachmentSingleBytes); err != nil {
+				if err := checkMediaBudget("attachmentSingleBytes", size, limits.SingleAttachmentLimit(part.Kind == ContentPartAudio)); err != nil {
 					return err
 				}
 			}

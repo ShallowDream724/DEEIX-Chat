@@ -37,6 +37,8 @@ test("MIME aliases match equivalent administrator entries", () => {
     "application/x-rar-compressed": "application/vnd.rar", "application/x-gzip": "application/gzip",
     "application/bzip2": "application/x-bzip2", "application/x-zstd": "application/zstd",
     "image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg", "image/x-png": "image/png",
+    "audio/mp3": "audio/mpeg", "audio/x-mp3": "audio/mpeg",
+    "audio/x-m4a": "audio/mp4", "audio/x-wav": "audio/wav",
   })) assert.equal(normalizeUploadMimeValue(raw), want);
 });
 

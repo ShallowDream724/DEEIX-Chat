@@ -127,6 +127,11 @@ func stageUploadedFile(
 
 	bufferedReader := bufio.NewReader(reader)
 	header, _ := bufferedReader.Peek(512)
+	// WebM's track table can follow a seek index. Stay within the existing
+	// reader buffer and the upload budget even for untrusted containers.
+	if len(header) >= 4 && string(header[:4]) == "\x1a\x45\xdf\xa3" {
+		header, _ = bufferedReader.Peek(int(min(int64(bufferedReader.Size()), maxUploadBytes)))
+	}
 	detectedMIME := detectContentMIME(header, declaredMIME, fileName)
 	if detectedMaxBytes != nil {
 		maxUploadBytes = detectedMaxBytes(detectedMIME)
