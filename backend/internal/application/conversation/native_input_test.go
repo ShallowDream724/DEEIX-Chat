@@ -25,7 +25,8 @@ func TestResolveNativeInputPolicy(t *testing.T) {
 		{name: "anthropic catalog pdf on any base url", route: channel.ResolvedRoute{Protocol: llm.AdapterAnthropicMessages, BaseURL: "https://relay.example.com", CatalogInputModalities: pdfCatalog}, wantImage: true, wantPDF: true},
 		{name: "gemini catalog pdf", route: channel.ResolvedRoute{Protocol: llm.AdapterGoogleGenerateContent, CatalogInputModalities: pdfCatalog}, wantImage: true, wantPDF: true},
 		{name: "official openai", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIResponses, BaseURL: "https://api.openai.com/v1", CatalogInputModalities: pdfCatalog}, wantImage: true, wantPDF: true},
-		{name: "openai-compatible relay needs explicit declaration", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: pdfCatalog}, wantImage: true},
+		{name: "openai-compatible relay follows catalog", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: pdfCatalog}, wantImage: true, wantPDF: true},
+		{name: "openrouter responses relay follows catalog", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenRouterResponses, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: pdfCatalog}, wantImage: true, wantPDF: true},
 		{name: "openai-compatible relay with explicit declaration", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://relay.example.com/v1", ModelCapabilitiesJSON: `{"inputModalities":["image","pdf"]}`}, wantImage: true, wantPDF: true},
 		{name: "official openrouter", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenRouterChat, BaseURL: "https://openrouter.ai/api/v1", CatalogInputModalities: pdfCatalog}, wantImage: true, wantPDF: true},
 		{name: "protocol without document blocks", route: channel.ResolvedRoute{Protocol: llm.AdapterXAIResponses, BaseURL: "https://api.x.ai/v1", CatalogInputModalities: pdfCatalog}, wantImage: true},
@@ -92,7 +93,7 @@ func TestBuildMessageRoutePromptSendsNativePDFPerRoute(t *testing.T) {
 	}
 
 	native, err := service.buildMessageRoutePrompt(t.Context(), &channel.ResolvedRoute{
-		Protocol: llm.AdapterAnthropicMessages, CatalogInputModalities: []string{"text", "image", "pdf"},
+		Protocol: llm.AdapterOpenAIResponses, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: []string{"text", "image", "pdf"},
 	}, input)
 	if err != nil {
 		t.Fatalf("build native prompt: %v", err)
@@ -114,17 +115,18 @@ func TestBuildMessageRoutePromptSendsNativePDFPerRoute(t *testing.T) {
 
 	fallback, err := service.buildMessageRoutePrompt(t.Context(), &channel.ResolvedRoute{
 		Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: []string{"text", "image", "pdf"},
+		ModelCapabilitiesJSON: `{"inputModalities":["text","image"]}`,
 	}, input)
 	if err != nil {
 		t.Fatalf("build fallback prompt: %v", err)
 	}
 	for _, part := range fallback.Messages[len(fallback.Messages)-1].Parts {
 		if part.Kind == llm.ContentPartDocument {
-			t.Fatalf("relay routes must not receive native documents, got %#v", part)
+			t.Fatalf("disabling PDF must prevent original delivery, got %#v", part)
 		}
 	}
 	if documents, _ := turnParts(t, fallback.Messages[len(fallback.Messages)-1]); !strings.Contains(documents, "提取文本") {
-		t.Fatalf("relay routes fall back to extracted text, got %q", documents)
+		t.Fatalf("disabling PDF should fall back to extracted text, got %q", documents)
 	}
 }
 
@@ -184,7 +186,7 @@ func TestAttachmentRouteTraceShowsNativeAndUnsupportedFiles(t *testing.T) {
 
 	// 故障转移到另一条路由：重新判断，但已读取（或读取失败）的文件不再访问存储。
 	opens := provider.opens
-	relay := &channel.ResolvedRoute{Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: []string{"text", "image", "pdf"}}
+	relay := &channel.ResolvedRoute{Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: []string{"text", "image"}}
 	trace.resolveFinal(t.Context(), service, relay, files, cache, relayPrompt, config.Config{})
 	groups = trace.payload.FileGroupRefs
 	if len(groups.Native) != 0 || len(groups.DirectImages) != 1 || len(groups.Adaptive) != 2 {
@@ -242,7 +244,7 @@ func nativeMedia(fileID string, mime string, size int64) AttachmentInput {
 }
 
 // 音视频按协议与格式判断：Gemini 内联音视频；OpenAI Chat 只收 wav / mp3 且不收视频；OpenRouter 收视频；
-// 中转站需显式声明；模型不支持的模态不发送。
+// 官方地址和兼容地址使用相同的模态与格式规则。
 func TestResolveNativeInputPolicyForAudioAndVideo(t *testing.T) {
 	all := []string{"text", "image", "pdf", "audio", "video"}
 	mp3 := nativeMedia("voice.mp3", "audio/mpeg", 1024)
@@ -259,14 +261,16 @@ func TestResolveNativeInputPolicyForAudioAndVideo(t *testing.T) {
 			want: map[string]bool{"voice.mp3": true, "voice.m4a": false, "clip.mov": false}},
 		{name: "official openai responses", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIResponses, BaseURL: "https://api.openai.com/v1", CatalogInputModalities: all},
 			want: map[string]bool{"voice.mp3": true, "voice.m4a": true, "clip.mov": false}},
-		{name: "responses relay without declaration", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIResponses, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: all},
-			want: map[string]bool{"voice.mp3": false, "voice.m4a": false, "clip.mov": false}},
+		{name: "responses relay follows catalog", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIResponses, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: all},
+			want: map[string]bool{"voice.mp3": true, "voice.m4a": true, "clip.mov": false}},
 		{name: "responses admin disables audio", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIResponses, BaseURL: "https://api.openai.com/v1", CatalogInputModalities: all, ModelCapabilitiesJSON: `{"inputModalities":["text"]}`},
 			want: map[string]bool{"voice.mp3": false, "voice.m4a": false, "clip.mov": false}},
 		{name: "official openrouter chat", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenRouterChat, BaseURL: "https://openrouter.ai/api/v1", CatalogInputModalities: all},
 			want: map[string]bool{"voice.mp3": true, "voice.m4a": true, "clip.mov": true}},
-		{name: "relay without declaration", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenRouterChat, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: all},
-			want: map[string]bool{"voice.mp3": false, "voice.m4a": false, "clip.mov": false}},
+		{name: "openrouter relay follows catalog", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenRouterChat, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: all},
+			want: map[string]bool{"voice.mp3": true, "voice.m4a": true, "clip.mov": true}},
+		{name: "chat relay follows catalog", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: all},
+			want: map[string]bool{"voice.mp3": true, "voice.m4a": false, "clip.mov": false}},
 		{name: "relay with declaration", route: channel.ResolvedRoute{Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://relay.example.com/v1", ModelCapabilitiesJSON: `{"inputModalities":["audio"]}`},
 			want: map[string]bool{"voice.mp3": true, "voice.m4a": false, "clip.mov": false}},
 		{name: "model without audio", route: channel.ResolvedRoute{Protocol: llm.AdapterGoogleGenerateContent, CatalogInputModalities: []string{"text", "video"}},

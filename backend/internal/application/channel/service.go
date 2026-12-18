@@ -184,7 +184,9 @@ type ResolvedRoute struct {
 	// 与显式声明、旧配置推断的优先级由请求链路统一裁决。
 	CatalogReasoning *domainchannel.ReasoningCapability
 	// CatalogInputModalities 为 models.dev 目录中该模型声明的输入模态；只在模型未显式声明 inputModalities 时生效。
-	CatalogInputModalities          []string
+	CatalogInputModalities []string
+	// CatalogContextWindow comes from the active catalog or the Chat01 adapter default.
+	CatalogContextWindow            int
 	UpstreamCbFailureThreshold      int
 	UpstreamCbModelThreshold        int
 	UpstreamCbThresholdLogic        string
@@ -203,6 +205,11 @@ type ResolvedRoute struct {
 	// llm.RouteConfig，使请求只走强制 SSRF 防护、不跟随重定向的客户端。
 	UntrustedEndpoint  bool
 	routeAffinityScope domainchannel.RouteAffinityScope
+}
+
+// ModelCaps resolves the route's context and output limits for the current request.
+func (r *ResolvedRoute) ModelCaps(fallbackContextWindow int) domainchannel.ResolvedModelCaps {
+	return domainchannel.ResolveModelCapsWithCatalog(r.UpstreamModel, r.ModelCapabilitiesJSON, r.CatalogContextWindow, fallbackContextWindow)
 }
 
 type RouteBinding = domainchannel.RouteBinding

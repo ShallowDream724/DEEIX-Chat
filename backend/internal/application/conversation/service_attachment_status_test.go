@@ -38,7 +38,7 @@ func retrieveAttachmentStatus(t *testing.T, embedErr error, candidates []model.F
 		ragSvc: apprag.NewServiceWithRuntime(config.NewRuntime(cfg), &attachmentStatusRAGRepository{candidates: candidates}, nil, attachmentStatusEmbedding{err: embedErr}),
 		logger: zap.NewNop(),
 	}
-	plan := buildConversationFileContextPlan(attachmentStatusFiles(), "rag", cfg, "custom-model", "", true)
+	plan := buildConversationFileContextPlan(attachmentStatusFiles(), "rag", cfg, 0, true)
 	if len(plan.RAGAttachments) != 4 {
 		t.Fatalf("expected every file to be retrieval-backed, got %#v", plan.RAGAttachments)
 	}

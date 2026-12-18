@@ -2,6 +2,35 @@ package channel
 
 import "testing"
 
+func TestContextWindowUsesActiveCatalogBeforeLegacyAutomaticSnapshot(t *testing.T) {
+	const stale = `{"contextWindow":64000,"_deeixContextWindowMode":"auto","maxOutputTokens":2048}`
+	const manual = `{"contextWindow":32000,"_deeixContextWindowMode":"manual","maxOutputTokens":2048}`
+	const legacy = `{"context_window_tokens":48000,"maxOutputTokens":2048}`
+	const onlyOutput = `{"maxOutputTokens":2048}`
+	tests := []struct {
+		name, capabilities        string
+		catalog, display, runtime int
+		source                    ModelCapsSource
+	}{
+		{"automatic uses active catalog", stale, 200_000, 200_000, 200_000, ModelCapsSourceDynamicCatalog},
+		{"automatic remembers previous match", stale, 0, 64_000, 64_000, ModelCapsSourceCatalogSnapshot},
+		{"manual takes priority", manual, 200_000, 32_000, 32_000, ModelCapsSourceCapabilities},
+		{"legacy override stays explicit", legacy, 200_000, 48_000, 48_000, ModelCapsSourceCapabilities},
+		{"unknown uses runtime fallback only", onlyOutput, 1000, 0, 128_000, ModelCapsSourceFallback},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			caps := ResolveModelCapsWithCatalog("relay-only", test.capabilities, test.catalog, 128_000)
+			if caps.ContextWindow != test.runtime || caps.Source != test.source || caps.InputBudget(0) != test.runtime-2048 {
+				t.Fatalf("unexpected runtime capability: %+v", caps)
+			}
+			if display := ResolveDisplayContextWindow(test.capabilities, test.catalog); display != test.display {
+				t.Fatalf("display context window = %d, want %d", display, test.display)
+			}
+		})
+	}
+}
+
 func TestResolveModelCapsUsesCatalogAndConservativeFallback(t *testing.T) {
 	tests := []struct {
 		name   string

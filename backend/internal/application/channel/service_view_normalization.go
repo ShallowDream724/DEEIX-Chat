@@ -73,7 +73,14 @@ func (s *Service) toModelView(item repository.ChannelModelListRow) ModelView {
 	if s != nil && s.cfg != nil {
 		fallbackContextWindow = s.cfg.Snapshot().ContextWindowFallbackTokens
 	}
-	resolvedCaps := domainchannel.ResolveModelCapsFromCapabilitiesWithFallback(item.PlatformModelName, item.CapabilitiesJSON, fallbackContextWindow)
+	protocolKeys := modelReasoningProtocolKeys(item.ProtocolsJSON)
+	catalogWindow := 0
+	if onlyChat01Protocols(protocolKeys) {
+		catalogWindow = domainchannel.Chat01DefaultContextWindow
+	} else if entry := s.ModelCapabilityResolver().catalogModelMetadata(item.PlatformModelName, item.Vendor, protocolKeys, false); entry != nil {
+		catalogWindow = entry.ContextWindow
+	}
+	resolvedCaps := domainchannel.ResolveModelCapsWithCatalog(item.PlatformModelName, item.CapabilitiesJSON, catalogWindow, fallbackContextWindow)
 	return ModelView{
 		ID:                 item.ID,
 		PlatformModelName:  item.PlatformModelName,

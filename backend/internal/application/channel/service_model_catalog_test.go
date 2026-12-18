@@ -255,38 +255,43 @@ func TestModelReasoningResolverUsesCatalogAsFallback(t *testing.T) {
 }
 
 func TestCatalogReasoningForRoute(t *testing.T) {
-	service := newCatalogTestService(t, nil)
+	resolver := newCatalogTestService(t, nil).ModelCapabilityResolver()
 	route := &ResolvedRoute{PlatformModelName: "claude-sonnet-4-5", ModelVendor: "anthropic", Protocol: "anthropic", ModelCapabilitiesJSON: `{}`}
-	capability := service.catalogReasoningForRoute(route)
-	if capability == nil || capability.Format != domainchannel.ReasoningFormatAnthropicBudget {
+	resolver.applyRouteCatalogMetadata(route, route.PlatformModelName, []string{"anthropic"}, false)
+	if capability := route.CatalogReasoning; capability == nil || capability.Format != domainchannel.ReasoningFormatAnthropicBudget {
 		t.Fatalf("expected anthropic budget capability, got %#v", capability)
 	}
+	route.CatalogReasoning = nil
 	route.ModelCapabilitiesJSON = `{"reasoning":{"format":"anthropic_effort","levels":["low"],"default":"low"}}`
-	if capability := service.catalogReasoningForRoute(route); capability != nil {
+	resolver.applyRouteCatalogMetadata(route, route.PlatformModelName, []string{"anthropic"}, false)
+	if capability := route.CatalogReasoning; capability != nil {
 		t.Fatalf("expected explicit declaration to skip catalog lookup, got %#v", capability)
 	}
 }
 
 func TestCatalogInputModalitiesForRouteAndResolver(t *testing.T) {
 	service := newCatalogTestService(t, nil)
+	resolver := service.ModelCapabilityResolver()
 
 	claude := &ResolvedRoute{PlatformModelName: "claude-sonnet-4-5", ModelVendor: "anthropic", Protocol: "anthropic", ModelCapabilitiesJSON: `{}`}
-	if got := strings.Join(service.catalogInputModalitiesForRoute(claude), ","); got != "text,image,pdf" {
+	resolver.applyRouteCatalogMetadata(claude, claude.PlatformModelName, []string{"anthropic"}, false)
+	if got := strings.Join(claude.CatalogInputModalities, ","); got != "text,image,pdf" {
 		t.Fatalf("expected catalog modalities for claude, got %q", got)
 	}
 	deepseek := &ResolvedRoute{PlatformModelName: "deepseek-chat", ModelVendor: "deepseek", Protocol: "openai_chat_completions"}
-	if got := strings.Join(service.catalogInputModalitiesForRoute(deepseek), ","); got != "text" {
+	resolver.applyRouteCatalogMetadata(deepseek, deepseek.PlatformModelName, []string{"openai"}, false)
+	if got := strings.Join(deepseek.CatalogInputModalities, ","); got != "text" {
 		t.Fatalf("expected text-only catalog entry, got %q", got)
 	}
-	if capability := service.catalogReasoningForRoute(deepseek); capability != nil {
+	if capability := deepseek.CatalogReasoning; capability != nil {
 		t.Fatalf("modality-only entries must not produce reasoning, got %#v", capability)
 	}
 	unknown := &ResolvedRoute{PlatformModelName: "in-house-model", ModelVendor: "custom", Protocol: "openai_chat_completions"}
-	if got := service.catalogInputModalitiesForRoute(unknown); got != nil {
+	resolver.applyRouteCatalogMetadata(unknown, unknown.PlatformModelName, []string{"openai"}, false)
+	if got := unknown.CatalogInputModalities; got != nil {
 		t.Fatalf("unmatched models must stay unknown, got %#v", got)
 	}
 
-	resolver := service.ModelCapabilityResolver()
 	info := resolver.Resolve(ModelView{PlatformModelName: "claude-sonnet-4-5", Vendor: "anthropic", ProtocolsJSON: `["anthropic"]`, CapabilitiesJSON: `{}`})
 	if info.InputModalities.Source != domainchannel.InputModalitiesSourceCatalog || !info.InputModalities.Supports(domainchannel.InputModalityPDF) {
 		t.Fatalf("expected catalog modalities on the model view, got %#v", info.InputModalities)

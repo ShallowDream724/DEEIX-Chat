@@ -70,6 +70,11 @@ func TestNativeReadinessChecksAllRoutesAndFileOwnership(t *testing.T) {
 	}
 	routes.routes = append(routes.routes, &channel.ResolvedRoute{Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://relay.example.com", CatalogInputModalities: []string{"pdf"}})
 	result, err = service.GetNativeReadiness(t.Context(), input)
+	if err != nil || !result.Files[0].Eligible || result.Files[0].NativeSupport != "" {
+		t.Fatalf("catalog PDF must be ready on both routes: %#v, %v", result, err)
+	}
+	routes.routes[1].CatalogInputModalities = []string{"text"}
+	result, err = service.GetNativeReadiness(t.Context(), input)
 	if err != nil || result.Files[0].Eligible || result.Files[0].NativeSupport != "partial" || result.Files[0].NativeFileType != "pdf" {
 		t.Fatalf("heterogeneous routes cannot promise native readiness: %#v, %v", result, err)
 	}
@@ -142,7 +147,7 @@ func TestNativePendingFilesBypassExtractionAndRAG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := buildConversationFileContextPlan(hydrated, "rag", config.Config{RAGEnabled: true, EmbeddingEnabled: true}, "", "", true)
+	plan := buildConversationFileContextPlan(hydrated, "rag", config.Config{RAGEnabled: true, EmbeddingEnabled: true}, 0, true)
 	if len(plan.RAGAttachments) != 0 || len(plan.FullAttachments) != 0 || len(plan.Attachments) != 1 {
 		t.Fatalf("native inputs must be excluded from extraction contexts: %#v", plan)
 	}

@@ -79,6 +79,8 @@ func (s *Service) PreviewRoutes(ctx context.Context, input ResolveRouteInput) ([
 	if err != nil {
 		return nil, err
 	}
+	catalog := s.ModelCapabilityResolver()
+	protocolKeys := activeModelProtocolKeys(rows)
 	routes := make([]*ResolvedRoute, 0, len(rows))
 	for _, row := range rows {
 		if row.UpstreamModelID == 0 || strings.TrimSpace(row.BindingCode) == "" || strings.TrimSpace(row.UpstreamModelName) == "" || !IsRouteAllowedForTask(input.TaskType, row.ModelKindsJSON, row.Protocol) || !llm.IsImplementedAdapter(row.Protocol) {
@@ -91,7 +93,7 @@ func (s *Service) PreviewRoutes(ctx context.Context, input ResolveRouteInput) ([
 			continue
 		}
 		route := buildResolvedRoute(row, "")
-		route.CatalogInputModalities = s.catalogInputModalitiesForRoute(route)
+		catalog.applyRouteCatalogMetadata(route, route.PlatformModelName, protocolKeys, false)
 		routes = append(routes, route)
 	}
 	if len(routes) == 0 {
@@ -104,6 +106,7 @@ func (s *Service) resolveAuthorizedRoute(ctx context.Context, input ResolveRoute
 	if len(rows) == 0 {
 		return nil, ErrRouteNotFound
 	}
+	protocolKeys := activeModelProtocolKeys(rows)
 
 	excludedRouteIDs := makeRouteIDSet(input.ExcludedRouteIDs)
 	available := make([]repository.ChannelUpstreamRouteRow, 0, len(rows))
@@ -224,8 +227,7 @@ func (s *Service) resolveAuthorizedRoute(ctx context.Context, input ResolveRoute
 			resolved := buildResolvedRoute(row, key.value)
 			resolved.CredentialFingerprint = key.fingerprint
 			resolved.routeAffinityScope = preferences.scope
-			resolved.CatalogReasoning = s.catalogReasoningForRoute(resolved)
-			resolved.CatalogInputModalities = s.catalogInputModalitiesForRoute(resolved)
+			s.ModelCapabilityResolver().applyRouteCatalogMetadata(resolved, resolved.PlatformModelName, protocolKeys, false)
 			resolved.UpstreamProbeGranted = upstreamState == "half_open_granted"
 			resolved.ModelProbeGranted = modelState == "half_open_granted"
 			return resolved, nil
@@ -236,6 +238,14 @@ func (s *Service) resolveAuthorizedRoute(ctx context.Context, input ResolveRoute
 		return nil, &RoutesRateLimitedError{RetryAfter: shortestRateLimitBackoff}
 	}
 	return nil, ErrAllRoutesUnavailable
+}
+
+func activeModelProtocolKeys(rows []repository.ChannelUpstreamRouteRow) []string {
+	protocols := make([]string, 0, len(rows))
+	for _, row := range rows {
+		protocols = append(protocols, row.Protocol)
+	}
+	return normalizeReasoningProtocolKeys(protocols)
 }
 
 func makeRouteIDSet(routeIDs []uint) map[uint]struct{} {

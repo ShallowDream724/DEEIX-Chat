@@ -68,7 +68,7 @@ func resolvedRouteContextWindow(route *channel.ResolvedRoute) int {
 	if route == nil {
 		return 0
 	}
-	caps := domainchannel.ResolveModelCapsFromCapabilitiesWithFallback(route.UpstreamModel, route.ModelCapabilitiesJSON, 0)
+	caps := route.ModelCaps(0)
 	if caps.Source == domainchannel.ModelCapsSourceFallback {
 		return 0
 	}
@@ -563,7 +563,7 @@ func (s *Service) sendMessageInternal(
 	currentAttachments := filterCurrentAttachments(conversationAttachments)
 	userMessage.Attachments = marshalAttachmentSnapshots(currentAttachments)
 
-	fileContextPlan := buildConversationFileContextPlan(conversationAttachments, fileMode, cfg, route.UpstreamModel, route.ModelCapabilitiesJSON, capability.RAGAvailable)
+	fileContextPlan := buildConversationFileContextPlan(conversationAttachments, fileMode, cfg, route.ModelCaps(cfg.ContextWindowFallbackTokens).InputBudget(0), capability.RAGAvailable)
 	if err = validatePlannedFileContext(fileContextPlan.Attachments, cfg); err != nil {
 		retErr = err
 		return nil, err
@@ -815,7 +815,8 @@ func (s *Service) sendMessageInternal(
 		Messages: contextMessages, ExistingSnapshot: prefetch.snapshot,
 		PromptTokenEstimate: plan.estimatedPromptTokens,
 		ContextModelName:    route.UpstreamModel, CapabilitiesJSON: route.ModelCapabilitiesJSON,
-		Force: true,
+		CatalogContextWindow: route.CatalogContextWindow,
+		Force:                true,
 	}
 	if compactPolicy.EffectiveEnabled() && s.compactSvc != nil && s.compactSvc.ContextBudgetExceeded(preflightCompactInput) {
 		fullInput := fullContextObservationInput(plan.generateInput, plan.fullLLMMessages)
@@ -1135,9 +1136,7 @@ func (s *Service) sendMessageInternal(
 			generateInput,
 			llmMessages,
 			assistantToolMessage,
-			route.UpstreamModel,
-			route.ModelCapabilitiesJSON,
-			cfg.ContextWindowFallbackTokens,
+			route.ModelCaps(cfg.ContextWindowFallbackTokens),
 			runner.contextMeter.estimate,
 		)
 		toolCtx, toolSpan := platformtracing.Start(ctx, "conversation.tool.execute",
@@ -1195,9 +1194,7 @@ func (s *Service) sendMessageInternal(
 		llmMessages, toolResultsRebalanced = rebalanceToolFollowUpResults(
 			generateInput,
 			llmMessages,
-			route.UpstreamModel,
-			route.ModelCapabilitiesJSON,
-			cfg.ContextWindowFallbackTokens,
+			route.ModelCaps(cfg.ContextWindowFallbackTokens),
 			runner.contextMeter.estimate,
 		)
 		if toolResultsRebalanced {
@@ -1430,15 +1427,16 @@ func (s *Service) sendMessageInternal(
 	compactCfg := s.cfg.Snapshot()
 	compactPolicy = s.resolveContextCompactionPolicy(ctx, compactCfg, input.UserID)
 	compactInput := appcompact.MaybeCompactConversationInput{
-		InputTokenBudget:    plan.contextBudget.limit,
-		ConversationID:      input.ConversationID,
-		UserID:              input.UserID,
-		RunID:               runID,
-		Messages:            compactMessages,
-		ExistingSnapshot:    prefetch.snapshot,
-		PromptTokenEstimate: runner.contextTokenEstimate(assistantText, assistantReasoningContent, plan.estimatedPromptTokens),
-		ContextModelName:    route.UpstreamModel,
-		CapabilitiesJSON:    route.ModelCapabilitiesJSON,
+		InputTokenBudget:     plan.contextBudget.limit,
+		ConversationID:       input.ConversationID,
+		UserID:               input.UserID,
+		RunID:                runID,
+		Messages:             compactMessages,
+		ExistingSnapshot:     prefetch.snapshot,
+		PromptTokenEstimate:  runner.contextTokenEstimate(assistantText, assistantReasoningContent, plan.estimatedPromptTokens),
+		ContextModelName:     route.UpstreamModel,
+		CapabilitiesJSON:     route.ModelCapabilitiesJSON,
+		CatalogContextWindow: route.CatalogContextWindow,
 	}
 	var postBillingCompaction *postBillingCompactionTask
 	if !compactPolicy.EffectiveEnabled() || !s.compactSvc.ShouldCompactConversation(compactInput) {

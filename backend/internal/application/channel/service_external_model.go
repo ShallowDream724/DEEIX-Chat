@@ -66,25 +66,16 @@ func (s *Service) BuildExternalRoute(input ExternalRouteInput) (*ResolvedRoute, 
 	if ref != "" && NormalizeTaskType(input.TaskType) == TaskTypeChat {
 		route.CredentialFingerprint = routeCredentialFingerprint(s.routeCredentialSigningKey(), "external:"+ref, input.APIKey)
 	}
-	protocolKeys := []string{llm.OptionPolicyProtocolKey(protocol)}
+	catalog := s.ModelCapabilityResolver()
+	catalog.applyRouteCatalogMetadata(route, model, normalizeReasoningProtocolKeys(input.Protocols), true)
 	if protocol == llm.AdapterChat01ChatCompletions {
 		route.ModelVendor = compatibleChat01
 		route.ModelIcon = resolveVendorIcon(compatibleChat01)
 		route.ModelCapabilitiesJSON = domainchannel.Chat01DefaultCapabilitiesJSON
-		route.CatalogInputModalities = domainchannel.Chat01InputModalities()
 		route.ConnectTimeoutMS = chat01ConnectTimeoutMS
 		route.ReadTimeoutMS = chat01LongTimeoutMS
 		route.StreamIdleTimeoutMS = chat01LongTimeoutMS
 		return route, nil
-	}
-	if catalog := s.activeModelCatalog(); catalog != nil {
-		entry := catalog.Match(model, vendor, protocolKeys)
-		route.CatalogReasoning, _ = domainchannel.CatalogReasoningCapability(entry, protocolKeys[0], vendor)
-	}
-	if catalog := s.activeModalityCatalog(); catalog != nil {
-		if entry := catalog.MatchExternal(model, vendor, protocolKeys); entry != nil {
-			route.CatalogInputModalities = append([]string(nil), entry.InputModalities...)
-		}
 	}
 	return route, nil
 }

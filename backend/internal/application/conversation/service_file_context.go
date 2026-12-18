@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	domainchannel "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/channel"
 	model "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/conversation"
 	domainknowledgebase "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/knowledgebase"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
@@ -233,8 +232,7 @@ func buildConversationFileContextPlan(
 	attachments []AttachmentInput,
 	fileMode string,
 	cfg config.Config,
-	capabilityModelName string,
-	capabilitiesJSON string,
+	contextInputBudget int,
 	ragAvailable bool,
 ) conversationFileContextPlan {
 	plan := conversationFileContextPlan{
@@ -253,7 +251,7 @@ func buildConversationFileContextPlan(
 			continue
 		}
 
-		useRAG := shouldUseRAGForAttachment(item, fileMode, cfg, capabilityModelName, capabilitiesJSON, ragAvailable)
+		useRAG := shouldUseRAGForAttachment(item, fileMode, cfg, contextInputBudget, ragAvailable)
 		if useRAG {
 			item.ContextMode = fileContextModeRAG
 			plan.Attachments = append(plan.Attachments, item)
@@ -287,7 +285,7 @@ func buildConversationFileContextPlan(
 	return plan
 }
 
-func shouldUseRAGForAttachment(item AttachmentInput, fileMode string, cfg config.Config, capabilityModelName string, capabilitiesJSON string, ragAvailable bool) bool {
+func shouldUseRAGForAttachment(item AttachmentInput, fileMode string, cfg config.Config, contextInputBudget int, ragAvailable bool) bool {
 	if !cfg.RAGEnabled || !cfg.EmbeddingEnabled {
 		return false
 	}
@@ -304,9 +302,8 @@ func shouldUseRAGForAttachment(item AttachmentInput, fileMode string, cfg config
 			return true
 		}
 		if cfg.ContextTokenBudgetEnabled {
-			budget := domainchannel.EffectiveContextBudgetFromCapabilitiesWithFallback(capabilityModelName, capabilitiesJSON, cfg.ContextWindowFallbackTokens)
 			fileTokens := int(tokenestimate.Estimate(item.ExtractedText))
-			return budget > 0 && fileTokens > budget*2/5
+			return contextInputBudget > 0 && fileTokens > contextInputBudget*2/5
 		}
 		return false
 	}

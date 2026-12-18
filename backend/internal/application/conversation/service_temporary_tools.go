@@ -243,9 +243,7 @@ func (s *Service) runTemporaryGeneration(ctx context.Context, input temporaryGen
 			initialInput,
 			messages,
 			assistantToolMessage,
-			route.UpstreamModel,
-			route.ModelCapabilitiesJSON,
-			cfg.ContextWindowFallbackTokens,
+			route.ModelCaps(cfg.ContextWindowFallbackTokens),
 			meter.estimate,
 		)
 		toolResult := s.executeAssistantToolCalls(ctx, executeAssistantToolCallsInput{
@@ -276,8 +274,8 @@ func (s *Service) runTemporaryGeneration(ctx context.Context, input temporaryGen
 		assistantToolMessage, resultMessage := toolFollowUpMessages(assistantToolMessage, output.ToolCalls, toolResult)
 		messages = append(messages, assistantToolMessage, resultMessage)
 
-		messages, _ = rebalanceToolFollowUpResults(initialInput, messages, route.UpstreamModel,
-			route.ModelCapabilitiesJSON, cfg.ContextWindowFallbackTokens, meter.estimate)
+		messages, _ = rebalanceToolFollowUpResults(initialInput, messages,
+			route.ModelCaps(cfg.ContextWindowFallbackTokens), meter.estimate)
 
 		followUp := initialInput
 		followUp.Messages = messages

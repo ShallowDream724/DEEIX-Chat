@@ -19,9 +19,8 @@ import {
   createPopoverLayoutRectReader,
   layoutOffsetTop,
 } from "./chat-model-picker-layout";
-import { MORPH_DURATION_S, MorphingCard, useSwitchDirection } from "./chat-model-picker-motion";
+import { MorphingCard, PickerContent, useSwitchDirection } from "./chat-model-picker-motion";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
-import { SlideSwitch } from "@/shared/components/slide-switch";
 import {
   ModelIcon,
   resolveModelIconURL,
@@ -1136,7 +1135,6 @@ export function ChatModelPicker({
     const groupMenuRect = layoutRect(groupMenu);
     const submenu = desktopSubmenuRef.current;
     const submenuBody = desktopSubmenuBodyRef.current;
-    // While groups switch, the outgoing list is still in the card; measure the incoming one.
     const submenuContent = submenu && activeDesktopGroup ? findSubmenuContent(submenu, activeDesktopGroup.key) : null;
     const submenuScrollViewport = submenuContent?.querySelector<HTMLElement>("[data-model-menu-viewport]");
     const activeGroupButton = activeDesktopGroup
@@ -1185,7 +1183,10 @@ export function ChatModelPicker({
       const submenuChrome = submenu && submenuBody
         ? Math.max(DESKTOP_SUBMENU_VERTICAL_CHROME, submenu.offsetHeight - submenuBody.offsetHeight)
         : DESKTOP_SUBMENU_VERTICAL_CHROME;
-      const submenuContentHeight = submenuScrollViewport?.scrollHeight ?? nextGroupListMaxHeight;
+      // A hidden or just-mounted portal can report zero. Let it size naturally
+      // until the viewport is measurable instead of clipping every model row.
+      const measuredHeight = submenuScrollViewport?.scrollHeight ?? 0;
+      const submenuContentHeight = measuredHeight || nextGroupListMaxHeight;
       const submenuOuterHeight = Math.min(submenuContentHeight + submenuChrome, viewportHeight);
       const maxViewportTop = Math.max(viewportTop, viewportBottom - submenuOuterHeight);
       // Anchor in viewport coordinates, then convert to an offset within
@@ -1200,7 +1201,9 @@ export function ChatModelPicker({
         Math.min(viewportHeight, viewportBottom - actualSubmenuViewportTop),
         submenuChrome,
       );
-      nextSubmenuBodyHeight = submenuScrollViewport ? Math.min(submenuContentHeight, nextSubmenuListMaxHeight) : null;
+      nextSubmenuBodyHeight = measuredHeight > 0 && nextSubmenuListMaxHeight > 0
+        ? Math.min(measuredHeight, nextSubmenuListMaxHeight)
+        : null;
     }
 
     // The pane is placed level with the row it describes, like the submenu is with its group.
@@ -1390,8 +1393,10 @@ export function ChatModelPicker({
     if (groupKey === activeDesktopGroupKey) {
       return;
     }
+    pendingDesktopFocusRef.current = false;
+    setDesktopDetailModel(null);
     setActiveGroupKey(groupKey);
-  }, [activeDesktopGroupKey]);
+  }, [activeDesktopGroupKey, setDesktopDetailModel]);
 
   return (
       <div className="min-w-0 max-w-[min(320px,100%)] shrink">
@@ -1540,16 +1545,11 @@ export function ChatModelPicker({
                     bodyHeight={desktopSubmenuBodyHeight}
                     style={{ width: desktopSubmenuWidth }}
                     className={cn(
-                      "absolute flex max-h-[calc(100dvh-3rem)] flex-col overflow-hidden rounded-xl border-[0.5px] border-border bg-popover p-1.5 shadow-xs",
+                      "absolute flex max-h-[calc(100dvh-3rem)] flex-col overflow-clip rounded-xl border-[0.5px] border-border bg-popover p-1.5 shadow-xs",
                       desktopSubmenuSide === "right" ? "left-[calc(100%+0.5rem)]" : "right-[calc(100%+0.5rem)]",
                     )}
                   >
-                    <SlideSwitch
-                      itemKey={activeDesktopGroup.key}
-                      direction={desktopGroupDirection}
-                      axis="y"
-                      duration={MORPH_DURATION_S}
-                    >
+                    <PickerContent itemKey={activeDesktopGroup.key} direction={desktopGroupDirection}>
                       <div data-model-submenu-group={activeDesktopGroup.key}>
                         <ModelMenuScrollContainer maxHeight={desktopSubmenuListMaxHeight}>
                           <div
@@ -1597,7 +1597,7 @@ export function ChatModelPicker({
                           </div>
                         </ModelMenuScrollContainer>
                       </div>
-                    </SlideSwitch>
+                    </PickerContent>
                   </MorphingCard>
                 ) : null}
 
@@ -1622,11 +1622,9 @@ export function ChatModelPicker({
                       transition={{ duration: 0.15, ease: "easeOut" }}
                       className="absolute z-10 flex flex-col overflow-hidden rounded-xl border-[0.5px] border-border bg-popover shadow-xs"
                     >
-                      <SlideSwitch
+                      <PickerContent
                         itemKey={desktopDetailModel.platformModelName}
                         direction={desktopDetailDirection}
-                        axis="y"
-                        duration={MORPH_DURATION_S}
                         className="h-full"
                       >
                         <ChatModelDetailPanel
@@ -1636,7 +1634,7 @@ export function ChatModelPicker({
                           billingDisplay={billingDisplay}
                           billingEnabled={billingEnabled}
                         />
-                      </SlideSwitch>
+                      </PickerContent>
                     </MorphingCard>
                   ) : null}
                 </AnimatePresence>

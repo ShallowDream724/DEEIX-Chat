@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	domainchannel "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/channel"
 	model "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/conversation"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/repository"
@@ -188,10 +189,11 @@ func TestMeasuredPDFRemainsInActualLocalToolFollowUpRequest(t *testing.T) {
 	assistant := llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{{ToolCallID: "call", ToolName: "local", ArgumentsJSON: "{}"}}}
 	full := append(cloneLLMMessages(input.Messages), assistant, llm.Message{Role: "tool", ToolResults: []llm.ToolResult{{ToolCallID: "call", ToolName: "local", OutputJSON: `{"result":"found"}`}}})
 	const capabilities = `{"contextWindow":32000,"maxOutputTokens":4000}`
-	if budget := resolveToolResultTokenBudget(input, input.Messages, assistant, "custom-model", capabilities, 2000, runner.contextMeter.estimate); budget < 1000 {
+	caps := domainchannel.ResolveModelCapsFromCapabilitiesWithFallback("custom-model", capabilities, 2000)
+	if budget := resolveToolResultTokenBudget(input, input.Messages, assistant, caps, runner.contextMeter.estimate); budget < 1000 {
 		t.Fatalf("observed PDF should leave tool room, got %d", budget)
 	}
-	retained, changed := rebalanceToolFollowUpResults(input, full, "custom-model", capabilities, 2000, runner.contextMeter.estimate)
+	retained, changed := rebalanceToolFollowUpResults(input, full, caps, runner.contextMeter.estimate)
 	if changed {
 		t.Fatal("measured-small PDF caused tool truncation")
 	}

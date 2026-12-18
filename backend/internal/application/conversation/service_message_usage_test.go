@@ -497,11 +497,11 @@ func TestToolResultBudgetKeepsPriorNativeToolResultPayload(t *testing.T) {
 		{Role: "assistant", Content: "I read the earlier notes"},
 		{Role: "user", Content: "read the new notes"},
 	}
-	shortBudget := resolveToolResultTokenBudget(llm.GenerateInput{}, short, pending, "custom-model", capabilities, 128_000)
+	shortBudget := resolveToolResultTokenBudget(llm.GenerateInput{}, short, pending, domainchannel.ResolveModelCapsFromCapabilitiesWithFallback("custom-model", capabilities, 128_000))
 	long := cloneLLMMessages(short)
 	long[2].ToolResults = append([]llm.ToolResult(nil), short[2].ToolResults...)
 	long[2].ToolResults[0].OutputJSON = strings.Repeat("project notes ", 1000)
-	longBudget := resolveToolResultTokenBudget(llm.GenerateInput{}, long, pending, "custom-model", capabilities, 128_000)
+	longBudget := resolveToolResultTokenBudget(llm.GenerateInput{}, long, pending, domainchannel.ResolveModelCapsFromCapabilitiesWithFallback("custom-model", capabilities, 128_000))
 	want := estimatePromptTokens(long) - estimatePromptTokens(short)
 	if got := shortBudget - longBudget; want <= 0 || got != want {
 		t.Fatalf("historical tool payload used %d tokens from current result budget, want %d", got, want)
@@ -529,17 +529,13 @@ func TestResolveToolResultTokenBudgetUsesRemainingModelContext(t *testing.T) {
 		generateInput,
 		[]llm.Message{{Role: "user", Content: "summarize this video"}},
 		pendingAssistant,
-		"custom-model",
-		capabilities,
-		128_000,
+		domainchannel.ResolveModelCapsFromCapabilitiesWithFallback("custom-model", capabilities, 128_000),
 	)
 	longBudget := resolveToolResultTokenBudget(
 		generateInput,
 		[]llm.Message{{Role: "user", Content: strings.Repeat("history ", 20_000)}},
 		pendingAssistant,
-		"custom-model",
-		capabilities,
-		128_000,
+		domainchannel.ResolveModelCapsFromCapabilitiesWithFallback("custom-model", capabilities, 128_000),
 	)
 	effectiveBudget := int64(domainchannel.EffectiveContextBudgetFromCapabilitiesWithFallback("custom-model", capabilities, config.DefaultContextWindowFallbackTokens))
 	if shortBudget <= 0 || shortBudget >= effectiveBudget {
@@ -556,9 +552,7 @@ func TestResolveToolResultTokenBudgetUsesRemainingModelContext(t *testing.T) {
 			{Role: "user", Content: "summarize this video"},
 		},
 		pendingAssistant,
-		"custom-model",
-		capabilities,
-		128_000,
+		domainchannel.ResolveModelCapsFromCapabilitiesWithFallback("custom-model", capabilities, 128_000),
 	)
 	if withOldHistoryBudget >= shortBudget {
 		t.Fatalf("expected retained history to consume tool result budget, got %d >= %d", withOldHistoryBudget, shortBudget)
@@ -580,9 +574,7 @@ func TestResolveToolResultTokenBudgetDoesNotExceedRemainingContext(t *testing.T)
 		llm.GenerateInput{},
 		[]llm.Message{{Role: "user", Content: "summarize this video"}},
 		pendingAssistant,
-		"custom-model",
-		capabilities,
-		128_000,
+		domainchannel.ResolveModelCapsFromCapabilitiesWithFallback("custom-model", capabilities, 128_000),
 	)
 	fillerTokens := baseBudget - 512
 	if fillerTokens <= 0 {
@@ -596,9 +588,7 @@ func TestResolveToolResultTokenBudgetDoesNotExceedRemainingContext(t *testing.T)
 		llm.GenerateInput{},
 		messages,
 		pendingAssistant,
-		"custom-model",
-		capabilities,
-		128_000,
+		domainchannel.ResolveModelCapsFromCapabilitiesWithFallback("custom-model", capabilities, 128_000),
 	)
 	if remaining < 0 || remaining >= 1024 {
 		t.Fatalf("expected strict sub-1024 remaining budget, got %d", remaining)
@@ -648,17 +638,13 @@ func TestResolveToolResultTokenBudgetReclaimsPreviousToolPayloads(t *testing.T) 
 		llm.GenerateInput{},
 		withSmallPreviousResult,
 		pendingAssistant,
-		"custom-model",
-		capabilities,
-		128_000,
+		domainchannel.ResolveModelCapsFromCapabilitiesWithFallback("custom-model", capabilities, 128_000),
 	)
 	largeBudget := resolveToolResultTokenBudget(
 		llm.GenerateInput{},
 		withLargePreviousResult,
 		pendingAssistant,
-		"custom-model",
-		capabilities,
-		128_000,
+		domainchannel.ResolveModelCapsFromCapabilitiesWithFallback("custom-model", capabilities, 128_000),
 	)
 	if largeBudget != smallBudget {
 		t.Fatalf("expected previous payloads to be reclaimable, got %d want %d", largeBudget, smallBudget)
@@ -681,9 +667,7 @@ func TestRebalanceToolFollowUpResultsFitsCurrentRoundWithinContext(t *testing.T)
 	rebalanced, changed := rebalanceToolFollowUpResults(
 		llm.GenerateInput{},
 		messages,
-		"custom-model",
-		capabilities,
-		128_000,
+		domainchannel.ResolveModelCapsFromCapabilitiesWithFallback("custom-model", capabilities, 128_000),
 	)
 	if !changed {
 		t.Fatal("expected oversized current tool round to be rebalanced")

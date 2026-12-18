@@ -25,17 +25,18 @@ type LLMSummarizerFunc func(ctx context.Context, platformModelName string, messa
 
 // MaybeCompactConversationInput 描述一次基于活跃分支的压缩请求。
 type MaybeCompactConversationInput struct {
-	ConversationID      uint
-	UserID              uint
-	RunID               string
-	Messages            []domainconversation.Message
-	ExistingSnapshot    *domainconversation.ContextSnapshot
-	PromptTokenEstimate int64
-	InputTokenBudget    int64
-	PlatformModelName   string
-	ContextModelName    string
-	CapabilitiesJSON    string
-	Force               bool
+	ConversationID       uint
+	UserID               uint
+	RunID                string
+	Messages             []domainconversation.Message
+	ExistingSnapshot     *domainconversation.ContextSnapshot
+	PromptTokenEstimate  int64
+	InputTokenBudget     int64
+	PlatformModelName    string
+	ContextModelName     string
+	CapabilitiesJSON     string
+	CatalogContextWindow int
+	Force                bool
 }
 
 type compactionSummaryInput struct {
@@ -292,7 +293,7 @@ func compactionInputTokenBudget(cfg config.Config, input MaybeCompactConversatio
 	if input.InputTokenBudget > 0 {
 		return int(input.InputTokenBudget)
 	}
-	return domainchannel.EffectiveContextBudgetFromCapabilitiesWithFallback(contextModelName, input.CapabilitiesJSON, cfg.ContextWindowFallbackTokens)
+	return domainchannel.ResolveModelCapsWithCatalog(contextModelName, input.CapabilitiesJSON, input.CatalogContextWindow, cfg.ContextWindowFallbackTokens).InputBudget(0)
 }
 
 // ShouldCompactConversation 执行低成本的触发检查，不写入
@@ -318,7 +319,7 @@ func resolveCompactionDecision(cfg config.Config, input MaybeCompactConversation
 	if contextModelName == "" {
 		contextModelName = strings.TrimSpace(input.PlatformModelName)
 	}
-	resolvedCaps := domainchannel.ResolveModelCapsFromCapabilitiesWithFallback(contextModelName, input.CapabilitiesJSON, cfg.ContextWindowFallbackTokens)
+	resolvedCaps := domainchannel.ResolveModelCapsWithCatalog(contextModelName, input.CapabilitiesJSON, input.CatalogContextWindow, cfg.ContextWindowFallbackTokens)
 	effectiveContextBudget := compactionInputTokenBudget(cfg, input, contextModelName)
 	modelTriggerTokens := domainchannel.CompactionThresholdForInputBudget(int64(effectiveContextBudget), cfg.ContextCompactTriggerPercent)
 

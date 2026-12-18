@@ -2,6 +2,7 @@
 
 import { motion, type HTMLMotionProps } from "motion/react";
 import * as React from "react";
+import { cn } from "@/lib/utils";
 
 export const MORPH_DURATION_S = 0.28;
 const MORPH_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
@@ -53,8 +54,29 @@ type MorphingCardProps = Omit<HTMLMotionProps<"div">, "style"> & {
   children: React.ReactNode;
 };
 
-// An absolutely positioned card that glides between positions and heights. Pair the content with a
-// SlideSwitch so a swap and a glide read as one motion.
+// The picker can revisit a key before the previous transition finishes. Keep
+// only the live panel in the DOM so it is immediately visible and focusable.
+export function PickerContent({ itemKey, direction, className, children }: {
+  itemKey: string;
+  direction: 1 | -1;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      key={itemKey}
+      className={cn(
+        "min-w-0 motion-safe:animate-in motion-safe:duration-150 motion-safe:ease-out",
+        direction === 1 ? "motion-safe:slide-in-from-bottom-1" : "motion-safe:slide-in-from-top-1",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+// Only the outer card persists across switches, so it can glide to the new position and height.
 export function MorphingCard({ ref, bodyRef, top, bodyHeight, style, children, ...props }: MorphingCardProps) {
   const settled = useSettled();
   return (

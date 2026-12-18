@@ -1,7 +1,7 @@
 package conversation
 
 import (
-	domainchannel "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/channel"
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/channel"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
 )
@@ -14,10 +14,8 @@ type contextBudgetPolicy struct {
 	disabled bool
 }
 
-func resolveContextBudgetPolicy(cfg config.Config, modelName, capabilitiesJSON string, options map[string]any) contextBudgetPolicy {
-	limit := domainchannel.EffectiveContextBudgetWithOutputLimit(
-		modelName, capabilitiesJSON, cfg.ContextWindowFallbackTokens, messageRequestMaxOutputTokens(options),
-	)
+func resolveContextBudgetPolicy(cfg config.Config, route *channel.ResolvedRoute, options map[string]any) contextBudgetPolicy {
+	limit := route.ModelCaps(cfg.ContextWindowFallbackTokens).InputBudget(messageRequestMaxOutputTokens(options))
 	return contextBudgetPolicy{limit: int64(limit), disabled: !cfg.ContextTokenBudgetEnabled}
 }
 

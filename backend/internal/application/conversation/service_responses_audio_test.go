@@ -19,7 +19,7 @@ import (
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/security"
 )
 
-func TestResponsesExplicitAudioReachesUpstream(t *testing.T) {
+func TestResponsesCatalogAudioReachesUpstream(t *testing.T) {
 	data := []byte("ID3 audio")
 	store := objectstorage.NewLocal(t.TempDir())
 	voice := nativeMedia("voice.mp3", "audio/mpeg", int64(len(data)))
@@ -59,7 +59,7 @@ func TestResponsesExplicitAudioReachesUpstream(t *testing.T) {
 	defer server.Close()
 	route := &channel.ResolvedRoute{
 		Protocol: llm.AdapterOpenAIResponses, BaseURL: server.URL, UpstreamModel: "custom-alias",
-		ModelCapabilitiesJSON: `{"inputModalities":["text","audio"]}`, CatalogInputModalities: []string{"text"},
+		CatalogInputModalities: []string{"text", "image", "pdf", "audio"},
 	}
 	file := model.FileObject{FileID: voice.FileID, FileName: voice.FileName, FileCategory: "audio",
 		MimeType: "audio/mp3", DetectedMIME: voice.DetectedMIME, StoragePath: voice.StoragePath, SizeBytes: voice.FileSize}
@@ -67,7 +67,7 @@ func TestResponsesExplicitAudioReachesUpstream(t *testing.T) {
 		routeResolver: &nativeReadinessRoutes{routes: []*channel.ResolvedRoute{route}}, storeProvider: &conversationTestStoreProvider{store: store}}
 	ready, err := service.GetNativeReadiness(t.Context(), NativeReadinessInput{UserID: 1, Model: "astra", FileIDs: []string{voice.FileID}})
 	if err != nil || len(ready.Files) != 1 || !ready.Files[0].Eligible || len(ready.Issues) != 0 {
-		t.Fatalf("explicit audio must pass readiness: %#v, %v", ready, err)
+		t.Fatalf("catalog audio must pass readiness: %#v, %v", ready, err)
 	}
 	plan, err := service.buildMessageRoutePrompt(t.Context(), route, messageRoutePromptInput{
 		UserContent: "转写这段录音", ConversationFiles: []AttachmentInput{voice},

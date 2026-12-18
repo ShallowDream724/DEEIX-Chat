@@ -10,7 +10,6 @@ import (
 	"unicode"
 
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/channel"
-	domainchannel "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/channel"
 	model "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/conversation"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/tokenestimate"
@@ -22,7 +21,7 @@ func (c messageContinuation) evidence(route *channel.ResolvedRoute, cfg config.C
 	if len(c.calls) == 0 {
 		return nil
 	}
-	window := domainchannel.EffectiveContextBudgetFromCapabilitiesWithFallback(route.UpstreamModel, route.ModelCapabilitiesJSON, cfg.ContextWindowFallbackTokens)
+	window := route.ModelCaps(cfg.ContextWindowFallbackTokens).InputBudget(0)
 	budget := min(16384, int64(window)/4)
 	slots := make([]toolExecutionSlot, len(c.calls))
 	activities := make([]string, len(c.calls))

@@ -319,24 +319,16 @@ func (s *Service) ResolveModelCatalog(ctx context.Context, input ModelCatalogRes
 		return result
 	}
 
-	reasoningCatalog := s.activeModelCatalog()
-	var reasoningEntry *domainchannel.ModelCatalogEntry
-	if reasoningCatalog != nil {
-		reasoningEntry = reasoningCatalog.Match(name, vendor, protocolKeys)
-	}
-	entry := reasoningEntry
-	if modalityCatalog := s.activeModalityCatalog(); modalityCatalog != nil {
-		if matched := modalityCatalog.Match(name, vendor, protocolKeys); matched != nil {
-			entry = matched
-		}
-	}
+	resolver := s.ModelCapabilityResolver()
+	reasoningEntry := resolver.catalog.Match(name, vendor, protocolKeys)
+	entry := resolver.catalogModelMetadata(name, vendor, protocolKeys, false)
 	if entry != nil {
 		result.Matched = true
 		result.Provider = entry.Provider
 		result.ModelID = entry.ModelID
 		result.InputModalities = append([]string(nil), entry.InputModalities...)
 		result.OutputModalities = append([]string(nil), entry.OutputModalities...)
-		result.ContextWindow = entry.ContextWindow
+		result.ContextWindow = domainchannel.NormalizeCatalogContextWindow(entry.ContextWindow)
 	}
 
 	var suggestion *domainchannel.ReasoningCapability
@@ -353,52 +345,6 @@ func (s *Service) ResolveModelCatalog(ctx context.Context, input ModelCatalogRes
 	return result
 }
 
-// activeModalityCatalog 返回当前生效的输入模态目录；尚未加载时返回 nil。
-func (s *Service) activeModalityCatalog() *domainchannel.ModelCatalog {
-	if s == nil {
-		return nil
-	}
-	s.modelsDevCatalog.mu.RLock()
-	defer s.modelsDevCatalog.mu.RUnlock()
-	if s.modelsDevCatalog.state == nil {
-		return nil
-	}
-	return s.modelsDevCatalog.state.modalities
-}
-
-// catalogInputModalitiesForRoute 返回目录中该路由模型声明的输入模态；未匹配时返回 nil。
-// 显式声明的优先级由请求链路的 ResolveInputModalities 处理。
-func (s *Service) catalogInputModalitiesForRoute(route *ResolvedRoute) []string {
-	if route == nil {
-		return nil
-	}
-	if llm.NormalizeAdapter(route.Protocol) == llm.AdapterChat01ChatCompletions {
-		return domainchannel.Chat01InputModalities()
-	}
-	catalog := s.activeModalityCatalog()
-	if catalog == nil {
-		return nil
-	}
-	entry := catalog.Match(route.PlatformModelName, route.ModelVendor, []string{llm.OptionPolicyProtocolKey(route.Protocol)})
-	if entry == nil {
-		return nil
-	}
-	return append([]string(nil), entry.InputModalities...)
-}
-
-// activeModelCatalog 返回当前生效的目录；尚未加载时返回 nil。
-func (s *Service) activeModelCatalog() *domainchannel.ModelCatalog {
-	if s == nil {
-		return nil
-	}
-	s.modelsDevCatalog.mu.RLock()
-	defer s.modelsDevCatalog.mu.RUnlock()
-	if s.modelsDevCatalog.state == nil {
-		return nil
-	}
-	return s.modelsDevCatalog.state.catalog
-}
-
 func truncateModelCatalogError(message string) string {
 	runes := []rune(strings.TrimSpace(message))
 	if len(runes) > maxModelCatalogErrorRunes {
@@ -407,30 +353,7 @@ func truncateModelCatalogError(message string) string {
 	return string(runes)
 }
 
-// catalogReasoningForRoute 返回目录在路由协议上推导出的推理能力；未匹配或协议不支持时返回 nil。
-// 优先级判断（显式声明、旧配置推断优先）由请求链路的 ResolveReasoningCapability 完成。
-func (s *Service) catalogReasoningForRoute(route *ResolvedRoute) *domainchannel.ReasoningCapability {
-	if route == nil || domainchannel.HasExplicitReasoning(route.ModelCapabilitiesJSON) {
-		return nil
-	}
-	if llm.NormalizeAdapter(route.Protocol) == llm.AdapterChat01ChatCompletions {
-		return nil
-	}
-	catalog := s.activeModelCatalog()
-	if catalog == nil {
-		return nil
-	}
-	protocolKey := llm.OptionPolicyProtocolKey(route.Protocol)
-	entry := catalog.Match(route.PlatformModelName, route.ModelVendor, []string{protocolKey})
-	capability, _ := domainchannel.CatalogReasoningCapability(entry, protocolKey, route.ModelVendor)
-	return capability
-}
-
-// ---------------------------------------------------------------------------
-// 模型目录中的推理能力
-// ---------------------------------------------------------------------------
-
-// ModelCapabilityInfo 是单个平台模型的推理能力解析结果。
+// ModelCapabilityInfo 是单个平台模型的生效能力。
 type ModelCapabilityInfo struct {
 	// View 为生效的推理能力；无能力时为 nil。
 	View *ModelReasoningView
@@ -442,11 +365,11 @@ type ModelCapabilityInfo struct {
 	InputModalities domainchannel.InputModalities
 	// OutputModalities 为 models.dev 目录声明的输出模态，仅用于展示；未匹配时为空。
 	OutputModalities []string
-	// ContextWindow 为生效的上下文窗口（Token）：能力 JSON 中的 contextWindow 优先，其次 models.dev 目录；未知时为 0。
+	// ContextWindow 为模型已知的上下文窗口（Token），未知时为 0。
 	ContextWindow int
 }
 
-// ModelCapabilityResolver 在一次请求内复用同一份目录快照解析多个模型的推理能力。
+// ModelCapabilityResolver 在一次请求内复用同一份目录快照解析模型能力。
 type ModelCapabilityResolver struct {
 	catalog    *domainchannel.ModelCatalog
 	modalities *domainchannel.ModelCatalog
@@ -454,31 +377,60 @@ type ModelCapabilityResolver struct {
 
 // ModelCapabilityResolver 返回绑定当前目录快照的解析器；目录尚未加载时只解析显式声明与旧配置推断。
 func (s *Service) ModelCapabilityResolver() ModelCapabilityResolver {
-	return ModelCapabilityResolver{catalog: s.activeModelCatalog(), modalities: s.activeModalityCatalog()}
+	if s == nil {
+		return ModelCapabilityResolver{}
+	}
+	s.modelsDevCatalog.mu.RLock()
+	defer s.modelsDevCatalog.mu.RUnlock()
+	if state := s.modelsDevCatalog.state; state != nil {
+		return ModelCapabilityResolver{catalog: state.catalog, modalities: state.modalities}
+	}
+	return ModelCapabilityResolver{}
+}
+
+// catalogModelMetadata 为展示和路由匹配相同的模型规格。个人模型额外兼容 OpenRouter 式名称。
+func (r ModelCapabilityResolver) catalogModelMetadata(name, vendor string, protocolKeys []string, external bool) *domainchannel.ModelCatalogEntry {
+	if external {
+		if entry := r.modalities.MatchExternal(name, vendor, protocolKeys); entry != nil {
+			return entry
+		}
+		return r.catalog.MatchExternal(name, vendor, protocolKeys)
+	}
+	if entry := r.modalities.Match(name, vendor, protocolKeys); entry != nil {
+		return entry
+	}
+	return r.catalog.Match(name, vendor, protocolKeys)
+}
+
+func (r ModelCapabilityResolver) applyRouteCatalogMetadata(route *ResolvedRoute, name string, protocolKeys []string, external bool) {
+	if llm.NormalizeAdapter(route.Protocol) == llm.AdapterChat01ChatCompletions {
+		route.CatalogInputModalities = domainchannel.Chat01InputModalities()
+		route.CatalogContextWindow = domainchannel.Chat01DefaultContextWindow
+		return
+	}
+	if entry := r.catalogModelMetadata(name, route.ModelVendor, protocolKeys, external); entry != nil {
+		route.CatalogInputModalities = append([]string(nil), entry.InputModalities...)
+		route.CatalogContextWindow = domainchannel.NormalizeCatalogContextWindow(entry.ContextWindow)
+	}
+	// 以模型绑定的全部协议匹配目录，再按当前路由的协议翻译思考档位。
+	if !domainchannel.HasExplicitReasoning(route.ModelCapabilitiesJSON) {
+		entry := r.catalog.Match(name, route.ModelVendor, protocolKeys)
+		route.CatalogReasoning, _ = domainchannel.CatalogReasoningCapability(entry, llm.OptionPolicyProtocolKey(route.Protocol), route.ModelVendor)
+	}
 }
 
 // ResolveExternal 解析外部模型（用户自带 Key）的能力：与 Resolve 相同，但输入模态与上下文窗口
 // 改用 MatchExternal，使中转站常用的 OpenRouter 式 id 也能识别，与 BuildExternalRoute 的发送判断一致。
 func (r ModelCapabilityResolver) ResolveExternal(view ModelView) ModelCapabilityInfo {
-	info := r.Resolve(view)
-	if onlyChat01Protocols(modelReasoningProtocolKeys(view.ProtocolsJSON)) {
-		return info
-	}
-	if r.modalities == nil {
-		return info
-	}
-	entry := r.modalities.MatchExternal(view.PlatformModelName, view.Vendor, modelReasoningProtocolKeys(view.ProtocolsJSON))
-	if entry == nil {
-		return info
-	}
-	info.InputModalities = domainchannel.ResolveInputModalities(view.CapabilitiesJSON, entry.InputModalities)
-	info.OutputModalities = domainchannel.NormalizeOutputModalities(entry.OutputModalities)
-	info.ContextWindow = domainchannel.ResolveDisplayContextWindow(view.CapabilitiesJSON, entry.ContextWindow)
-	return info
+	return r.resolve(view, true)
 }
 
 // Resolve 解析模型的生效推理能力与用户控件；目录能力只在没有显式声明与原生参数推断时兜底。
 func (r ModelCapabilityResolver) Resolve(view ModelView) ModelCapabilityInfo {
+	return r.resolve(view, false)
+}
+
+func (r ModelCapabilityResolver) resolve(view ModelView, external bool) ModelCapabilityInfo {
 	protocolKeys := modelReasoningProtocolKeys(view.ProtocolsJSON)
 	if onlyChat01Protocols(protocolKeys) {
 		return ModelCapabilityInfo{
@@ -496,12 +448,10 @@ func (r ModelCapabilityResolver) Resolve(view ModelView) ModelCapabilityInfo {
 	capability, source := domainchannel.ResolveReasoningCapabilityForProtocols(protocolKeys, view.CapabilitiesJSON, suggestion)
 	var catalogModalities, catalogOutputs []string
 	catalogContextWindow := 0
-	if r.modalities != nil {
-		if entry := r.modalities.Match(view.PlatformModelName, view.Vendor, protocolKeys); entry != nil {
-			catalogModalities = entry.InputModalities
-			catalogOutputs = domainchannel.NormalizeOutputModalities(entry.OutputModalities)
-			catalogContextWindow = entry.ContextWindow
-		}
+	if entry := r.catalogModelMetadata(view.PlatformModelName, view.Vendor, protocolKeys, external); entry != nil {
+		catalogModalities = entry.InputModalities
+		catalogOutputs = domainchannel.NormalizeOutputModalities(entry.OutputModalities)
+		catalogContextWindow = entry.ContextWindow
 	}
 	info := ModelCapabilityInfo{
 		Source:           source,

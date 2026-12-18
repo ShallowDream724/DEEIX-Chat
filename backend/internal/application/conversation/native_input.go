@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/url"
 	"strings"
 
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/channel"
@@ -20,12 +19,8 @@ import (
 
 // 原生输入策略
 //
-// 文件能否以原生内容块发送，由四个条件同时决定：
-//  1. 模型输入模态包含该类型：管理员在能力 JSON 中显式声明 inputModalities，否则取 models.dev 目录；
-//  2. 路由协议能编码该类型与格式（见 nativeProtocolSupport）；
-//  3. 上游可信：原生协议（Anthropic Messages、Gemini）按原样透传；
-//     OpenAI 兼容协议只在官方地址或显式声明时启用，第三方中转站可能不认识这些内容块；
-//  4. 大小、页数与数量在保守上限内。
+// 原生内容块要求模型支持该输入模态、协议能编码该格式，且文件符合当前路由预算。
+// 模态默认取 models.dev 目录，管理员的 inputModalities 可覆盖目录。解析后两种来源同等生效。
 //
 // 已有协议继续以内联字节发送。支持通用原件的路由可在传输准备阶段把可信引用
 // 转为 HTTPS 授权地址；明确支持 DeepSeek Files 的 Flash 路由上传并缓存私有 file_id。
@@ -41,7 +36,6 @@ const (
 	maxNativePDFTotalBytes   = 8_000_000
 	maxNativePDFTotalPages   = 100
 	nativeDocumentMIMEPDF    = "application/pdf"
-	officialOpenRouterHost   = "openrouter.ai"
 )
 
 // nativeInputKind 标识需要沿用分类预算和 token 估算的已知原件类型。
@@ -166,7 +160,7 @@ func (p nativeInputPolicy) accepts(att AttachmentInput) bool {
 	return false
 }
 
-// nativeProtocolSupport 是路由能原生发送的内容块，已按上游可信度收敛（见文件开头第 3 条）。
+// nativeProtocolSupport 描述协议编码器可发送的内容块。
 type nativeProtocolSupport struct {
 	pdf        bool
 	audioMIMEs map[string]struct{}
@@ -183,7 +177,7 @@ func resolveNativeInputPolicy(route *channel.ResolvedRoute, configuration ...str
 		catalog = domainchannel.Chat01InputModalities()
 	}
 	modalities := domainchannel.ResolveInputModalities(route.ModelCapabilitiesJSON, catalog)
-	support := nativeProtocolSupportFor(route, modalities.Source == domainchannel.InputModalitiesSourceExplicit)
+	support := nativeProtocolSupportFor(route.Protocol)
 	rawLimits := ""
 	if len(configuration) > 0 {
 		rawLimits = configuration[0]
@@ -231,40 +225,21 @@ func resolveNativeInputPolicy(route *channel.ResolvedRoute, configuration ...str
 	return policy
 }
 
-// nativeProtocolSupportFor 返回路由协议能以原生内容块发送的类型，并按上游可信度收敛。
-func nativeProtocolSupportFor(route *channel.ResolvedRoute, explicit bool) nativeProtocolSupport {
-	adapter := llm.NormalizeAdapter(route.Protocol)
-	switch adapter {
-	case llm.AdapterAnthropicMessages:
+func nativeProtocolSupportFor(protocol string) nativeProtocolSupport {
+	switch llm.NormalizeAdapter(protocol) {
+	case llm.AdapterAnthropicMessages, llm.AdapterOpenRouterResponses:
 		return nativeProtocolSupport{pdf: true}
 	case llm.AdapterGoogleGenerateContent:
 		return nativeProtocolSupport{pdf: true, audioMIMEs: geminiNativeAudioMIMEs, videoMIMEs: geminiNativeVideoMIMEs}
-	case llm.AdapterOpenAIResponses, llm.AdapterOpenAIChatCompletions:
-		if !explicit && !isOfficialOpenAIBaseURL(route.BaseURL) {
-			return nativeProtocolSupport{}
-		}
-		if adapter == llm.AdapterOpenAIResponses {
-			return nativeProtocolSupport{pdf: true, audioMIMEs: openAIResponsesAudioMIMEs}
-		}
+	case llm.AdapterOpenAIResponses:
+		return nativeProtocolSupport{pdf: true, audioMIMEs: openAIResponsesAudioMIMEs}
+	case llm.AdapterOpenAIChatCompletions:
 		return nativeProtocolSupport{pdf: true, audioMIMEs: openAINativeAudioMIMEs}
 	case llm.AdapterOpenRouterChat:
-		if !explicit && !isOfficialOpenRouterBaseURL(route.BaseURL) {
-			return nativeProtocolSupport{}
-		}
 		return nativeProtocolSupport{pdf: true, audioMIMEs: openRouterNativeAudioMIMEs, videoMIMEs: openRouterNativeVideoMIMEs}
-	case llm.AdapterOpenRouterResponses:
-		return nativeProtocolSupport{pdf: explicit || isOfficialOpenRouterBaseURL(route.BaseURL)}
 	default:
 		return nativeProtocolSupport{}
 	}
-}
-
-func isOfficialOpenRouterBaseURL(raw string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return false
-	}
-	return strings.ToLower(parsed.Hostname()) == officialOpenRouterHost
 }
 
 // nativeInputKindOf 返回附件的原生输入类型；不是 PDF、音频或视频时返回空。

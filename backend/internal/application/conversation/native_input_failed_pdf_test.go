@@ -90,7 +90,7 @@ func TestBuildMessageRoutePromptSendsFailedPDFNatively(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hydrate: %v", err)
 	}
-	planned := buildConversationFileContextPlan(hydrated, "", config.Config{}, "", "", false).Attachments
+	planned := buildConversationFileContextPlan(hydrated, "", config.Config{}, 0, false).Attachments
 	input := messageRoutePromptInput{
 		DomainMessages:    []model.Message{{Role: "user", Content: "这是什么"}},
 		ConversationFiles: planned,
@@ -108,7 +108,7 @@ func TestBuildMessageRoutePromptSendsFailedPDFNatively(t *testing.T) {
 	}
 
 	_, err = service.buildMessageRoutePrompt(t.Context(), &channel.ResolvedRoute{
-		Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: []string{"text", "image", "pdf"},
+		Protocol: llm.AdapterOpenAIChatCompletions, BaseURL: "https://relay.example.com/v1", CatalogInputModalities: []string{"text", "image"},
 	}, input)
 	if !errors.Is(err, ErrFileProcessingNotReady) {
 		t.Fatalf("failover must not omit an unreadable current file, got %v", err)

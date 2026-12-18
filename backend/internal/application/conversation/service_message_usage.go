@@ -232,9 +232,7 @@ func resolveToolResultTokenBudget(
 	generateInput llm.GenerateInput,
 	messages []llm.Message,
 	pendingAssistant llm.Message,
-	modelName string,
-	capabilitiesJSON string,
-	fallbackContextWindow int,
+	caps domainchannel.ResolvedModelCaps,
 	estimators ...func(llm.GenerateInput) int64,
 ) int64 {
 	budgetMessages := toolResultPayloadPlaceholders(messages)
@@ -251,7 +249,7 @@ func resolveToolResultTokenBudget(
 		pendingAssistant,
 		llm.Message{Role: "tool", ToolResults: placeholderResults},
 	)
-	available := int64(domainchannel.EffectiveContextBudgetWithOutputLimit(modelName, capabilitiesJSON, fallbackContextWindow, messageRequestMaxOutputTokens(generateInput.Options))) -
+	available := int64(caps.InputBudget(messageRequestMaxOutputTokens(generateInput.Options))) -
 		estimateToolBudgetInput(generateInput, budgetMessages, estimators...)
 	if available < 0 {
 		return 0
@@ -263,12 +261,10 @@ func resolveToolResultTokenBudget(
 func rebalanceToolFollowUpResults(
 	generateInput llm.GenerateInput,
 	messages []llm.Message,
-	modelName string,
-	capabilitiesJSON string,
-	fallbackContextWindow int,
+	caps domainchannel.ResolvedModelCaps,
 	estimators ...func(llm.GenerateInput) int64,
 ) ([]llm.Message, bool) {
-	effectiveBudget := int64(domainchannel.EffectiveContextBudgetWithOutputLimit(modelName, capabilitiesJSON, fallbackContextWindow, messageRequestMaxOutputTokens(generateInput.Options)))
+	effectiveBudget := int64(caps.InputBudget(messageRequestMaxOutputTokens(generateInput.Options)))
 	if estimateToolBudgetInput(generateInput, messages, estimators...) <= effectiveBudget {
 		return messages, false
 	}

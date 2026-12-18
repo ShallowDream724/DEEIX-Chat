@@ -29,8 +29,8 @@ var inputModalityOrder = []string{InputModalityText, InputModalityImage, InputMo
 
 // InputModalities 是模型生效的输入模态及其来源。
 //
-// 输入模态描述模型本身能接收哪些内容；能否以原生内容块发送，还取决于协议是否支持该内容块、
-// 上游地址是否可信以及大小限制，由会话层综合判断。
+// 输入模态描述模型本身能接收哪些内容。来源用于展示和配置优先级，
+// 会话层按生效模态、协议编码能力和大小限制判断原生发送资格。
 type InputModalities struct {
 	Values []string
 	// Source 为 explicit / catalog；为空表示未知，调用方应保持既有行为。

@@ -192,7 +192,7 @@ func (s *Service) prepareRouteGeneration(ctx context.Context, input routeGenerat
 	fullLLMMessages := cloneLLMMessages(llmMessages)
 	applyOpenAIResponsesInstructions(route, plan.routeConfig.Endpoint, &generateInput)
 	plan.estimatedPromptTokens = plan.contextMeter.estimate(generateInput)
-	plan.contextBudget = resolveContextBudgetPolicy(cfg, route.UpstreamModel, route.ModelCapabilitiesJSON, generateInput.Options)
+	plan.contextBudget = resolveContextBudgetPolicy(cfg, route, generateInput.Options)
 	plan.budgetDecision = plan.contextBudget.evaluate(generateInput, plan.estimatedPromptTokens)
 	if plan.portable != nil && plan.budgetDecision.err() != nil {
 		plain := s.prepareRouteGeneration(ctx, *plan.portable)

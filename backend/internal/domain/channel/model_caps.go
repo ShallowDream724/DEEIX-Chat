@@ -30,12 +30,14 @@ type ModelCaps struct {
 type ModelCapsSource string
 
 const (
-	ModelCapsSourceCapabilities ModelCapsSource = "capabilities_override"
-	ModelCapsSourceCatalog      ModelCapsSource = "builtin_catalog"
-	ModelCapsSourceFallback     ModelCapsSource = "fallback"
+	ModelCapsSourceCapabilities    ModelCapsSource = "capabilities_override"
+	ModelCapsSourceDynamicCatalog  ModelCapsSource = "models_dev_catalog"
+	ModelCapsSourceCatalogSnapshot ModelCapsSource = "catalog_snapshot"
+	ModelCapsSourceCatalog         ModelCapsSource = "builtin_catalog"
+	ModelCapsSourceFallback        ModelCapsSource = "fallback"
 )
 
-// ResolvedModelCaps 是包含来源信息的模型能力解析结果。
+// ResolvedModelCaps 是包含上下文窗口来源的模型能力解析结果。
 type ResolvedModelCaps struct {
 	ModelCaps
 	Source ModelCapsSource
@@ -47,8 +49,7 @@ type modelCapsRule struct {
 }
 
 // modelCapsCatalog 仅保存能够稳定按模型族识别的保守值。
-// 精确型号优先于通用型号；动态目录（例如 OpenRouter）只作为管理端建议，
-// 不在请求链路上改变运行时能力。
+// 精确型号优先于通用型号；动态目录没有可用数值时使用这些内置值。
 var modelCapsCatalog = []modelCapsRule{
 	{patterns: []string{"claude-sonnet-3.7", "claude-3.7"}, caps: ModelCaps{200_000, 16_000}},
 	{patterns: []string{"claude-sonnet-3.5", "claude-haiku-3.5", "claude-3.5"}, caps: ModelCaps{200_000, 8_192}},
@@ -70,15 +71,28 @@ func NormalizeCatalogContextWindow(value int) int {
 	return value
 }
 
-// ResolveDisplayContextWindow 返回展示给用户的上下文窗口：能力 JSON 显式配置优先，其次为目录值；都未知时返回 0，
-// 不使用请求链路的回退窗口，避免把猜测值当成模型规格。
+// ResolveDisplayContextWindow 返回展示给用户的上下文窗口；未知时返回 0。
 func ResolveDisplayContextWindow(capabilitiesJSON string, catalogContextWindow int) int {
-	if payload, ok := parseCapabilities(capabilitiesJSON); ok {
-		if value, found := firstPositiveInt(payload, contextWindowCapabilityKeys...); found {
-			return value
-		}
+	payload, _ := parseCapabilities(capabilitiesJSON)
+	window, _ := configuredContextWindow(payload, catalogContextWindow)
+	return window
+}
+
+func configuredContextWindow(payload map[string]any, catalogContextWindow int) (int, ModelCapsSource) {
+	configured, _ := firstPositiveInt(payload, contextWindowCapabilityKeys...)
+	configured = NormalizeCatalogContextWindow(configured)
+	mode, _ := payload["_deeixContextWindowMode"].(string)
+	automatic := strings.EqualFold(strings.TrimSpace(mode), "auto")
+	if configured > 0 && !automatic {
+		return configured, ModelCapsSourceCapabilities
 	}
-	return NormalizeCatalogContextWindow(catalogContextWindow)
+	if window := NormalizeCatalogContextWindow(catalogContextWindow); window > 0 {
+		return window, ModelCapsSourceDynamicCatalog
+	}
+	if configured > 0 {
+		return configured, ModelCapsSourceCatalogSnapshot
+	}
+	return 0, ""
 }
 
 // ResolveModelCapsWithFallback 返回模型能力及其来源，并允许调用方配置未知模型的回退窗口。
@@ -184,22 +198,20 @@ func modelIdentifierSignature(value string) []string {
 
 // ResolveModelCapsFromCapabilitiesWithFallback 将平台模型能力配置覆盖在目录和回退值之上。
 func ResolveModelCapsFromCapabilitiesWithFallback(modelName string, capabilitiesJSON string, fallbackContextWindow int) ResolvedModelCaps {
+	return ResolveModelCapsWithCatalog(modelName, capabilitiesJSON, 0, fallbackContextWindow)
+}
+
+// ResolveModelCapsWithCatalog resolves the context window against the active catalog
+// while retaining the built-in or explicitly configured maximum output independently.
+func ResolveModelCapsWithCatalog(modelName, capabilitiesJSON string, catalogContextWindow, fallbackContextWindow int) ResolvedModelCaps {
 	resolved := ResolveModelCapsWithFallback(modelName, fallbackContextWindow)
-	payload, ok := parseCapabilities(capabilitiesJSON)
-	if !ok {
-		return resolved
-	}
-	overridden := false
-	if value, found := firstPositiveInt(payload, contextWindowCapabilityKeys...); found {
-		resolved.ContextWindow = value
-		overridden = true
+	payload, _ := parseCapabilities(capabilitiesJSON)
+	if window, source := configuredContextWindow(payload, catalogContextWindow); window > 0 {
+		resolved.ContextWindow = window
+		resolved.Source = source
 	}
 	if value, found := firstPositiveInt(payload, "maxOutputTokens", "max_output_tokens"); found {
 		resolved.MaxOutputTokens = value
-		overridden = true
-	}
-	if overridden {
-		resolved.Source = ModelCapsSourceCapabilities
 	}
 	return resolved
 }
@@ -297,6 +309,10 @@ func EffectiveContextBudgetFromCapabilitiesWithFallback(modelName string, capabi
 // reserve, with room for input even on small models.
 func EffectiveContextBudgetWithOutputLimit(modelName string, capabilitiesJSON string, fallbackContextWindow int, outputLimit int64) int {
 	caps := ResolveModelCapsFromCapabilitiesWithFallback(modelName, capabilitiesJSON, fallbackContextWindow)
+	return caps.InputBudget(outputLimit)
+}
+
+func (caps ResolvedModelCaps) InputBudget(outputLimit int64) int {
 	if outputLimit <= 0 {
 		outputLimit = int64(min(caps.MaxOutputTokens, 20_000, caps.ContextWindow/2))
 	}

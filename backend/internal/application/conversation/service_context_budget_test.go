@@ -27,7 +27,8 @@ func TestOrdinaryContextBudgetRejectsRetainedHistoryBeforeUpstream(t *testing.T)
 	gen.cfg.ContextTokenBudgetEnabled = true
 	route := &channel.ResolvedRoute{
 		Protocol: llm.AdapterOpenAIResponses, BaseURL: "https://api.openai.com/v1", UpstreamModel: "test",
-		ModelCapabilitiesJSON: `{"contextWindow":4096,"maxOutputTokens":1}`,
+		ModelCapabilitiesJSON: `{"contextWindow":128000,"_deeixContextWindowMode":"auto","maxOutputTokens":1}`,
+		CatalogContextWindow:  4096,
 	}
 	prompt := testRoutePromptPlan()
 	prompt.Messages[1].Content = strings.Repeat("old history ", 8_000)
@@ -35,6 +36,9 @@ func TestOrdinaryContextBudgetRejectsRetainedHistoryBeforeUpstream(t *testing.T)
 	conversation.LastPromptFingerprint = probe.statefulPrefixFingerprint
 	plan := service.prepareRouteGeneration(t.Context(), routeGenerationPreparationInput{Generation: gen, Route: route, PromptPlan: prompt})
 	requireContextBudgetError(t, plan.budgetDecision.err(), "contextTokens")
+	if plan.routeConfig.ContextWindowTokens != 4096 {
+		t.Fatalf("provider input limits did not receive the catalog context window: %+v", plan.routeConfig)
+	}
 	if len(plan.fullLLMMessages) != len(prompt.Messages) || !plan.statefulContinuation {
 		t.Fatalf("plan must retain every message even for a stateful request: %#v", plan.promptShape)
 	}
@@ -50,6 +54,17 @@ func TestOrdinaryContextBudgetRejectsRetainedHistoryBeforeUpstream(t *testing.T)
 	prompt.Messages[3].Content = strings.Repeat("current turn ", 8_000)
 	plan = service.prepareRouteGeneration(t.Context(), routeGenerationPreparationInput{Generation: gen, Route: route, PromptPlan: prompt})
 	requireContextBudgetError(t, plan.budgetDecision.err(), "currentTurnTokens")
+}
+
+func TestProviderInputLimitsDoNotUseFallbackContextWindow(t *testing.T) {
+	route := &channel.ResolvedRoute{UpstreamModel: "unknown", ModelCapabilitiesJSON: `{"maxOutputTokens":1024}`}
+	cfg := config.Config{ContextTokenBudgetEnabled: true, ContextWindowFallbackTokens: 256_000}
+	if budget := resolveContextBudgetPolicy(cfg, route, nil).limit; budget != 254_976 {
+		t.Fatalf("local context budget = %d", budget)
+	}
+	if window := messageRouteConfig(route, "", "", cfg).ContextWindowTokens; window != 0 {
+		t.Fatalf("provider received a context window guess: %d", window)
+	}
 }
 
 func TestToolFollowUpOverBudgetKeepsHistoryAndPriorUsage(t *testing.T) {
@@ -79,7 +94,8 @@ func TestTemporaryChatCalibratesOnlyMatchingAncestors(t *testing.T) {
 	gateway := &temporaryLLMGatewayStub{output: &llm.GenerateOutput{Text: "answer", Usage: llm.Usage{InputTokens: 4095}}}
 	route := &channel.ResolvedRoute{
 		RouteID: 1, Protocol: llm.AdapterOpenAIChatCompletions, UpstreamModel: "test",
-		ModelCapabilitiesJSON: `{"contextWindow":4096,"maxOutputTokens":1}`,
+		ModelCapabilitiesJSON: `{"maxOutputTokens":1}`,
+		CatalogContextWindow:  4096,
 	}
 	otherRoute := *route
 	otherRoute.RouteID = 2

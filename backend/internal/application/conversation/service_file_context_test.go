@@ -375,7 +375,7 @@ func TestOversizedParsedAttachmentRequiresALegalRetrievalPath(t *testing.T) {
 		EmbedStatus:   "pending",
 		MessageRole:   "user",
 	}
-	plan := buildConversationFileContextPlan([]AttachmentInput{file}, "auto", cfg, "gpt-5.5", "", false)
+	plan := buildConversationFileContextPlan([]AttachmentInput{file}, "auto", cfg, 0, false)
 	err := validatePlannedFileContext(plan.Attachments, cfg)
 	limit, detail := llm.InputLimitDetails(err), AttachmentInputErrorDetails(err)
 	if limit == nil || limit.Dimension != "parsedTextTokens" || detail == nil || detail.FileName != "large.md" || detail.Scope != "history" {
@@ -383,7 +383,7 @@ func TestOversizedParsedAttachmentRequiresALegalRetrievalPath(t *testing.T) {
 	}
 	cfg.RAGEnabled, cfg.EmbeddingEnabled = true, true
 	file.EmbedStatus, file.FileObjID, file.ChunkCount = "ready", 1, 3
-	plan = buildConversationFileContextPlan([]AttachmentInput{file}, "auto", cfg, "gpt-5.5", "", true)
+	plan = buildConversationFileContextPlan([]AttachmentInput{file}, "auto", cfg, 0, true)
 	if err := validatePlannedFileContext(plan.Attachments, cfg); err != nil || len(plan.RAGAttachments) != 1 || len(plan.FullAttachments) != 0 {
 		t.Fatalf("a searchable oversized document may use RAG without claiming full text: err=%v, plan=%#v", err, plan)
 	}
@@ -410,13 +410,13 @@ func TestAttachmentRetrievalFailureRequiresFullFallback(t *testing.T) {
 	file := AttachmentInput{FileID: "report", FileObjID: 1, FileName: "report.pdf", MessageRole: "user", EmbedStatus: "ready", ChunkCount: 1}
 	in := messageRAGRetrievalInput{cfg: cfg, query: "question", contextAssembler: NewContextAssembler(0)}
 	file.ExtractedText = "too long"
-	in.fileContextPlan = buildConversationFileContextPlan([]AttachmentInput{file}, "rag", cfg, "", "", true)
+	in.fileContextPlan = buildConversationFileContextPlan([]AttachmentInput{file}, "rag", cfg, 0, true)
 	_, err := service.retrieveMessageRAGContext(t.Context(), in)
 	if detail := AttachmentInputErrorDetails(err); !errors.Is(err, ErrFileProcessingNotReady) || detail == nil || detail.FileName != file.FileName {
 		t.Fatalf("expected retrieval failure instead of an omitted document, got %v (%#v)", err, detail)
 	}
 	file.ExtractedText = "ok"
-	in.fileContextPlan = buildConversationFileContextPlan([]AttachmentInput{file}, "rag", cfg, "", "", true)
+	in.fileContextPlan = buildConversationFileContextPlan([]AttachmentInput{file}, "rag", cfg, 0, true)
 	result, err := service.retrieveMessageRAGContext(t.Context(), in)
 	if err != nil || len(result.retrievalFallbacks) != 1 {
 		t.Fatalf("expected full fallback, got %v (%#v)", err, result)
@@ -440,7 +440,7 @@ func TestBuildConversationFileContextPlanOnlyDirectUploadsCurrentImages(t *testi
 			DetectedMIME: "image/png",
 			EmbedStatus:  "ready",
 		},
-	}, "auto", cfg, "gpt-5.5", "", true)
+	}, "auto", cfg, 0, true)
 
 	if len(plan.FullAttachments) != 1 || plan.FullAttachments[0].FileID != "file_current_image" {
 		t.Fatalf("expected only current image to be direct/full context, got %#v", plan.FullAttachments)
@@ -463,7 +463,7 @@ func TestBuildConversationFileContextPlanDirectUploadsHistoricalUserImages(t *te
 		MimeType:     "image/png",
 		DetectedMIME: "image/png",
 		MessageRole:  "user",
-	}}, "rag", config.Config{RAGEnabled: true, EmbeddingEnabled: true}, "gpt-5.5", "", true)
+	}}, "rag", config.Config{RAGEnabled: true, EmbeddingEnabled: true}, 0, true)
 
 	if len(plan.FullAttachments) != 1 || plan.FullAttachments[0].ContextMode != fileContextModeDirectImage {
 		t.Fatalf("expected historical user image to remain direct image context, got %#v", plan)
@@ -482,7 +482,7 @@ func TestBuildConversationFileContextPlanUsesRAGForHistoricalImageOCRWhenRequest
 		DetectedMIME:  "image/png",
 		EmbedStatus:   "ready",
 		ExtractedText: "historical image OCR",
-	}}, "rag", cfg, "gpt-5.5", "", true)
+	}}, "rag", cfg, 0, true)
 
 	if len(plan.RAGAttachments) != 1 || plan.RAGAttachments[0].FileID != "file_history_image" {
 		t.Fatalf("expected historical image OCR to use RAG in rag mode, got %#v", plan.RAGAttachments)
@@ -500,7 +500,7 @@ func TestBuildConversationFileContextPlanUsesHistoricalImageOCRTextAsFullContext
 		DetectedMIME:  "image/png",
 		ExtractedText: "historical image OCR",
 		EmbedStatus:   "pending",
-	}}, "auto", config.Config{}, "gpt-5.5", "", false)
+	}}, "auto", config.Config{}, 0, false)
 
 	if len(plan.FullAttachments) != 1 || plan.FullAttachments[0].FileID != "file_history_image" {
 		t.Fatalf("expected historical image OCR text to use full context, got %#v", plan.FullAttachments)
@@ -521,7 +521,7 @@ func TestBuildConversationFileContextPlanKeepsVideoOutOfTextContext(t *testing.T
 		DetectedMIME:  "video/mp4",
 		FileCategory:  fileCategoryVideo,
 		ExtractedText: "unexpected video text",
-	}}, "auto", config.Config{}, "gpt-5.5", "", false)
+	}}, "auto", config.Config{}, 0, false)
 
 	if len(plan.FullAttachments) != 0 || len(plan.RAGAttachments) != 0 {
 		t.Fatalf("expected video to stay out of text context, got %#v", plan)
